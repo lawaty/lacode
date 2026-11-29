@@ -63,7 +63,8 @@ single `# Vocabulary` heading with one `- term` per line, at most 40 terms. It
 is exempt from the entry contract — no provenance markers, pointers or
 verification dates — and the lifecycle and audit passes ignore it entirely. It
 has the same single writer (`context`) as the navigation files and is local and
-untracked like the rest of the map.
+untracked like the rest of the map. `lacode vocab-rewrite` reads it as the
+active workspace's dictation vocabulary; it is not part of the map schema.
 
 The project's root `AGENTS.md` is the standing-instructions home: the client's
 own statement of intent, what they want worked on and how they want it
@@ -286,9 +287,6 @@ to check is that permission rule, not the map's content.
 | `context map validation failed: N issue(s)` | The run's map is off schema or over budget, cites a missing path/section, restates a page, or has a possible contradiction. The map is **not** rewritten; the log names up to 20 issues and the paths to fix. |
 | `context map is not writable: …` | Your config's one-writer rule does not match the path opencode evaluates. Nothing will update until you fix it. |
 | `context map has more than one writer: …` | An agent other than `context` would be granted the map. The offending agent and the winning rule are named. |
-| `hex vocabulary: +N -M kept K` | The Hex sync added N terms, removed M and left K unchanged. Emitted when `hex` is enabled. |
-| `hex vocabulary: skipped` | The Hex sync had nothing to change. |
-| `hex vocabulary: sync failed: …` | A Hex CLI call failed. The sync is fire-and-forget and does not fail the map update. |
 
 ## Reference
 

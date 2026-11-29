@@ -164,7 +164,6 @@ option is optional:
 | `sound` | `true` | Play a short tone with each notification, one per outcome, so you can tell a finished session from a question or a permission prompt without reading the popup. It is opt-out: `false` — or `LACODE_SOUND=0` (`false`, `off`, `no` work too, and beat the option) — turns the sound off, and anything else, a typo included, leaves it on. |
 | `omniroute` | — | Optional [OmniRoute](docs/OMNIROUTE.md) gateway integration. Absent or `{ enabled: false }` changes nothing. |
 | `contextAutoUpdate` | `true` | Automatic context-map refresh when a session that edited files goes idle. `false` turns the automatic update off; the `/context-init` and `/context-update` commands still work. |
-| `hex` | off | Opt-in sync of a bounded set of project and tech-stack terms into Hex's shared vocabulary. Set `"hex": { "enabled": true }` in the plugin tuple's options object (`["@lawaty/lacode", { "hex": { "enabled": true } }]`); `enabled` must be exactly `true` — absent or any other value leaves it off. Requires the `hex` CLI (`hex vocabulary list/add/remove`) and `contextAutoUpdate` enabled, since the cartographer owns the sync. When enabled, it takes the terms from `.opencode/context/vocab.md` when present, falling back to project and tech-stack terms derived from the workspace manifests, and syncs them into Hex's shared vocabulary, tracking only the terms lacode itself added so terms you added by hand are never removed. It degrades silently when `hex` is missing or a call fails. |
 | `timeline` | enabled | Per-session timeline summary. `false` disables it (`LACODE_TIMELINE=0` does the same); an object sets `intervalMs`, `maxEntries`, `retryMs` and `maxBackoffMs`. |
 | `yolo` | `false` | YOLO mode: permission requests that would ask are auto-approved. Explicit `deny` rules still win. The TUI writes this option when you run `/yolo`. |
 | `ykb` | `false` | YKB (You Know Better) mode: the agent is told not to ask, and questions that still appear are answered with the recommended option. The TUI writes this option when you run `/ykb`. |
@@ -400,6 +399,79 @@ unstaged files into features, walks them one at a time, may fix findings only
 when you explicitly ask it to, never edits the context map or `AGENTS.md`, and
 leaves fixes unstaged for approval. See [docs/REVIEW.md](docs/REVIEW.md).
 
+## Vocabulary-aware dictation rewrite
+
+If you dictate with Hex, LaCode can correct the transcript using your project's
+vocabulary before it reaches the agent. The rewrite runs **locally, in Hex** —
+there is no Hex binary on remote hosts and the transcript never crosses to one.
+Hex's transform pipes the transcript into `lacode vocab-rewrite`, which reads
+`context.windowTitle` to identify the workspace, loads its vocabulary, builds a
+cleanup prompt plus a `- term` vocabulary block, and sends it to
+`opencode run --pure` using OpenCode's default model. Only the rewritten text
+comes back on stdout; diagnostics go to stderr.
+
+**The workspace map** lives at `~/.config/lacode/workspaces.json`. It maps a
+normalized window title to a local or SSH workspace and its vocabulary path
+(`<root>/.opencode/context/vocab.md`). `lacode workspaces sync` builds it from
+your open VS Code windows plus unambiguous recent folders; duplicate displays
+are recorded as ambiguous rather than guessed, and unknown or ambiguous titles
+are flagged through a notification. Manual entries you add are preserved across
+syncs and can clear an ambiguity.
+
+**Vocabulary loading** is local for a local workspace: terms come from
+`vocab.md`, falling back to project manifests when that file is absent, empty
+or malformed. For an SSH workspace the terms come from a local
+stale-while-revalidate cache at `~/.local/state/lacode/vocab-cache/`; a stale or
+missing cache triggers one background refresh over ssh, and the read never
+blocks on the network.
+
+**Model fallback and fail-soft.** The default model is tried first with no
+explicit `--model` flag. On a rate limit or cooldown the rewrite falls back to
+non-cooling `opencode-go` pool slots in declaration order. The whole run has a
+30-second deadline, and any failure — a non-limit error, a timeout, or every
+model exhausted — returns the original transcript unchanged. No partial or
+guessed output is ever emitted.
+
+The CLI:
+
+```bash
+lacode workspaces sync [--json]                       # rebuild from open windows + unambiguous recent
+lacode workspaces list [--json]                       # print the current map
+lacode workspaces add <title> --root <path> [--host <host>]  # add/replace a manual entry
+lacode workspaces remove <title>                      # remove an entry
+lacode vocab-rewrite [--title <title>] [--model <model>]    # rewrite stdin; stdout is the transcript
+```
+
+`vocab-rewrite` reads the transcript from stdin, so it is the command Hex calls.
+`--title` overrides the window title used for lookup and `--model` pins a model
+instead of using OpenCode's default.
+
+### Machine-local Hex setup
+
+Install Hex's command support once, then add a transform to
+`~/.config/hex/hex.config.ts`. The transform passes the transcript on stdin to
+`lacode vocab-rewrite` and supplies `context.windowTitle` as the lookup key:
+
+```ts
+import { defineTransform } from "hex"
+
+export default defineTransform({
+  transform: async (context, transcript) => {
+    const proc = Bun.spawn(
+      ["lacode", "vocab-rewrite", "--title", context.windowTitle ?? ""],
+      { stdin: new Blob([transcript]), stdout: "pipe", stderr: "inherit" },
+    )
+    return await new Response(proc.stdout).text()
+  },
+})
+```
+
+Disable Hex's built-in `post_processing` in the same config — the transform
+runs **after** Hex's replacements, so leaving post-processing on would apply a
+second, uninformed correction pass over the rewritten text. The cartographer
+writes `vocab.md` as part of the context map; the rewrite consumes it, so no
+separate vocabulary upkeep is needed.
+
 ## Standing instructions
 
 The project's root `AGENTS.md` — created on first use by `/agent-instructions` —
@@ -531,8 +603,9 @@ and **Deny**; macOS and Windows get plain/non-actionable notices.
 `lacode forward HOST -- COMMAND` runs a command on another host over ssh and
 exits with its status.
 
-The full CLI is `notify`, `forward`, `doctor`, `feedback`, `version`, `update`,
-`receive` and `tunnel setup`. `version` reports which copy of LaCode is running —
+The full CLI is `notify`, `forward`, `workspaces`, `vocab-rewrite`, `doctor`,
+`feedback`, `version`, `update`, `receive` and `tunnel setup`. `workspaces` and
+`vocab-rewrite` are the vocabulary flow described above. `version` reports which copy of LaCode is running —
 and whether opencode is loading that same copy — and `update [--check]` refreshes
 an installed one. `feedback` prints the Issues and Discussions links; it opens
 nothing and sends nothing. `receive` is the desktop end of the tunnel (the forced

@@ -7,6 +7,32 @@ All notable changes to LaCode are recorded here. The format follows
 Versions come from git release commits; the npm version is bumped in the same
 commit as the changelog entry it describes.
 
+## [2.6.0-beta.1] — vocabulary-aware dictation rewrite
+
+### Added
+
+- Vocabulary rewrite: `lacode vocab-rewrite` reads a transcript on stdin, resolves the active workspace from `context.windowTitle`, and rewrites it with a cleanup prompt plus a `- term` vocabulary block through `opencode run --pure` using OpenCode's default model.
+- Workspace map: `lacode workspaces sync|list|add|remove` maintains a deterministic `~/.config/lacode/workspaces.json` mapping normalized window titles to local or SSH workspaces and their `<root>/.opencode/context/vocab.md`; open windows and unambiguous recent folders seed it, ambiguous and unknown titles are flagged, and manual entries are preserved.
+- Remote vocabulary: SSH workspaces read a local stale-while-revalidate cache at `~/.local/state/lacode/vocab-cache/`; a stale or missing cache triggers one background refresh and the read never blocks on ssh. No Hex binary is needed on remote hosts and the transcript never crosses to one.
+- Model fallback: the default model is tried first with no explicit `--model` flag; on a rate limit or cooldown the rewrite falls back to non-cooling `opencode-go` pool slots in declaration order, under a 30-second deadline.
+- Hex setup: documented the machine-local `hex commands init` flow and a `~/.config/hex/hex.config.ts` transform that pipes the transcript to `lacode vocab-rewrite` with `context.windowTitle`, with Hex's built-in `post_processing` disabled because the transform runs after replacements.
+
+### Changed
+
+- The cartographer-written `vocab.md` is now consumed by the rewrite for the active workspace instead of being synced into Hex's shared vocabulary.
+
+### Removed
+
+- Hex vocabulary sync: removed the `hex` plugin option and the cartographer's Hex ASR vocabulary sync (`hex vocabulary list/add/remove`); there is no shared-vocabulary upkeep and no Hex dependency on remote hosts.
+
+### Fixed
+
+- Fail-soft: any failure — a non-limit error, a timeout, or every model exhausted — returns the original transcript unchanged, with no partial or guessed output.
+
+### Documented
+
+- Updated `README.md`, `docs/CONFIGURATION.md`, `docs/CONTEXT.md`, and US-20 for the workspace map, the rewrite CLI, the remote cache, model fallback, and the local Hex transform.
+
 ## [2.6.0-beta.0] — Hex dictation vocabulary and cartographer vocab.md
 
 ### Added
@@ -1414,7 +1440,8 @@ experimental; `latest` remains 0.4.2.
 
 - First published release: pooled subagents over a shared set of models.
 
-[Unreleased]: https://github.com/lawaty/lacode/compare/v2.6.0-beta.0...HEAD
+[Unreleased]: https://github.com/lawaty/lacode/compare/v2.6.0-beta.1...HEAD
+[2.6.0-beta.1]: https://github.com/lawaty/lacode/compare/v2.6.0-beta.0...v2.6.0-beta.1
 [2.6.0-beta.0]: https://github.com/lawaty/lacode/compare/v2.5.0-beta.0...v2.6.0-beta.0
 [2.5.0-beta.0]: https://github.com/lawaty/lacode/compare/v2.4.0-beta.2...v2.5.0-beta.0
 [2.4.0-beta.2]: https://github.com/lawaty/lacode/compare/v2.4.0-beta.1...v2.4.0-beta.2

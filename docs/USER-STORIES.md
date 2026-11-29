@@ -495,7 +495,7 @@ agents read them before they explore, then keeps them current on its own.
 - [ ] Given an automatic run borrowed a pool slot, When it completes, Then the slot is released and the cartographer session going idle does not spawn a second run.
 - [ ] Given an automatic run that changed nothing on disk, When it reports, Then it says the map was not changed rather than reporting success, so a cartographer that was blocked from writing is distinguishable from one that had nothing to do.
 - [ ] Given an automatic run that failed, When it reports, Then the paths it was given are queued again, so a failed run does not strand the work.
-- [ ] Given a successful automatic map update with the Hex vocabulary sync enabled, When the run completes, Then a vocabulary sync is triggered after the update (`src/plugins/context-autoupdate.ts:595`), so the shared dictation vocabulary follows the map.
+- [ ] Given a successful automatic map update, When the run completes, Then the cartographer has written `.opencode/context/vocab.md` alongside the five navigation files, and `lacode vocab-rewrite` consumes that file as the active workspace's dictation vocabulary.
 
 ### US-21: One writer keeps the map coherent
 **As a** user, **I want** exactly one agent allowed to write the map, **so that** concurrent sessions cannot fight over it or produce contradictory versions.
@@ -525,17 +525,19 @@ Enforcement is split deliberately, and the split matters: **what the permission 
 - [ ] Given the user's config already defines one of the three commands, When the config hook runs, Then that command is left byte-identical while the other two are still added.
 - [ ] Given the commands are injected, When each one's target agent is resolved against the same config object, Then all three resolve to an agent that actually exists there — a command must never point at a missing agent.
 
-### US-50: Hex vocabulary sync keeps the dictation vocabulary current
-**As a** user who dictates with Hex, **I want** the project's terms synced into Hex's shared vocabulary, **so that** dictation recognises the names and packages I work with without manual upkeep.
+### US-50: Vocabulary-driven transcript rewrite
+**As a** user who dictates with Hex, **I want** my transcript cleaned with my project's vocabulary, **so that** dictation output is corrected for my terms without manual upkeep and without needing Hex on remote hosts.
 
 **Story ID(s) for tests:** US-50
 **Acceptance criteria:**
-- [ ] Given a config with no `hex` option, or one that is not exactly `true`, When the context-autoupdate factory initialises and when a cartographer run completes, Then no `hex` CLI call is made and no ownership state file is written — the sync is off by default.
-- [ ] Given `hex: { enabled: true }` together with `contextAutoUpdate`, When the factory initialises (`src/plugins/context-autoupdate.ts:296`) and again after a successful map update (`:595`), Then a vocabulary sync runs at both moments, and an in-flight guard collapses an overlapping second trigger into one sync rather than running two.
-- [ ] Given `.opencode/context/vocab.md` with usable `- term` lines, When terms are derived, Then those terms win over anything derived from the manifests; given the file is absent, empty, malformed or heading-only, Then derivation falls back to the manifests.
-- [ ] Given terms a user added to Hex by hand, When a sync reconciles the vocabulary, Then those manual terms are never removed; only terms recorded as lacode-owned in the local state file are eligible for removal.
-- [ ] Given the `hex` CLI is missing or any `hex` call fails, When a sync runs, Then it degrades to a skipped sync and logs the outcome without throwing out of the factory or the hook.
-- [ ] Given the cartographer prompt, When it is inspected, Then it names `.opencode/context/vocab.md` with a single `# Vocabulary` heading, at most 40 `- term` lines, and no explanations, links, dates or nested bullets.
+- [ ] Given the VS Code storage with open windows and recent folders, When the workspace map is built, Then it holds one entry per unambiguous display (open windows take precedence over recent duplicates), and duplicate displays are recorded as ambiguous and omitted from the resolvable entries rather than guessed.
+- [ ] Given a window title that is unknown or ambiguous, When `lacode vocab-rewrite` resolves it, Then no workspace is guessed, the window is flagged through a notification with the reason, and the original transcript is returned unchanged.
+- [ ] Given manual entries in `~/.config/lacode/workspaces.json`, When the map is rebuilt from open windows, Then those manual entries are preserved, clear any ambiguity for their title, and can resolve that title to their workspace.
+- [ ] Given a known local workspace, When the vocabulary is loaded, Then terms come from `<root>/.opencode/context/vocab.md` and fall back to the project manifests when that file is absent, empty or malformed.
+- [ ] Given a known remote (SSH) workspace, When the vocabulary is loaded, Then terms come from a local stale-while-revalidate cache, a stale or missing cache triggers one background refresh, and the read never blocks on ssh — no Hex binary is needed on the remote host and the transcript never crosses to it.
+- [ ] Given the loaded terms, When the rewrite prompt is built, Then it carries the approved cleanup rules and a vocabulary block of `- term` lines that guide correction of misheard technical terms without changing wording otherwise.
+- [ ] Given a configured default model, When the rewrite runs, Then the default is tried first with no explicit `--model` flag; on a rate limit or cooldown the command falls back to non-cooling `opencode-go` pool slots in declaration order, skipping any that are cooling.
+- [ ] Given any failure — a non-limit error, a timeout, or every model exhausted — When the rewrite runs, Then the original transcript is returned unchanged and no partial or guessed output is emitted.
 
 ### US-35: A timeline survives a restart and resumes unfinished work
 **As a** user whose opencode process restarts in the middle of a session, **I want** the timeline to remember what it has already summarized and to finish the slice it had not written yet, **so that** a crash or restart never silently loses part of the session's work record.
@@ -746,7 +748,7 @@ table was filled in.
 | US-20 | G | `tests/stories/g-context-management.test.mjs` |
 | US-21 | G | `tests/stories/g-context-management.test.mjs`, `tests/permission-test.mjs` |
 | US-22 | G | `tests/stories/g-context-management.test.mjs` |
-| US-50 | G | `tests/stories/g-context-management.test.mjs`, `tests/hex-vocabulary-test.mjs`, `tests/project-vocabulary-test.mjs` |
+| US-50 | G | `tests/stories/p-vocab-rewrite.test.mjs`, `tests/workspace-map-test.mjs`, `tests/vocab-cache-test.mjs`, `tests/rewrite-prompt-test.mjs`, `tests/opencode-run-test.mjs`, `tests/model-fallback-test.mjs`, `tests/vocab-rewrite-test.mjs`, `tests/workspaces-cli-test.mjs` |
 | US-35 | G | `tests/stories/j-timeline-reliability.test.mjs` |
 | US-36 | G | `tests/stories/j-timeline-reliability.test.mjs` |
 | US-32 | H | `tests/retire-old-sessions-test.mjs` |
@@ -763,6 +765,6 @@ The root-level suites under `tests/` are unit-style; the `tests/stories/` suites
 the behavioural layer, written one epic per file with every test name carrying
 its story id. Run everything with `npm test`.
 
-47/47 stories covered by 443 test case(s); thinnest story has 1.
+47/47 stories covered by 454 test case(s); thinnest story has 1.
 No story is untested. The scan covers the `tests/stories/` suites and the root-level
 `tests/*-test.mjs` suites.

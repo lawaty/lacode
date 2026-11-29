@@ -6,8 +6,6 @@ import * as pool from "../lib/pool.ts"
 import { auditMap, formatViolations, maintainMap } from "../lib/map-schema.ts"
 import { verifyWriterRule } from "../lib/writer-rule.ts"
 import { isInternalTitle } from "../lib/timeline.ts"
-import { deriveProjectVocabulary } from "../lib/project-vocabulary.ts"
-import { createHexCliDeps, syncHexVocabulary } from "../lib/hex-vocabulary.ts"
 
 // Auto-maintains .opencode/context/ in every project.
 //
@@ -243,7 +241,6 @@ const pruneTranscripts = (dir: string) => {
 export const contextAutoUpdateHooks = (async (
   { client, directory },
   options?: PluginOptions,
-  hexVocabularyEnabled?: boolean,
 ): Promise<Hooks> => {
   const opts = (options ?? {}) as { contextAutoUpdate?: boolean }
   if (opts.contextAutoUpdate === false) return { config: async () => {}, event: async () => {}, dispose: async () => {} }
@@ -259,30 +256,6 @@ export const contextAutoUpdateHooks = (async (
   const log = (level: "debug" | "info" | "warn" | "error", message: string, extra?: Record<string, unknown>) =>
     client.app.log({ body: { service: SERVICE, level, message, extra } }).catch(() => {})
 
-  // Optional Hex vocabulary sync. Off by default: when the flag is absent or
-  // false nothing below runs -- no derivation, no CLI call, no state write.
-  // One sync at a time per process, and never a throw out of the factory: this
-  // is fire-and-forget housekeeping, not part of the map update's success.
-  let hexSyncInFlight = false
-  const syncHexVocabularyForWorkspace = async (root: string): Promise<void> => {
-    if (!hexVocabularyEnabled || hexSyncInFlight) return
-    hexSyncInFlight = true
-    try {
-      const terms = await deriveProjectVocabulary({ root, maxTerms: 40 })
-      const result = await syncHexVocabulary(terms, createHexCliDeps({ log: (m) => void log("debug", m) }))
-      await log(
-        "info",
-        result.skipped
-          ? "hex vocabulary: skipped"
-          : `hex vocabulary: +${result.added.length} -${result.removed.length} kept ${result.kept.length}`,
-      )
-    } catch (error) {
-      await log("warn", `hex vocabulary: sync failed: ${String(error)}`)
-    } finally {
-      hexSyncInFlight = false
-    }
-  }
-
   const root = path.resolve(directory)
   const contextAbs = path.join(root, CONTEXT_DIR)
 
@@ -290,10 +263,6 @@ export const contextAutoUpdateHooks = (async (
   const config = findProjectConfig()
   const writerProblem = config ? verifyWriterRule(config, contextAbs, root) : undefined
   if (writerProblem) void log("error", writerProblem)
-
-  // Fire-and-forget at startup: a project already on disk gets its vocabulary
-  // synced without waiting for the first edit or map update.
-  void syncHexVocabularyForWorkspace(root)
 
   const isTracked = (file: string) => {
     const absolute = path.resolve(root, file)
@@ -589,10 +558,6 @@ export const contextAutoUpdateHooks = (async (
                 sessionID: target,
               })
             }
-            // A completed map update is the other natural moment to refresh the
-            // vocabulary. Fire-and-forget: the guard inside makes a second sync
-            // a no-op while the startup one is still in flight.
-            void syncHexVocabularyForWorkspace(root)
           })
           .catch(async (error) => {
             pool.release(state, claimKey)

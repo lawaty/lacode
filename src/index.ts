@@ -104,10 +104,6 @@ import { selfUpdateHooks } from "./plugins/selfupdate.ts"
 import { timelineHooks } from "./plugins/timeline.ts"
 import { timerMigrationHooks } from "./plugins/timer-migration.ts"
 
-export type HexOptions = {
-  enabled?: boolean;
-};
-
 export type LacodeOptions = {
   enabled?: boolean
   models?: unknown
@@ -124,7 +120,6 @@ export type LacodeOptions = {
   yolo?: boolean
   ykb?: boolean
   imagePaste?: ImagePasteOptions
-  hex?: HexOptions
   timeline?: { enabled?: boolean; intervalMs?: number; maxEntries?: number; retryMs?: number; maxBackoffMs?: number } | false
   contextAutoUpdate?: boolean
   [key: string]: unknown
@@ -186,7 +181,7 @@ const LaCode = (async (input: PluginInput, options?: PluginOptions) => {
   const pool = (await settled("agent-pool", () => agentPoolHooks(input, options))) ?? inertHooks
   const autoupdate = opts.contextAutoUpdate === false
     ? inertHooks
-    : (await settled("context-autoupdate", () => contextAutoUpdateHooks(input, options, opts.hex?.enabled === true))) ?? inertHooks
+    : (await settled("context-autoupdate", () => contextAutoUpdateHooks(input, options))) ?? inertHooks
   const notifier = (await settled("notify", () => notifyHooks(input, options))) ?? inertHooks
   const selfupdate = (await settled("self-update", () => selfUpdateHooks(input, options))) ?? inertHooks
   void timerMigrationHooks(input, options)

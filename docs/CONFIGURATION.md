@@ -117,7 +117,6 @@ are the detailed and integration options that need more than a table row.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `promptCritique` | `false` | Opt-in (beta). Prepend a short critique instruction to the prompts of the primary and planner agents (`build`, `plan`, and any user-defined `basic`/`expert` present). The agent names materially better alternatives with their trade-offs, flags conflicts with conventions or accepted practice, and still does what the user asked. Subagents (`explore`, `implement`, `context`), the hidden `instructions` writer, and pooled variants are untouched. |
-| `hex` | off | Opt-in sync of a bounded set of project and tech-stack terms into Hex's shared vocabulary. Set `"hex": { "enabled": true }` in the plugin tuple's options object (`["@lawaty/lacode", { "hex": { "enabled": true } }]`); `enabled` must be exactly `true` — absent or any other value leaves it off. Requires the `hex` CLI (`hex vocabulary list/add/remove`) and `contextAutoUpdate` enabled, since the cartographer owns the sync. When enabled, it derives a bounded set of project and tech-stack terms from the workspace and syncs them into Hex's shared vocabulary, tracking only the terms lacode itself added so terms you added by hand are never removed. It degrades silently when `hex` is missing or a call fails. |
 
 ```jsonc
 {
@@ -129,29 +128,48 @@ are the detailed and integration options that need more than a table row.
 
 See [Prompt critique](PROMPT-CRITIQUE.md) for the exact behavior and agent scope.
 
-### Hex vocabulary sync
+## Vocabulary-aware dictation rewrite
 
-`hex` is off by default. Enable it on the lacode plugin entry:
+The rewrite is a local CLI flow, not a plugin option. Hex (local, VS Code) runs
+a transform that pipes the transcript on stdin into `lacode vocab-rewrite`,
+which reads `context.windowTitle` to resolve the workspace, loads its
+vocabulary, builds a cleanup prompt plus a `- term` vocabulary block, and calls
+`opencode run --pure` with OpenCode's default model. Only the rewritten text is
+written to stdout; diagnostics go to stderr. There is no Hex binary on remote
+hosts and the transcript never crosses to one.
 
-```jsonc
-{
-  "plugin": [
-    ["@lawaty/lacode", { "hex": { "enabled": true } }]
-  ]
-}
+The workspace map is `~/.config/lacode/workspaces.json`: a normalized window
+title maps to a local or SSH workspace and its vocabulary path
+(`<root>/.opencode/context/vocab.md`). `lacode workspaces sync` builds it from
+open VS Code windows plus unambiguous recent folders; duplicate displays are
+flagged as ambiguous instead of guessed, and unknown or ambiguous titles are
+reported through a notification. Manual entries are preserved across syncs and
+can clear an ambiguity.
+
+Local workspaces load terms from `vocab.md`, falling back to project manifests
+when it is absent, empty or malformed. SSH workspaces read a local
+stale-while-revalidate cache at `~/.local/state/lacode/vocab-cache/`; a stale or
+missing cache triggers one background refresh over ssh and the read never
+blocks. The default model is tried first with no explicit `--model` flag; on a
+rate limit or cooldown the rewrite falls back to non-cooling `opencode-go` pool
+slots in declaration order. The run has a 30-second deadline, and any failure
+returns the original transcript unchanged.
+
+```bash
+lacode workspaces sync [--json]
+lacode workspaces list [--json]
+lacode workspaces add <title> --root <path> [--host <host>]
+lacode workspaces remove <title>
+lacode vocab-rewrite [--title <title>] [--model <model>]
 ```
 
-`enabled` must be exactly `true`; an absent option or any other value leaves the
-integration off. The option requires the `hex` CLI on `PATH` — it uses
-`hex vocabulary list`, `hex vocabulary add` and `hex vocabulary remove` — and
-requires `contextAutoUpdate` to be enabled, because the cartographer owns the
-sync. When enabled, it derives a bounded set of project and tech-stack terms
-from the workspace and syncs them into Hex's shared vocabulary. Terms come from
-`.opencode/context/vocab.md` when that file is present and yields usable terms;
-otherwise they fall back to terms derived from the project manifests. It tracks
-only the terms lacode itself added, so terms you added by hand are never removed.
-It degrades silently when the `hex` CLI is missing or a call fails.
-
+On the local machine, run `hex commands init` and add a transform to
+`~/.config/hex/hex.config.ts` that calls `lacode vocab-rewrite` with
+`context.windowTitle` and the transcript on stdin. Disable Hex's built-in
+`post_processing` in the same config: the transform runs after Hex's
+replacements, so a second correction pass would be uninformed. The full example
+is in the [README](../README.md#vocabulary-aware-dictation-rewrite). The full
+plugin option table remains in the [README](../README.md#configure).
 
 ## Which models run which agent
 

@@ -36,6 +36,9 @@ import { PACKAGE_ROOT } from "../src/lib/package-root.ts"
 import { checkForUpdate, refreshCache } from "../src/lib/selfupdate.ts"
 import { formatVersion, readVersionReport } from "../src/lib/version.ts"
 import { DISCUSSIONS_URL, ISSUES_URL } from "../src/lib/feedback.ts"
+import { syncWorkspaces, listWorkspaces, addWorkspace, removeWorkspace } from "../src/lib/workspaces-cli.ts"
+import { rewriteTranscript } from "../src/lib/vocab-rewrite.ts"
+import { defaultVocabRewriteDeps } from "../src/lib/vocab-rewrite-defaults.ts"
 
 // Two forms of this file exist and both must work. Run from a checkout it IS
 // TypeScript-in-Node, exactly like the opencode plugins: node strips the types on
@@ -72,6 +75,27 @@ const USAGE = `lacode — portable notifications and remote exec for LaCode
   lacode forward HOST -- COMMAND [ARG...]
       Run COMMAND on HOST over ssh. Exits with the remote's status.
 
+  lacode workspaces sync [--json]
+      Refresh the workspace map from VS Code's open/recent folders, keeping
+      manually added entries. --json prints the map to stdout; otherwise a
+      short summary goes to stderr.
+
+  lacode workspaces list [--json]
+      Print the current workspace map. Always JSON on stdout.
+
+  lacode workspaces add <title> --root <path> [--host <host>]
+      Add (or replace) one manual workspace entry. --root is required; --host
+      marks it as an SSH workspace. --json prints the map to stdout.
+
+  lacode workspaces remove <title>
+      Remove the workspace whose title matches <title>. --json prints the map.
+
+  lacode vocab-rewrite [--title <title>] [--model <model>]
+      Rewrite the transcript read from stdin using the active workspace's
+      vocabulary. Only the rewritten text goes to stdout; diagnostics go to
+      stderr. Falls back to the original transcript (exit 0) when no workspace
+      resolves, no model is available, or the model fails. Empty stdin is valid.
+
   lacode doctor
       Print what the environment resolves to. Diagnostics only.
 
@@ -105,6 +129,16 @@ Environment:
 
 const argv = process.argv.slice(2)
 const command = argv.shift()
+
+function workspaceSummary(map) {
+  const entries = Object.values(map?.workspaces ?? {})
+  if (entries.length === 0) return "lacode workspaces: no workspaces"
+  const lines = entries.map((entry) => {
+    const where = entry.transport === "ssh" ? `${entry.root} [SSH: ${entry.host ?? ""}]` : entry.root
+    return `  ${entry.title} — ${where}`
+  })
+  return `lacode workspaces: ${entries.length}\n${lines.join("\n")}`
+}
 
 switch (command) {
   case undefined:
@@ -294,6 +328,75 @@ switch (command) {
     console.log(`  restrict,command="${self} receive" ${pubkey}`)
     console.log("\nDirect ssh + ControlPersist: no reverse forward, no systemd unit, no port, nothing to sync.")
     process.exit(0)
+    break
+  }
+
+  case "workspaces": {
+    const sub = argv.shift()
+    const json = argv.includes("--json") || sub === "list"
+    const emit = (map) => {
+      if (json) console.log(JSON.stringify(map, null, 2))
+      else console.error(workspaceSummary(map))
+    }
+    switch (sub) {
+      case "sync":
+        emit(await syncWorkspaces())
+        break
+      case "list":
+        emit(await listWorkspaces())
+        break
+      case "add": {
+        const title = argv.shift()
+        const rootIndex = argv.indexOf("--root")
+        const root = rootIndex >= 0 ? argv[rootIndex + 1] : undefined
+        const hostIndex = argv.indexOf("--host")
+        const host = hostIndex >= 0 ? argv[hostIndex + 1] : undefined
+        if (!title || !root) {
+          console.error("lacode workspaces add: usage: lacode workspaces add <title> --root <path> [--host <host>]")
+          process.exit(2)
+        }
+        emit(await addWorkspace({ title, root, host }))
+        break
+      }
+      case "remove": {
+        const title = argv.shift()
+        if (!title) {
+          console.error("lacode workspaces remove: usage: lacode workspaces remove <title>")
+          process.exit(2)
+        }
+        emit(await removeWorkspace(title))
+        break
+      }
+      default:
+        console.error("lacode workspaces: usage: lacode workspaces sync|list|add|remove [--json]")
+        process.exit(2)
+    }
+    // exitCode (not exit) so a piped --json payload is fully flushed.
+    process.exitCode = 0
+    break
+  }
+
+  case "vocab-rewrite": {
+    let title
+    let model
+    for (let i = 0; i < argv.length; i++) {
+      if (argv[i] === "--title") title = argv[++i]
+      else if (argv[i] === "--model") model = argv[++i]
+    }
+    let transcript = ""
+    try {
+      transcript = readFileSync(0, "utf8")
+    } catch {
+      // Closed or missing stdin is an empty transcript, which is still valid.
+      transcript = ""
+    }
+    const result = await rewriteTranscript(transcript, title, defaultVocabRewriteDeps({ model }))
+    if (!result.rewritten) {
+      console.error(`lacode vocab-rewrite: kept original transcript (${result.reason ?? "unchanged"})`)
+    }
+    // stdout carries ONLY the rewritten text; every diagnostic went to stderr.
+    process.stdout.write(result.text)
+    process.exitCode = 0
     break
   }
 
