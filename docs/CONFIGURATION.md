@@ -116,7 +116,7 @@ are the detailed and integration options that need more than a table row.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `promptCritique` | `false` | Opt-in (beta). Prepend a short critique instruction to the prompts of the primary and planner agents (`build`, `plan`, and any user-defined `basic`/`expert` present). The agent warns plainly when a request conflicts with global standards and still does what the user asked. Subagents (`explore`, `implement`, `context`), the hidden `instructions` writer, and pooled variants are untouched. |
+| `promptCritique` | `false` | Opt-in (beta). Prepend a short critique instruction to the prompts of the primary and planner agents (`build`, `plan`, and any user-defined `basic`/`expert` present). The agent names materially better alternatives with their trade-offs, flags conflicts with conventions or accepted practice, and still does what the user asked. Subagents (`explore`, `implement`, `context`), the hidden `instructions` writer, and pooled variants are untouched. |
 | `hex` | off | Opt-in sync of a bounded set of project and tech-stack terms into Hex's shared vocabulary. Set `"hex": { "enabled": true }` in the plugin tuple's options object (`["@lawaty/lacode", { "hex": { "enabled": true } }]`); `enabled` must be exactly `true` — absent or any other value leaves it off. Requires the `hex` CLI (`hex vocabulary list/add/remove`) and `contextAutoUpdate` enabled, since the cartographer owns the sync. When enabled, it derives a bounded set of project and tech-stack terms from the workspace and syncs them into Hex's shared vocabulary, tracking only the terms lacode itself added so terms you added by hand are never removed. It degrades silently when `hex` is missing or a call fails. |
 
 ```jsonc

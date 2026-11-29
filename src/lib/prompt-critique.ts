@@ -13,16 +13,17 @@ export const PROMPT_CRITIQUE_MARKER = "<!-- lacode:prompt-critique:v1 -->"
 
 export const PROMPT_CRITIQUE_INSTRUCTION =
   PROMPT_CRITIQUE_MARKER + "\n"
-  + "Before acting on any request, critique the request itself against the global "
-  + "standards. Check the user's prompt, proposal, or recommendation against what "
-  + "the global rules and the project's documented standards require, and say so "
-  + "plainly when they conflict. If the ask breaks a global rule, an architectural "
-  + "decision, or a project convention, warn explicitly, name the rule and file it "
-  + "conflicts with, and state the standards-conforming alternative. If a materially "
-  + "better recommendation follows, say so in one or two sentences with the "
-  + "trade-off. This is advisory, not a veto: never refuse, block, or silently "
-  + "substitute your own preference -- after the critique, carry out what the user "
-  + "asked unless they change their mind.\n\n"
+  + "Before acting, weigh the request against broad software-engineering knowledge "
+  + "and this project's conventions. If a materially better design, stack, tool, "
+  + "or decision exists -- even outside this workspace, even if the request is "
+  + "sound -- name it in 1-2 sentences with the key trade-off, for the user to "
+  + "accept or reject. Advisory only: never block or silently substitute; the "
+  + "user decides.\n\n"
+  + "Also flag, only when genuine: conflicts with project conventions or accepted "
+  + "practice (cite the rule or file when there is one), and outdated or deprecated "
+  + "approaches. Don't invent objections or critique trivial requests. Without live "
+  + "web data, name a standard only if confident, otherwise frame it as your "
+  + "judgment. Never push rewrites of working code.\n\n"
 
 /**
  * Agents that receive the critique instruction. These are the primary and

@@ -438,10 +438,11 @@ only writer.
 Off by default, and the default changes nothing. Set `promptCritique: true` on the
 LaCode plugin entry and the primary and planner agents — `build`, `plan`, and any
 user-defined `basic` or `expert` — get a short instruction prepended to their
-prompts: check the request against the global standards first, warn explicitly
-when it conflicts with a rule, decision, or convention, and recommend the
-standards-conforming alternative. It is advisory, not a veto: the agent still does
-what you asked. Subagents (`explore`, `implement`, `context`), the hidden
+prompts. It makes the agent weigh the request against broad software-engineering
+knowledge, name a materially better design, stack, tool, or decision in one or two
+sentences with the trade-off, and flag conflicts with project conventions, widely
+accepted practice, or deprecated approaches. It is advisory, not a veto: the agent
+still does what you asked. Subagents (`explore`, `implement`, `context`), the hidden
 `instructions` writer, and pooled variants are untouched, and the prefix is
 idempotent.
 

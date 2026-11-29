@@ -6,6 +6,7 @@ import { ROOT, cleanupAll, stubInput } from "./_harness.mjs"
 import {
   PROMPT_CRITIQUE_INSTRUCTION,
   PROMPT_CRITIQUE_MARKER,
+  applyPromptCritique,
 } from "../../src/lib/prompt-critique.ts"
 
 test.after(cleanupAll)
@@ -83,4 +84,40 @@ test("[US-42] running the config hook twice does not duplicate the instruction",
     "the marker must appear exactly once",
   )
   await hooks.dispose()
+})
+
+test("[US-42] the instruction constant starts with the marker exactly once", async () => {
+  assert.ok(
+    PROMPT_CRITIQUE_INSTRUCTION.startsWith(PROMPT_CRITIQUE_MARKER),
+    "the instruction must start with the critique marker",
+  )
+  assert.equal(
+    PROMPT_CRITIQUE_INSTRUCTION.split(PROMPT_CRITIQUE_MARKER).length - 1,
+    1,
+    "the marker must occur exactly once in the instruction",
+  )
+})
+
+test("[US-42] a non-string prompt is skipped untouched while valid prompts are prefixed", async () => {
+  const cfg = {
+    agent: {
+      basic: { description: "basic", mode: "primary", prompt: 42 },
+      build: { description: "build", mode: "primary", prompt: "BUILD ORIGINAL" },
+    },
+  }
+  applyPromptCritique(cfg, true)
+  assert.equal(cfg.agent.basic.prompt, 42, "a non-string prompt must be left untouched")
+  assert.ok(
+    cfg.agent.build.prompt.startsWith(PROMPT_CRITIQUE_MARKER),
+    "a valid string prompt must still get the prefix",
+  )
+})
+
+test("[US-42] the instruction body stays within a generous word budget", async () => {
+  const body = PROMPT_CRITIQUE_INSTRUCTION.slice(PROMPT_CRITIQUE_MARKER.length).trim()
+  const words = body.split(/\s+/).filter(Boolean)
+  assert.ok(
+    words.length <= 140,
+    `the instruction body must be at most 140 words (got ${words.length})`,
+  )
 })

@@ -3,18 +3,7 @@
 > **Beta.** `promptCritique` ships on the npm `beta` dist-tag. It is off by
 > default and changes nothing until you enable it.
 
-Prompt critique makes the primary and planner agents check your request against
-the global standards before they act. When you enable it, LaCode prepends a short
-instruction to the prompts of those agents. The agent then warns you plainly when
-your prompt, proposal, or recommendation conflicts with a global rule, an
-architectural decision, or a project convention — and names the rule and file it
-conflicts with — instead of silently following the request. If a materially
-better recommendation follows from the standards, the agent says so with the
-trade-off.
-
-It is advisory, not a veto. The agent must still carry out what you asked unless
-you change your mind; it may not refuse, block, or silently substitute its own
-preference.
+Prompt critique makes the primary and planner agents weigh your request against broad software-engineering knowledge and the project's conventions before they act. When a materially better design, stack, tool, or decision exists — even outside this workspace — the agent names it in one or two sentences with the key trade-off, so you can accept or reject it. It also flags conflicts with project conventions or widely accepted practice (citing the rule or file when there is one) and outdated or deprecated approaches. It is advisory, not a veto: the agent never refuses, blocks, or silently substitutes its preference. It raises only genuine concerns — no invented objections, no critiques of trivial requests, no pushing rewrites of working code — and, without live web data, names a standard only when confident.
 
 ## Enabling it
 
@@ -54,7 +43,9 @@ prepended once. Running the config hook again does not duplicate it.
 
 ```text
 <!-- lacode:prompt-critique:v1 -->
-Before acting on any request, critique the request itself against the global standards. Check the user's prompt, proposal, or recommendation against what the global rules and the project's documented standards require, and say so plainly when they conflict. If the ask breaks a global rule, an architectural decision, or a project convention, warn explicitly, name the rule and file it conflicts with, and state the standards-conforming alternative. If a materially better recommendation follows, say so in one or two sentences with the trade-off. This is advisory, not a veto: never refuse, block, or silently substitute your own preference -- after the critique, carry out what the user asked unless they change their mind.
+Before acting, weigh the request against broad software-engineering knowledge and this project's conventions. If a materially better design, stack, tool, or decision exists -- even outside this workspace, even if the request is sound -- name it in 1-2 sentences with the key trade-off, for the user to accept or reject. Advisory only: never block or silently substitute; the user decides.
+
+Also flag, only when genuine: conflicts with project conventions or accepted practice (cite the rule or file when there is one), and outdated or deprecated approaches. Don't invent objections or critique trivial requests. Without live web data, name a standard only if confident, otherwise frame it as your judgment. Never push rewrites of working code.
 ```
 
 ## How it differs from `AGENTS.md`

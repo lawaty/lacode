@@ -629,9 +629,9 @@ A question costs a full turn and a human decision, even when the agent has a cle
 - [ ] Given the README and configuration reference, Then the `ykb` option and the `/ykb` and `/modes` commands are documented.
 
 ### US-42: Prompt critique is opt-in and reaches only primary and planner agents
-**As a** user who wants the agent to challenge my request against the standards, **I want** an opt-in `promptCritique` option that prepends a fixed critique instruction only to primary and planner agents, **so that** I get an explicit warning when my prompt conflicts with the global rules without making every subagent slower or changing behavior by default.
+**As a** user who wants the agent to challenge my request against the standards, **I want** an opt-in `promptCritique` option that prepends a fixed critique instruction only to primary and planner agents, **so that** the agent names materially better alternatives with their trade-offs and warns me when my prompt conflicts with conventions, accepted practice, or the project's standards.
 
-The option defaults to off, so upgrading changes nothing. When it is on, the instruction is prepended to `build`, `plan`, and any `basic`/`expert` agent present. Subagents (`explore`, `implement`, `context`), the hidden `instructions` writer, and pooled variants are left untouched. The prefix carries a marker and is idempotent, so a reload never duplicates it. The instruction is advisory: the agent may warn and recommend, but it must still carry out the request unless the user changes their mind.
+The option defaults to off, so upgrading changes nothing. When it is on, the instruction is prepended to `build`, `plan`, and any `basic`/`expert` agent present. Subagents (`explore`, `implement`, `context`), the hidden `instructions` writer, and pooled variants are left untouched. The prefix carries a marker and is idempotent, so a reload never duplicates it. The instruction is advisory: the agent may name materially better alternatives and warn about conflicts, but it must still carry out the request unless the user changes their mind.
 
 **Story ID(s) for tests:** US-42
 **Acceptance criteria:**
