@@ -1,6 +1,6 @@
 # Configuration reference
 
-The plugin options, where the model pool gets its slots, and exactly what LaCode writes into your config. The short version is in the [README](../README.md#configure).
+The plugin options, where the model pool gets its slots, and exactly what LaCode writes into your config. The full option table is in the [README](../README.md#configure); this reference covers the detailed and integration options.
 
 ## Pool preset resolution
 
@@ -111,9 +111,13 @@ The toggles edit the `yolo` / `ykb` options on the lacode plugin entry in your g
 
 ## Plugin options
 
+The full option table is in the [README](../README.md#configure). Listed here
+are the detailed and integration options that need more than a table row.
+
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `promptCritique` | `false` | Opt-in (beta). Prepend a short critique instruction to the prompts of the primary and planner agents (`build`, `plan`, and any user-defined `basic`/`expert` present). The agent warns plainly when a request conflicts with global standards and still does what the user asked. Subagents (`explore`, `implement`, `context`), the hidden `instructions` writer, and pooled variants are untouched. |
+| `hex` | off | Opt-in sync of a bounded set of project and tech-stack terms into Hex's shared vocabulary. Set `"hex": { "enabled": true }` in the plugin tuple's options object (`["@lawaty/lacode", { "hex": { "enabled": true } }]`); `enabled` must be exactly `true` — absent or any other value leaves it off. Requires the `hex` CLI (`hex vocabulary list/add/remove`) and `contextAutoUpdate` enabled, since the cartographer owns the sync. When enabled, it derives a bounded set of project and tech-stack terms from the workspace and syncs them into Hex's shared vocabulary, tracking only the terms lacode itself added so terms you added by hand are never removed. It degrades silently when `hex` is missing or a call fails. |
 
 ```jsonc
 {
@@ -124,6 +128,29 @@ The toggles edit the `yolo` / `ykb` options on the lacode plugin entry in your g
 ```
 
 See [Prompt critique](PROMPT-CRITIQUE.md) for the exact behavior and agent scope.
+
+### Hex vocabulary sync
+
+`hex` is off by default. Enable it on the lacode plugin entry:
+
+```jsonc
+{
+  "plugin": [
+    ["@lawaty/lacode", { "hex": { "enabled": true } }]
+  ]
+}
+```
+
+`enabled` must be exactly `true`; an absent option or any other value leaves the
+integration off. The option requires the `hex` CLI on `PATH` — it uses
+`hex vocabulary list`, `hex vocabulary add` and `hex vocabulary remove` — and
+requires `contextAutoUpdate` to be enabled, because the cartographer owns the
+sync. When enabled, it derives a bounded set of project and tech-stack terms
+from the workspace and syncs them into Hex's shared vocabulary. Terms come from
+`.opencode/context/vocab.md` when that file is present and yields usable terms;
+otherwise they fall back to terms derived from the project manifests. It tracks
+only the terms lacode itself added, so terms you added by hand are never removed.
+It degrades silently when the `hex` CLI is missing or a call fails.
 
 
 ## Which models run which agent
@@ -143,7 +170,8 @@ config — for example `"tools": { "playwright_*": false }` — then the pooled
 exploration and implementation bases (`explore` and `implement`, plus their
 hidden `<base>-<slot>` pool variants, one per resolved slot) lose browser access, and **nothing tells them why**: the tool call is simply
 refused mid-task. `context` gets no grant either, which is correct — it
-writes the context map and has no business in a browser.
+writes the context map's five navigation files plus `vocab.md` and has no
+business in a browser.
 
 opencode folds an agent's `tools` into its permission list **at config-load
 time**, while decoding the config — before any plugin runs. A plugin's `config`

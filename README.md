@@ -75,8 +75,8 @@ stale for no visible reason. (The pool's slot files are the exception: editing
 opencode agent list | grep -E '^(explore|implement|context)'
 ```
 
-You should see `explore`, `implement` and `context`, each with hidden `-1`..`-4`
-pool variants alongside. That is the whole install, and you are done.
+You should see `explore`, `implement` and `context`, each with one hidden variant
+per resolved slot alongside. That is the whole install, and you are done.
 
 Each pool slot controls the rate-limit-reset desktop notice. The default is on
 for `opencode` and `opencode-go` slots, configurable with `notifyProviders`
@@ -155,6 +155,7 @@ option is optional:
 | `enabled` | `true` | The single off switch. `false` injects nothing at all and does no writes. |
 | `models` | — | An inline slot list; `weight` is that line's budget and cap, a model may repeat, and there is no slot cap. Highest-priority source. |
 | `modelsFile` | — | An explicit slot file; short-circuits the [resolution chain](docs/CONFIGURATION.md#pool-preset-resolution). |
+| `notifyProviders` | `["opencode","opencode-go"]` | Default provider set for the slot re-admission notice. Accepts provider ids, `"all"` or `"none"`; a per-slot `notify:on`/`notify:off` still overrides it. |
 | `reapMs` | `30000` | Hang-reaper interval. |
 | `probeMs` | `900000` | How often benched models are checked by actually using them. `0` turns the periodic check off and leaves the `pool_recheck` tool as the only way to ask. |
 | `selfUpdate` | `true` | Check for a newer release at most once per ~6h and install it in the background; it applies on the next opencode start. `false` — or `LACODE_NO_SELFUPDATE=1` — turns the check off. |
@@ -163,12 +164,15 @@ option is optional:
 | `sound` | `true` | Play a short tone with each notification, one per outcome, so you can tell a finished session from a question or a permission prompt without reading the popup. It is opt-out: `false` — or `LACODE_SOUND=0` (`false`, `off`, `no` work too, and beat the option) — turns the sound off, and anything else, a typo included, leaves it on. |
 | `omniroute` | — | Optional [OmniRoute](docs/OMNIROUTE.md) gateway integration. Absent or `{ enabled: false }` changes nothing. |
 | `contextAutoUpdate` | `true` | Automatic context-map refresh when a session that edited files goes idle. `false` turns the automatic update off; the `/context-init` and `/context-update` commands still work. |
+| `hex` | off | Opt-in sync of a bounded set of project and tech-stack terms into Hex's shared vocabulary. Set `"hex": { "enabled": true }` in the plugin tuple's options object (`["@lawaty/lacode", { "hex": { "enabled": true } }]`); `enabled` must be exactly `true` — absent or any other value leaves it off. Requires the `hex` CLI (`hex vocabulary list/add/remove`) and `contextAutoUpdate` enabled, since the cartographer owns the sync. When enabled, it takes the terms from `.opencode/context/vocab.md` when present, falling back to project and tech-stack terms derived from the workspace manifests, and syncs them into Hex's shared vocabulary, tracking only the terms lacode itself added so terms you added by hand are never removed. It degrades silently when `hex` is missing or a call fails. |
 | `timeline` | enabled | Per-session timeline summary. `false` disables it (`LACODE_TIMELINE=0` does the same); an object sets `intervalMs`, `maxEntries`, `retryMs` and `maxBackoffMs`. |
 | `yolo` | `false` | YOLO mode: permission requests that would ask are auto-approved. Explicit `deny` rules still win. The TUI writes this option when you run `/yolo`. |
 | `ykb` | `false` | YKB (You Know Better) mode: the agent is told not to ask, and questions that still appear are answered with the recommended option. The TUI writes this option when you run `/ykb`. |
 | `watchMs` | `1000` | How often the pool files are checked for changes. `0` disables live reload. |
 | `watchDebounceMs` | `250` | Collapse a burst of editor writes into one reload. |
 | `imagePaste` | — | Image attachments: `maxBytes` (4 MiB), `maxImages` (10) and `dir`. |
+
+The `timeline` option controls a per-session timeline sidebar (`src/tui/timeline.tsx`), mounted by default and showing the most recent entries newest-first; `timeline: false` removes it.
 
 ## Modes
 
@@ -332,17 +336,28 @@ Two more surfaces that need no configuration:
   LaCode waits up to ten minutes for the click. See
   [Notifications](docs/NOTIFICATIONS.md).
 
+Two background repairs need no configuration: on Linux, a one-per-version timer
+migration installs or refreshes a systemd user timer that runs `refresh-pool`
+(`src/lib/timer-migration.ts`); and a provider-compat fetch wrapper normalizes
+object-shaped reasoning in streams and retries a known flaky upstream 400, so a
+provider's response shape or a transient gateway fault cannot fail a spawn
+(`src/lib/provider-compat.ts`). Both degrade silently when the platform or host
+does not support them.
+
 ## Context map
 
 Agents are stateless between tasks, and exploring your repository is the most
 expensive part of any task — so every agent pays for it again, re-deriving the
 same layout, entry points and boundaries from scratch. LaCode keeps a short,
 maintained map of the repository in `.opencode/context/` — five navigation files
-(`architecture`, `contexts`, `conventions`, `workflows`, `decisions`) — and injects
-a standing rule that every agent reads the relevant file before exploring and
-starts from the canonical entry points it lists. The map holds conclusions, not
-inventories: it answers "what should I look at first?" and nothing else, which
-is what makes reading it cheaper than the exploration it replaces.
+(`architecture`, `contexts`, `conventions`, `workflows`, `decisions`) plus
+`vocab.md`, a cartographer-written dictation vocabulary outside the map schema:
+a single `# Vocabulary` heading with at most 40 `- term` lines and no
+explanations, links, dates or nested bullets — and injects a standing rule that
+every agent reads the relevant file before exploring and starts from the
+canonical entry points it lists. The map holds conclusions, not inventories: it
+answers "what should I look at first?" and nothing else, which is what makes
+reading it cheaper than the exploration it replaces.
 
 It keeps itself current. When a session that edited code goes idle, LaCode
 starts a `context` run that borrows a slot from the same pool every
@@ -366,7 +381,8 @@ are reading:
 ```
 
 The map is local and untracked — it describes your checkout on your machine, so
-it is not committed and not synced. If it is missing, agents check, find
+it is not committed and not synced. `vocab.md` is local and untracked too, and is
+not synced as part of the map schema. If it is missing, agents check, find
 nothing and carry on without it. What this buys is tokens not spent
 re-discovering structure; as with everything else here, no savings percentage is
 published, because none has been independently measured. The mechanism, the
@@ -530,6 +546,11 @@ Platform adapter matrix, env vars and Windows caveats: [Notifications](docs/NOTI
 
 `lacode-voice` manages the local voice sidecar: `start`, `doctor`, `status`, and
 `model fetch-model`. The model download shows a byte progress bar on a TTY.
+
+In the TUI, the palette commands `Voice: dictate`, `Voice: answer question or
+permission` and `Voice: check setup` (registered as `lacode.voice.dictate`,
+`lacode.voice.answer` and `lacode.voice.check`) drive that local sidecar through
+the keymap; the dictate and answer keys bind to the first two when enabled.
 
 ## Further reading
 

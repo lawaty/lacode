@@ -15,7 +15,7 @@ line. Criteria that cannot be observed without a running server are not in this
 document; everything here is testable offline with a stub client and a
 `mkdtempSync` state directory.
 
-**Terminology.** A *slot* is one entry in `presets/free-tier.json`, carrying a model, a `weight` and an optional `ceiling`. A slot's `weight` is its per-pass budget: the number of concurrent claims one pass may add before the next slot is preferred. Its `ceiling` (max parallel sessions) is the hard cap and defaults to the weight. A *pass* is one declaration-order sweep of the slot list; when every usable slot has reached its weight, later passes fill toward each slot's ceiling. There is no slot cap, and a model may appear on more than one line — each line is its own slot with its own weight and ceiling. Preference is by declaration order, never by weight. A *base* is a pooled agent type (`explore`), and its slot holders are `<base>-<slot>`, hidden in `opencode.jsonc`. A *claim* is a running spawn recorded in `claims.<pid>.json`. A *context map* is the five-file `.opencode/context/` codemap described in Epic G.
+**Terminology.** A *slot* is one entry in `presets/free-tier.json`, carrying a model, a `weight` and an optional `ceiling`. A slot's `weight` is its per-pass budget: the number of concurrent claims one pass may add before the next slot is preferred. Its `ceiling` (max parallel sessions) is the hard cap and defaults to the weight. A *pass* is one declaration-order sweep of the slot list; when every usable slot has reached its weight, later passes fill toward each slot's ceiling. There is no slot cap, and a model may appear on more than one line — each line is its own slot with its own weight and ceiling. Preference is by declaration order, never by weight. A *base* is a pooled agent type (`explore`), and its slot holders are `<base>-<slot>`, hidden in `opencode.jsonc`. A *claim* is a running spawn recorded in `claims.<pid>.json`. A *context map* is the five navigation files plus `vocab.md` in `.opencode/context/` described in Epic G.
 
 ---
 
@@ -470,8 +470,8 @@ opencode's plugin cache is **write-once**. It resolves `@lawaty/lacode` to an ex
 Every task opens by exploring the repository from scratch. The same directory
 layout, the same entry points and the same layering are rediscovered — and
 re-paid for — on every run, and nothing written down survives the session that
-learned it. LaCode keeps a five-file codemap at `.opencode/context/` and makes
-agents read it before they explore, then keeps it current on its own.
+learned it. LaCode keeps five navigation files plus `vocab.md` at `.opencode/context/` and makes
+agents read them before they explore, then keeps them current on its own.
 
 ### US-19: Curated map replaces cold exploration
 **As a** user, **I want** agents to start from a maintained map of the codebase, **so that** each task spends fewer tokens on re-discovering structure that is already written down.
@@ -482,6 +482,7 @@ agents read it before they explore, then keeps it current on its own.
 - [ ] Given the injected agent set, When the slot variants are built, Then a hidden `context-<slot>` variant exists for every slot the pool can hand out, so a cartography run borrows shared capacity instead of a dedicated model.
 - [ ] Given the shipped agent prompts and the context agent, When they are inspected, Then they carry the standing context-map rule — naming all five map files, checking with `ls` and never the `glob` tool, reading only the file relevant to the task, and starting from the canonical entry points the map lists — because that rule now lives in the repo-level `AGENTS.md` rather than being injected into the user's `instructions` array.
 - [ ] Given the injected `context`, When its prompt is inspected, Then it names the five files it owns, requires a short "Start here" list of canonical files per significant subsystem, and forbids file inventories — the map answers "what should I look at first?", never "tell me everything".
+- [ ] Given the injected `context` prompt, When it is inspected, Then it also names `.opencode/context/vocab.md` as a bounded dictation vocabulary alongside the five navigation files.
 
 ### US-20: The map stays current without being asked
 **As a** user, **I want** the map refreshed automatically after a session that edited code, **so that** agents are never misled by stale documentation.
@@ -494,6 +495,7 @@ agents read it before they explore, then keeps it current on its own.
 - [ ] Given an automatic run borrowed a pool slot, When it completes, Then the slot is released and the cartographer session going idle does not spawn a second run.
 - [ ] Given an automatic run that changed nothing on disk, When it reports, Then it says the map was not changed rather than reporting success, so a cartographer that was blocked from writing is distinguishable from one that had nothing to do.
 - [ ] Given an automatic run that failed, When it reports, Then the paths it was given are queued again, so a failed run does not strand the work.
+- [ ] Given a successful automatic map update with the Hex vocabulary sync enabled, When the run completes, Then a vocabulary sync is triggered after the update (`src/plugins/context-autoupdate.ts:595`), so the shared dictation vocabulary follows the map.
 
 ### US-21: One writer keeps the map coherent
 **As a** user, **I want** exactly one agent allowed to write the map, **so that** concurrent sessions cannot fight over it or produce contradictory versions.
@@ -510,6 +512,7 @@ Enforcement is split deliberately, and the split matters: **what the permission 
 - [ ] Given a config in which a non-cartographer agent would be granted the map, When the writer rule is verified, Then it reports that agent by name together with the rule that wins for it, and the report is silent once the deny is narrowed and placed last.
 - [ ] Given an agent other than `context` finishes work, When the standing rule reaches it, Then it is told never to edit the map itself and to report what belongs in it instead, so that a denied agent knows what to do rather than only that it was refused.
 - [ ] Given `edit` is denied for the map, When the same agents read the map, Then reading is unaffected: the rule narrows the `edit` tool only, so the map stays readable by exactly the agents that are told to check it.
+- [ ] Given `.opencode/context/vocab.md`, When every agent's `edit` permission is evaluated against it, Then `context` is the only writer allowed by the directory grant and every other file-writing agent is denied, so the dictation vocabulary has the same single writer as the navigation files.
 
 ### US-22: On-demand map operations
 **As a** user, **I want** `/context-init`, `/context-update` and `/context-review`, **so that** I can bootstrap, refresh, or audit the map whenever I don't trust it.
@@ -521,6 +524,18 @@ Enforcement is split deliberately, and the split matters: **what the permission 
 - [ ] Given the three commands have been injected, When their templates are inspected, Then each names the procedure it delegates to (bootstrap, incremental update, or review) and none carries an unsubstituted placeholder other than `/context-update`'s single `$ARGUMENTS`.
 - [ ] Given the user's config already defines one of the three commands, When the config hook runs, Then that command is left byte-identical while the other two are still added.
 - [ ] Given the commands are injected, When each one's target agent is resolved against the same config object, Then all three resolve to an agent that actually exists there — a command must never point at a missing agent.
+
+### US-50: Hex vocabulary sync keeps the dictation vocabulary current
+**As a** user who dictates with Hex, **I want** the project's terms synced into Hex's shared vocabulary, **so that** dictation recognises the names and packages I work with without manual upkeep.
+
+**Story ID(s) for tests:** US-50
+**Acceptance criteria:**
+- [ ] Given a config with no `hex` option, or one that is not exactly `true`, When the context-autoupdate factory initialises and when a cartographer run completes, Then no `hex` CLI call is made and no ownership state file is written — the sync is off by default.
+- [ ] Given `hex: { enabled: true }` together with `contextAutoUpdate`, When the factory initialises (`src/plugins/context-autoupdate.ts:296`) and again after a successful map update (`:595`), Then a vocabulary sync runs at both moments, and an in-flight guard collapses an overlapping second trigger into one sync rather than running two.
+- [ ] Given `.opencode/context/vocab.md` with usable `- term` lines, When terms are derived, Then those terms win over anything derived from the manifests; given the file is absent, empty, malformed or heading-only, Then derivation falls back to the manifests.
+- [ ] Given terms a user added to Hex by hand, When a sync reconciles the vocabulary, Then those manual terms are never removed; only terms recorded as lacode-owned in the local state file are eligible for removal.
+- [ ] Given the `hex` CLI is missing or any `hex` call fails, When a sync runs, Then it degrades to a skipped sync and logs the outcome without throwing out of the factory or the hook.
+- [ ] Given the cartographer prompt, When it is inspected, Then it names `.opencode/context/vocab.md` with a single `# Vocabulary` heading, at most 40 `- term` lines, and no explanations, links, dates or nested bullets.
 
 ### US-35: A timeline survives a restart and resumes unfinished work
 **As a** user whose opencode process restarts in the middle of a session, **I want** the timeline to remember what it has already summarized and to finish the slice it had not written yet, **so that** a crash or restart never silently loses part of the session's work record.
@@ -731,6 +746,7 @@ table was filled in.
 | US-20 | G | `tests/stories/g-context-management.test.mjs` |
 | US-21 | G | `tests/stories/g-context-management.test.mjs`, `tests/permission-test.mjs` |
 | US-22 | G | `tests/stories/g-context-management.test.mjs` |
+| US-50 | G | `tests/stories/g-context-management.test.mjs`, `tests/hex-vocabulary-test.mjs`, `tests/project-vocabulary-test.mjs` |
 | US-35 | G | `tests/stories/j-timeline-reliability.test.mjs` |
 | US-36 | G | `tests/stories/j-timeline-reliability.test.mjs` |
 | US-32 | H | `tests/retire-old-sessions-test.mjs` |
@@ -747,6 +763,6 @@ The root-level suites under `tests/` are unit-style; the `tests/stories/` suites
 the behavioural layer, written one epic per file with every test name carrying
 its story id. Run everything with `npm test`.
 
-46/46 stories covered by 439 test case(s); thinnest story has 1.
+47/47 stories covered by 443 test case(s); thinnest story has 1.
 No story is untested. The scan covers the `tests/stories/` suites and the root-level
 `tests/*-test.mjs` suites.

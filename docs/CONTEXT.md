@@ -29,8 +29,8 @@ the exploration it replaces is worse than no map:
   for order mutations", not "there is a file called OrderService in
   `src/orders/`". The cartographer is forbidden by name from writing directory
   listings, copying source, or restating what the README already says.
-- **One file per question.** Five navigation files, each with a defined scope, so
-  an agent reads one of them rather than all of them.
+- **One file per question.** Five navigation files plus `vocab.md`, each with a
+  defined scope, so an agent reads one of them rather than all of them.
 - **Canonical entry points.** The highest-value thing in the map is a short
   "Start here" list per subsystem: the canonical files an agent should open, each
   with a one-phrase reason.
@@ -47,7 +47,7 @@ harness that produces a number for your own workload.
 
 ## The files in the map
 
-`.opencode/context/` holds the five navigation files below:
+`.opencode/context/` holds the five navigation files below, plus `vocab.md`:
 
 | File | What belongs in it |
 | --- | --- |
@@ -56,6 +56,14 @@ harness that produces a number for your own workload.
 | `conventions.md` | Repository-specific rules: naming, module layout, error handling, testing, persistence. Read this before writing code, not after. |
 | `workflows.md` | The few runtime flows worth tracing end to end — how a request becomes a mutation, how a plugin hook reaches the thing it hooks. Read this when you need to know what actually happens at runtime. |
 | `decisions.md` | Architectural constraints that bind future work and that the repository's own decision log does not already record. Each entry states the constraint and points at the page or path that owns it. Capped at 120 non-blank lines; decision records and deliberation are not copied here. |
+| `vocab.md` | A bounded dictation vocabulary: one `- term` per line under a single `# Vocabulary` heading, at most 40 terms. |
+
+`vocab.md` is cartographer-written but is not a navigation file: it holds a
+single `# Vocabulary` heading with one `- term` per line, at most 40 terms. It
+is exempt from the entry contract — no provenance markers, pointers or
+verification dates — and the lifecycle and audit passes ignore it entirely. It
+has the same single writer (`context`) as the navigation files and is local and
+untracked like the rest of the map.
 
 The project's root `AGENTS.md` is the standing-instructions home: the client's
 own statement of intent, what they want worked on and how they want it
@@ -278,6 +286,9 @@ to check is that permission rule, not the map's content.
 | `context map validation failed: N issue(s)` | The run's map is off schema or over budget, cites a missing path/section, restates a page, or has a possible contradiction. The map is **not** rewritten; the log names up to 20 issues and the paths to fix. |
 | `context map is not writable: …` | Your config's one-writer rule does not match the path opencode evaluates. Nothing will update until you fix it. |
 | `context map has more than one writer: …` | An agent other than `context` would be granted the map. The offending agent and the winning rule are named. |
+| `hex vocabulary: +N -M kept K` | The Hex sync added N terms, removed M and left K unchanged. Emitted when `hex` is enabled. |
+| `hex vocabulary: skipped` | The Hex sync had nothing to change. |
+| `hex vocabulary: sync failed: …` | A Hex CLI call failed. The sync is fire-and-forget and does not fail the map update. |
 
 ## Reference
 

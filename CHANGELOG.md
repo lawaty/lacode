@@ -7,6 +7,22 @@ All notable changes to LaCode are recorded here. The format follows
 Versions come from git release commits; the npm version is bumped in the same
 commit as the changelog entry it describes.
 
+## [2.6.0-beta.0] — Hex dictation vocabulary and cartographer vocab.md
+
+### Added
+
+- Hex vocabulary: new opt-in `hex` plugin option for syncing a Hex dictation vocabulary; it stays off unless `enabled` is exactly `true`.
+- Cartographer: writes `.opencode/context/vocab.md` as a sixth, non-schema context file with one `# Vocabulary` heading, one `- term` per line, and at most 40 terms.
+
+### Changed
+
+- Hex vocabulary: LaCode reads `vocab.md` first and falls back to manifest-derived project and tech-stack terms. Sync removes only LaCode-owned terms, preserving manually added Hex terms.
+- Cartographer: vocabulary sync is fail-soft, gated on `contextAutoUpdate`, and runs at cartographer initialization and after a successful map update.
+
+### Documented
+
+- Updated README, docs, user story US-50, and tests for Hex dictation vocabulary and the cartographer's `vocab.md`.
+
 ## [2.5.0-beta.0] — review agent and honest pool notices
 
 ### Added
@@ -1398,7 +1414,8 @@ experimental; `latest` remains 0.4.2.
 
 - First published release: pooled subagents over a shared set of models.
 
-[Unreleased]: https://github.com/lawaty/lacode/compare/v2.5.0-beta.0...HEAD
+[Unreleased]: https://github.com/lawaty/lacode/compare/v2.6.0-beta.0...HEAD
+[2.6.0-beta.0]: https://github.com/lawaty/lacode/compare/v2.5.0-beta.0...v2.6.0-beta.0
 [2.5.0-beta.0]: https://github.com/lawaty/lacode/compare/v2.4.0-beta.2...v2.5.0-beta.0
 [2.4.0-beta.2]: https://github.com/lawaty/lacode/compare/v2.4.0-beta.1...v2.4.0-beta.2
 [2.4.0-beta.1]: https://github.com/lawaty/lacode/compare/v2.3.1...v2.4.0-beta.1

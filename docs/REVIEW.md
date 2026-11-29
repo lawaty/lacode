@@ -4,7 +4,7 @@ The `review` primary agent organises a feature-by-feature review of a large chan
 
 ## Flow
 
-1. **Scope** — Default to `HEAD`, including untracked files. If a base branch is named, use its merge-base. Use a task or plan from a named file, or the matching task in `.opencode/context/active.md`, when one applies. Note pre-staged files before the review starts.
+1. **Scope** — Default to `HEAD`, including untracked files. If a base branch is named, use its merge-base. Use the task or plan from the named file when one applies. Note pre-staged files before the review starts.
 2. **Inventory** — Read the change with the four git commands from the prompt: `git status --porcelain`, `git diff --name-status -M`, `git diff --numstat`, and `git ls-files -o --exclude-standard`.
 3. **Group** — Group files into features. Mechanically verify every changed or untracked file is in exactly one group, then stop for approval before reviewing features.
 4. **Review one feature** — Read docs/map first. Inspect with a focused `git diff -- <paths>`; read untracked files directly. Apply attention checks, separate mechanical from logic-core work, flag test-quality issues, and cite `[binding]` rules when they apply.

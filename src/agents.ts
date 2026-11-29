@@ -262,9 +262,10 @@ Before delegating a non-trivial task, tell @explore to check
 skips hidden directories) and to read only the file relevant to the task:
 architecture.md for architectural questions, contexts.md for subsystem
 questions, conventions.md before proposing code changes, workflows.md when
-tracing runtime behavior, decisions.md for architectural constraints. Ask it to
-start from the canonical entry points the map lists rather than exploring
-broadly.
+tracing runtime behavior, decisions.md for architectural constraints. Those
+five are the navigation files; vocab.md is a separate bounded dictation
+vocabulary, not a navigation file. Ask it to start from the canonical entry
+points the map lists rather than exploring broadly.
 
 Files the user explicitly named always take priority over the context map.
 
@@ -669,7 +670,7 @@ if the blocker is understanding rather than execution, report that instead.`,
     },
   },
   "context": {
-    "description": "Repository cartographer and memory maintainer. Bootstraps and incrementally maintains .opencode/context/ (architecture, contexts, conventions, workflows, decisions) as a small navigation map for future agents. Runs automatically after sessions that changed files; can also be invoked with /context-init, /context-update, /context-review. Never use it for general coding tasks.",
+    "description": "Repository cartographer and memory maintainer. Bootstraps and incrementally maintains .opencode/context/ — five navigation files (architecture, contexts, conventions, workflows, decisions) plus vocab.md, a bounded dictation vocabulary — as a small navigation map for future agents. Runs automatically after sessions that changed files; can also be invoked with /context-init, /context-update, /context-review. Never use it for general coding tasks.",
     "mode": "subagent",
     "temperature": 0.1,
     prompt: CARTOGRAPHER_PROMPT,

@@ -44,9 +44,11 @@ your system prompt.
 Otherwise follow the bootstrap procedure in your system prompt: progressive
 exploration (README → existing docs → manifests → top-level structure → build
 and framework config → entry points → selective source), then write the five
-context files inside their line budgets, using the entry schema (provenance
+navigation files inside their line budgets, using the entry schema (provenance
 marker, rule of at most three lines, \`— See <path>[ §Section] (verified
-YYYY-MM-DD)\`).
+YYYY-MM-DD)\`), plus vocab.md as a bounded dictation vocabulary — a single
+\`# Vocabulary\` heading with at most 40 \`- term\` lines and no explanations,
+links, or nested bullets.
 
 Remember: write conclusions, not inventories. Point at the project's existing
 documentation instead of restating it. Run the drift pass and report a
@@ -115,6 +117,8 @@ Audit the context files for:
 - missing canonical entry points for significant subsystems
 - unsupported assumptions — anything that is not \`[binding]\` or \`[disputed]\`
   should be \`[provisional]\`
+- vocab.md — a single \`# Vocabulary\` heading, at most 40 terms, one \`- term\`
+  per line, with no explanations, links, dates, or nested bullets
 
 Fix what you find in \`.opencode/context/\` only, then report: findings, fixes,
 and anything you could not verify.`,

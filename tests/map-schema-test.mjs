@@ -388,6 +388,10 @@ test("the prompt the model runs is the tracked prompt, and it states the contrac
     "Drift check — report, never overwrite",
     "Never the archive",
     "non-blank lines",
+    "vocab.md",
+    "# Vocabulary",
+    "`- term` per line",
+    "At most 40 terms",
   ]) {
     assert.ok(tracked.includes(phrase), `prompt is missing: ${phrase}`)
   }

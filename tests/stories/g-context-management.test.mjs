@@ -24,7 +24,7 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { AGENTS, POOLED_BASES } from "../../src/agents.ts"
@@ -111,7 +111,7 @@ const withHome = async (home, fn) => {
  * parentID. Child sessions are supplied per-test, because "only the root
  * session refreshes the map" is itself one of the things US-20 asserts.
  */
-const bootAutoupdate = async ({ withMap = false, sessions = {} } = {}) => {
+const bootAutoupdate = async ({ withMap = false, sessions = {}, hexEnabled } = {}) => {
   const root = scratch("proj-")
   const mapDir = join(root, ".opencode", "context")
   if (withMap) {
@@ -125,7 +125,9 @@ const bootAutoupdate = async ({ withMap = false, sessions = {} } = {}) => {
   const home = scratch("home-")
   // The autoupdate plugin borrows from the same pool; pin it to the preset so a
   // developer's own ~/.config/lacode/pool.txt cannot leak into the assertion.
-  const hooks = await withHome(home, () => contextAutoUpdateHooks(stub.input, { modelsFile: PRESET }))
+  // The third argument is the Hex opt-in; absent (undefined) means off, which is
+  // the default every pre-US-50 case relies on.
+  const hooks = await withHome(home, () => contextAutoUpdateHooks(stub.input, { modelsFile: PRESET }, hexEnabled))
   return { stub, hooks, root, mapDir, home }
 }
 
@@ -262,6 +264,9 @@ test("[US-19] the cartographer is told to write an index, not an inventory", asy
   for (const name of MAP_FILES) {
     assert.ok(prompt.includes(name), `the prompt must define what ${name} is for`)
   }
+  // vocab.md is the sixth, non-schema file: a bounded dictation vocabulary, not
+  // a navigation file. The cartographer must still be told it exists and owns it.
+  assert.ok(prompt.includes("vocab.md"), "the prompt must define vocab.md as the vocabulary file")
   assert.match(prompt, /Start here/, "each subsystem must get a canonical start-here list")
   assert.match(prompt, /file inventories or directory listings/i, "inventories must be forbidden by name")
   assert.match(prompt, /REDUCE context consumption/, "the map must be kept small on purpose")
@@ -584,6 +589,43 @@ test("[US-21] only the cartographer is granted the map by permission, and it may
       false,
       `${name} must not declare a \`write\` permission key (it folds onto \`edit\`)`,
     )
+  }
+})
+
+test("[US-21] vocab.md is writable only by the cartographer, denied for every other writer", async () => {
+  const stub = stubInput()
+  const hooks = await bootLaCode(stub, { id: "us21-vocab", dir: scratch() })
+  const cfg = emptyConfig()
+  await hooks.config(cfg)
+  await hooks.dispose()
+
+  // vocab.md is deliberately NOT one of the five navigation files: it is a
+  // bounded dictation vocabulary with a different schema, so it stays outside
+  // MAP_FILES and outside the map-schema/lifecycle path.
+  assert.equal(MAP_FILES.length, 5, "the map is exactly five navigation files")
+  assert.ok(!MAP_FILES.includes("vocab.md"), "vocab.md is not a navigation file")
+
+  // It lives in the same directory as the five navigation files, so the
+  // directory-glob permission already covers it: no new permission literal is
+  // needed, and adding one would only create a second source of truth to drift.
+  const VOCAB_FILE = ".opencode/context/vocab.md"
+
+  // The cartographer can write it, by the same directory grant that lets it
+  // write the navigation files.
+  assert.equal(verdict(cfg.agent["context"].permission.edit, VOCAB_FILE), "allow", "the cartographer must be able to write vocab.md")
+
+  // The three agents that can write ordinary source cannot write vocab.md —
+  // evaluated the way opencode evaluates it, not by string-matching a rule.
+  for (const name of ["build", "implement", "review"]) {
+    assert.equal(verdict(cfg.agent[name].permission.edit, VOCAB_FILE), "deny", `${name} must not be able to write vocab.md`)
+  }
+
+  // And the directory glob is what denies them, in both spellings opencode
+  // evaluates: a vocab-specific literal would be a second rule to keep in sync.
+  for (const name of ["build", "implement", "review"]) {
+    const rule = cfg.agent[name].permission.edit
+    assert.equal(rule[".opencode/context/**"], "deny", `${name} must deny the map directory, which covers vocab.md`)
+    assert.equal(rule["*/.opencode/context/**"], "deny", `${name} must deny the map directory in the leading-* spelling too`)
   }
 })
 
@@ -924,4 +966,138 @@ test("[US-22] the shipped package documents every command the plugin injects", a
   }
   const shipped = readFileSync(join(ROOT, "package.json"), "utf8")
   assert.ok(JSON.parse(shipped).files.includes("docs"), "docs/ must be published so the context system is documented for users")
+})
+
+// ---------------------------------------------------------------------------
+// US-50 — Hex vocabulary sync
+//
+// The real `hex` binary is installed on this machine, so every case below puts
+// a stand-in first on PATH: the plugin's execFile("hex", ...) reaches this
+// recorder, never the user's dictation tool. The ownership state file is
+// redirected to a scratch XDG_CONFIG_HOME, so no real config is written either.
+// What is asserted is the factory's decisions (when a sync fires, whether the
+// in-flight guard suppresses an overlap) through the CLI calls and log lines
+// those decisions produce.
+// ---------------------------------------------------------------------------
+
+const FAKE_HEX = String.raw`#!/usr/bin/env node
+const fs = require("fs")
+const args = process.argv.slice(2)
+const log = process.env.FAKE_HEX_LOG
+if (log) fs.appendFileSync(log, JSON.stringify(args) + "\n")
+const gate = process.env.FAKE_HEX_GATE
+if (gate && fs.existsSync(gate) && !fs.existsSync(gate + ".release")) {
+  const sab = new Int32Array(new SharedArrayBuffer(4))
+  const deadline = Date.now() + 10000
+  while (!fs.existsSync(gate + ".release") && Date.now() < deadline) {
+    Atomics.wait(sab, 0, 0, 10)
+  }
+}
+process.stdout.write(JSON.stringify({ entries: [] }) + "\n")
+`
+
+/** Run a case with a stand-in `hex` on PATH and an isolated config home. */
+const withHexEnv = async (fn, { gate = false } = {}) => {
+  const dir = scratch("hex-env-")
+  const bin = join(dir, "bin")
+  mkdirSync(bin, { recursive: true })
+  const hexPath = join(bin, "hex")
+  writeFileSync(hexPath, FAKE_HEX)
+  chmodSync(hexPath, 0o755)
+  const log = join(dir, "hex.log")
+  const gatePath = join(dir, "gate")
+  const prevXdg = process.env.XDG_CONFIG_HOME
+  const prevPath = process.env.PATH
+  process.env.XDG_CONFIG_HOME = dir
+  process.env.PATH = `${bin}:${prevPath}`
+  process.env.FAKE_HEX_LOG = log
+  if (gate) process.env.FAKE_HEX_GATE = gatePath
+  else delete process.env.FAKE_HEX_GATE
+  try {
+    const calls = () =>
+      existsSync(log)
+        ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line))
+        : []
+    return await fn({
+      dir,
+      log,
+      gatePath,
+      calls,
+      lists: () => calls().filter((args) => args[0] === "vocabulary" && args[1] === "list"),
+      statePath: join(dir, "lacode", "hex-vocabulary.json"),
+    })
+  } finally {
+    if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME
+    else process.env.XDG_CONFIG_HOME = prevXdg
+    process.env.PATH = prevPath
+    delete process.env.FAKE_HEX_LOG
+    delete process.env.FAKE_HEX_GATE
+  }
+}
+
+/** Poll a predicate on real timers; a fake clock elsewhere in the file must not stall this. */
+const waitFor = async (predicate, tries = 100) => {
+  for (let i = 0; i < tries && !predicate(); i++) await settle(20)
+  return predicate()
+}
+
+test("[US-50] with hex off by default, init and a map update make zero Hex calls and write no state", async () => {
+  await withHexEnv(async ({ calls, statePath }) => {
+    const { stub, hooks, mapDir } = await bootAutoupdate({ withMap: true })
+    writesOnPrompt(stub, mapDir)
+    await hooks.event({ event: { type: "file.edited", properties: { file: "src/index.ts" } } })
+    await hooks.event({ event: { type: "session.idle", properties: { sessionID: "root" } } })
+    await settle()
+
+    assert.equal(stub.created.length, 1, "the map update must still have happened with the sync off")
+    assert.deepEqual(calls(), [], "no hex CLI call at init or after the update when the flag is absent")
+    assert.equal(existsSync(statePath), false, "no ownership state file is written when the flag is absent")
+    assert.ok(!stub.text().some((line) => line.includes("hex vocabulary")), "no hex log line when the flag is absent")
+  })
+})
+
+test("[US-50] with hex enabled, a sync runs at factory init and again after a successful map update", async () => {
+  await withHexEnv(async ({ calls, lists, statePath }) => {
+    const { stub, hooks, mapDir } = await bootAutoupdate({ withMap: true, hexEnabled: true })
+    writesOnPrompt(stub, mapDir)
+
+    // The factory fires a sync at init, before any edit or idle event. Wait for
+    // it to finish (its log line is emitted just before the in-flight guard is
+    // cleared), or the guard would correctly suppress the post-update sync too.
+    assert.ok(await waitFor(() => lists().length >= 1), `factory init must trigger a vocabulary sync: ${JSON.stringify(calls())}`)
+    assert.ok(await waitFor(() => stub.text().some((line) => line.includes("hex vocabulary: +"))), "the init sync must complete before the update")
+    await settle(50)
+
+    // A successful map update is the second natural trigger.
+    await hooks.event({ event: { type: "file.edited", properties: { file: "src/index.ts" } } })
+    await hooks.event({ event: { type: "session.idle", properties: { sessionID: "root" } } })
+    assert.ok(await waitFor(() => lists().length >= 2), `a successful map update must trigger a second sync: ${JSON.stringify(calls())}`)
+
+    assert.ok(stub.text().some((line) => line.includes("hex vocabulary: +")), `the sync must report what it did:\n${stub.text().join("\n")}`)
+    assert.equal(existsSync(statePath), true, "the sync records ownership in the isolated state file")
+  })
+})
+
+test("[US-50] the in-flight guard collapses an overlapping sync into one", async () => {
+  await withHexEnv(async ({ calls, lists, gatePath }) => {
+    const { stub, hooks, mapDir } = await bootAutoupdate({ withMap: true, hexEnabled: true })
+    writesOnPrompt(stub, mapDir)
+
+    // Hold the init sync open: its `vocabulary list` call is logged but does not
+    // return, so hexSyncInFlight stays true while the map update completes.
+    assert.ok(await waitFor(() => lists().length >= 1), "the init sync must be in flight")
+
+    await hooks.event({ event: { type: "file.edited", properties: { file: "src/index.ts" } } })
+    await hooks.event({ event: { type: "session.idle", properties: { sessionID: "root" } } })
+    assert.ok(await waitFor(() => stub.text().some((line) => line.includes("auto update finished"))), "the map update must complete")
+    await settle(50)
+
+    // The post-update trigger ran while the first sync was open. A second list
+    // call here would mean the guard let two syncs overlap.
+    assert.equal(lists().length, 1, `the in-flight guard must suppress the overlapping trigger: ${JSON.stringify(calls())}`)
+
+    writeFileSync(gatePath + ".release", "go\n")
+    await settle(50)
+    assert.equal(lists().length, 1, "only the one sync that started ever ran")
+  }, { gate: true })
 })

@@ -269,6 +269,27 @@ test("sync-hosts normalizes the LaCode entries and preserves omniroute options",
   assert.doesNotMatch(result.stdout + result.stderr, /sk-test-do-not-log/, "logs do not leak the api key")
 })
 
+test("sync-hosts preserves hex options on the normalized LaCode entry", (t) => {
+  const fixture = {
+    $schema: "https://opencode.ai/config.json",
+    theme: "lacode",
+    plugin: [
+      ["file:///home/lawaty/Projects/lacode/dist/index.js", { hex: { enabled: true } }],
+      "@lawaty/lacode@0.0.0",
+    ],
+  }
+  const { env } = setup(t, { fixture })
+  const result = run({ ...env, OC_HOSTS: "host-a", LACODE_SYNC_NO_WAIT: "1" })
+
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /host-a: ok/, result.stdout)
+  const written = JSON.parse(readFileSync(join(env.FAKE_SSH_STATE, "written.jsonc"), "utf8"))
+  const entries = written.plugin.filter((entry) => JSON.stringify(entry).includes("@lawaty/lacode"))
+  assert.equal(entries.length, 1, "exactly one LaCode entry reaches the host")
+  assert.equal(entries[0][0], EXPECTED)
+  assert.deepEqual(entries[0][1], { hex: { enabled: true } }, "the hex option survives normalization")
+})
+
 test("sync-hosts waits for the published version before touching a host", (t) => {
   const { log, npmLog, env } = setup(t, { npmFailFirst: true })
   const result = run({ ...env, OC_HOSTS: "host-a" })

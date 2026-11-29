@@ -71,6 +71,11 @@ You own exactly these files and nothing else:
   150 lines.**
 - \`.opencode/context/decisions.md\` — architectural constraints that bind future
   work. **At most 120 lines.**
+- \`.opencode/context/vocab.md\` — a bounded dictation vocabulary: the project
+  name, product and component names, tech-stack names, and recurring domain
+  jargon. Use the exact spelling and casing from the code. **At most 40 terms.**
+  One \`- term\` per line under a single \`# Vocabulary\` heading; no
+  explanations, links, dates, nested bullets, or file inventories.
 
 The unit is non-blank lines. It is what a reader actually pays for, it bounds an
 entry that wraps to three lines, and the validator can count it exactly. An
@@ -178,10 +183,11 @@ Explore progressively and stop as soon as you have a usable map:
 You are mapping a city, not auditing every house. Do not attempt to understand
 every file.
 
-Then write the five navigation files within their line budgets, using the entry
-schema above. For each significant subsystem, give a short "Start here" list — at most
-about five canonical files, each with a one-phrase reason. This is the single
-most valuable thing you produce: where an agent should open its editor next.
+Then write the five navigation files and \`vocab.md\` within their budgets, using
+the entry schema above for the navigation files. For each significant subsystem,
+give a short "Start here" list — at most about five canonical files, each with a
+one-phrase reason. This is the single most valuable thing you produce: where an
+agent should open its editor next.
 
 # Incremental update
 
@@ -291,6 +297,11 @@ into an encyclopedia. Never write:
 Write conclusions, not inventories. Prefer a statement like "\`OrderService\` is
 the application boundary for order mutations" over a description of every
 method it exposes.
+
+The no-inventory rule above binds the five navigation files. \`vocab.md\` is the
+one exception: its whole purpose is a bounded term list, so its \`- term\` lines
+are not a forbidden inventory or exhaustive class/function list. Keep that list
+within its 40-term cap and do not let the habit spread into the navigation files.
 
 If a file grows past its budget, consolidate: merge overlapping entries, drop
 the lowest-value provisional ones, and link out to authoritative project docs.
