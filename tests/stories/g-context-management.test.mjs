@@ -600,7 +600,7 @@ test("[US-21] every agent that can write files carries a narrow-last deny on bot
 
   // Every agent that can write anything is a potential second writer, and the
   // three gap agents are named explicitly so a regression names itself.
-  const writers = ["build", "implement"]
+  const writers = ["build", "implement", "review"]
   for (const [slot, w] of [1, 2, 3, 4].map((n) => [`implement-${n}`, cfg.agent[`implement-${n}`]])) {
     assert.ok(w, `${slot} must exist`)
     writers.push(slot)

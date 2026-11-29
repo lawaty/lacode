@@ -666,6 +666,24 @@ CLI display helpers add color, symbols, progress bars, and humanized units for i
 
 ---
 
+## Epic J — Review process
+
+### US-49: A process-only review organizer for large changes
+**As a** person reviewing a large mixed change, **I want** a primary review agent that groups the unstaged files into features, walks me through them one at a time, and can fix what I explicitly ask it to fix, **so that** I can review and repair in one session while nothing is approved without me.
+
+**Story ID(s) for tests:** US-49
+**Acceptance criteria:**
+- [ ] Given the injected agent set, When the `review` agent is inspected, Then it is a visible non-pooled primary agent with no model and no `tools`.
+- [ ] Given the `review` agent's `edit` permission, When it is inspected, Then it allows ordinary files (source, tests, docs) and denies the context map (both `.opencode/context/**` and `*/.opencode/context/**`) and `AGENTS.md` (both spellings), with those narrow denies declared LAST.
+- [ ] Given a finding, When I explicitly ask for a fix, Then the agent makes the minimal edit for exactly the named findings, shows the new `git diff -- <paths>` and the updated findings, and leaves the fix unstaged for re-approval; it makes no unrequested change.
+- [ ] Given the `review` agent's `bash` permission, When it is inspected, Then the table allows only the listed read-only commands, asks for `git add -- <paths>`, denies commit/push/reset/checkout/stash/clean and unlisted commands (including `git diff > f`, `git diff --output=f`, `sort -o f`, `uniq a b`); the prompt's `comm`/`printf` coverage check is allowed (neither denied nor asked).
+- [ ] Given the `review` agent's `task` permission, When it is inspected, Then it denies every subagent including `explore` (its bash is allowed, so it could write).
+- [ ] Given the full shipped agent set including `review`, When `verifyWriterRule` runs for any project root, Then no agent is a second writer.
+- [ ] Given a user-defined `review` agent, When the config hook injects the rest of the set, Then the user's `review` is kept byte-identical (US-16).
+- [ ] Given `enabled:false`, When the config hook runs, Then no `review` agent is injected (US-17).
+
+---
+
 ## Coverage
 
 Every story below has at least one behavioural test. The story suites live in
@@ -723,11 +741,12 @@ table was filled in.
 | US-43 | D | `tests/notify-adapter-test.mjs` |
 | US-44 | A | `tests/stories/n-web-access.test.mjs` |
 | US-45 | O | `tests/stories/o-cli-display.test.mjs` |
+| US-49 | J | `tests/stories/j-review-process.test.mjs` |
 
 The root-level suites under `tests/` are unit-style; the `tests/stories/` suites are
 the behavioural layer, written one epic per file with every test name carrying
 its story id. Run everything with `npm test`.
 
-45/45 stories covered by 428 test case(s); thinnest story has 1.
+46/46 stories covered by 439 test case(s); thinnest story has 1.
 No story is untested. The scan covers the `tests/stories/` suites and the root-level
 `tests/*-test.mjs` suites.

@@ -193,7 +193,11 @@ mention/direct-session case cannot be detected before it runs.
 
 **One key per base, plus a variant per slot**: the 5 bases `build`, `plan`,
 `explore`, `implement`, `context`, one hidden `<base>-<slot>` pool variant per
-resolved slot for each of the 3 pooled bases, and the hidden `instructions`
+resolved slot for each of the 3 pooled bases, `review` as a sixth, non-pooled
+primary (a process-only review organizer with no slot, no CLI, no persisted
+state; it can fix findings only on explicit request, never edits the context map
+or `AGENTS.md`, and leaves fixes unstaged for approval), and the hidden
+`instructions`
 agent — the one writer of the project's root `AGENTS.md`, reachable only from
 the `/agent-instructions` command.
 

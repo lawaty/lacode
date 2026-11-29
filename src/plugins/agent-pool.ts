@@ -985,7 +985,12 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       ? `${models[0]} is available again — the rate limit has reset.`
       : `${models.length} slots are available again — their rate limits have reset: ${models.join(", ")}.`
 
-  const announceReady = (models: string[]) => {
+  const overloadMessage = (models: string[]) =>
+    models.length === 1
+      ? `${models[0]} is available again — the overload has cleared.`
+      : `${models.length} slots are available again — the overload has cleared: ${models.join(", ")}.`
+
+  const announceReady = (cause: pool.StrikeCause, models: string[]) => {
     // A slot can opt out (notify:off); filter before claiming so a silenced
     // slot does not consume the cross-process claim.
     const wanted = models.filter((model) => pool.announcesReset(s.slots, model, s.notifyPolicy))
@@ -993,7 +998,10 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
     const fresh = wanted.filter((model) => claimDesktopNotice(model))
     if (fresh.length === 0) return
     try {
-      notify("LaCode: rate limit reset", resetMessage(fresh))
+      notify(
+        cause === "quota" ? "LaCode: rate limit reset" : "LaCode: overload cleared",
+        cause === "quota" ? resetMessage(fresh) : overloadMessage(fresh),
+      )
     } catch {
       /* a notification is best effort; the log line above is the record */
     }
@@ -1051,9 +1059,9 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
   // the cooling map on the next look, and routing uses it again. Watch that
   // transition so a slot the user is waiting for says so.
   const expiryMs = opts.expiryMs ?? EXPIRY_INTERVAL_MS
-  let coolingSeen = new Map<string, { reason?: string; until: number }>()
+  let coolingSeen = new Map<string, { reason?: string; until: number; cause?: pool.StrikeCause }>()
   try {
-    for (const [model, strike] of pool.readLimits(s)) coolingSeen.set(model, { reason: strike.reason, until: strike.until })
+    for (const [model, strike] of pool.readLimits(s)) coolingSeen.set(model, { reason: strike.reason, until: strike.until, cause: strike.cause })
   } catch {
     /* no state dir yet; the first tick will populate it */
   }
@@ -1071,21 +1079,28 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           }
           const still = new Set<string>()
           for (const [model] of current) still.add(model)
-          const back: string[] = []
+          const backQuota: string[] = []
+          const backOverload: string[] = []
           for (const [model, seen] of coolingSeen) {
             if (still.has(model)) continue
-            // Only a rate-limit window is a reset. Auth, missing-model and
+            // Only a quota or overload window is a reset. Auth, missing-model and
             // outage windows are not, and time does not fix them.
-            if (!pool.isQuotaReason(seen.reason ?? "")) continue
+            const cause = seen.cause ?? pool.strikeCause(seen.reason ?? "")
+            if (cause === "other") continue
             if (now < seen.until) continue // vanished before its own until = early re-admission, NOT a reset
             if (!pool.providerReady(s, model)) continue
-            back.push(model)
+            if (cause === "quota") backQuota.push(model)
+            else backOverload.push(model)
           }
-          coolingSeen = new Map<string, { reason?: string; until: number }>()
-          for (const [model, strike] of current) coolingSeen.set(model, { reason: strike.reason, until: strike.until })
-          if (back.length > 0) {
-            void log("info", `pool: ${resetMessage(back)}`, { cleared: back })
-            announceReady(back)
+          coolingSeen = new Map<string, { reason?: string; until: number; cause?: pool.StrikeCause }>()
+          for (const [model, strike] of current) coolingSeen.set(model, { reason: strike.reason, until: strike.until, cause: strike.cause })
+          if (backQuota.length > 0) {
+            void log("info", `pool: ${resetMessage(backQuota)}`, { cleared: backQuota })
+            announceReady("quota", backQuota)
+          }
+          if (backOverload.length > 0) {
+            void log("info", `pool: ${overloadMessage(backOverload)}`, { cleared: backOverload })
+            announceReady("overload", backOverload)
           }
         }, expiryMs)
       : undefined
@@ -1600,7 +1615,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
               await markProviderDegradation(log, own.claim.m, "endpoint-unavailable")
             } else {
               stated = pool.statedCooldown(haystack) ?? pool.retryAfterMs(error?.data?.responseHeaders)
-              const strike = pool.recordStrike(s, own.claim.m, named, stated)
+              const strike = pool.recordStrike(s, own.claim.m, named, stated, status === 429 ? "quota" : undefined)
               if (strike) {
                 await log("warn", `limit on ${own.claim.m} (${named}); cooling it for ${Math.round((strike.until - Date.now()) / 1000)}s from a terminal session.error`, {
                   model: own.claim.m,
@@ -1903,7 +1918,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         }
         const stated = auth ? pool.AUTH_FAILURE_COOLDOWN_MS : (pool.statedCooldown(haystack) ?? pool.retryAfterMs((info.error as { data?: { responseHeaders?: Record<string, string> } }).data?.responseHeaders))
         const reason = auth ? pool.AUTH_FAILURE_REASON : pool.limitReason(haystack)
-        const strike = pool.recordStrike(s, model, reason ?? "rate-limited", stated)
+        const strike = pool.recordStrike(s, model, reason ?? "rate-limited", stated, status === 429 ? "quota" : undefined)
         if (strike) await log("warn", `cooling ${model} for ${Math.round((strike.until - Date.now()) / 1000)}s (${reason ?? "rate-limited"}, strike ${strike.strikes})`)
         // The model is benched; the task already in flight on it is not. Abort it
         // so the caller re-routes now instead of after the ~5-minute hang reaper.

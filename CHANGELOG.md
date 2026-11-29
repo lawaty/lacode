@@ -7,6 +7,28 @@ All notable changes to LaCode are recorded here. The format follows
 Versions come from git release commits; the npm version is bumped in the same
 commit as the changelog entry it describes.
 
+## [2.5.0-beta.0] — review agent and honest pool notices
+
+### Added
+
+- Review: a process-only `review` primary agent that groups unstaged files into features and walks them one at a time; it can fix findings on explicit request, never edits the context map or `AGENTS.md`, keeps no CLI or log, and leaves fixes unstaged for approval.
+
+### Changed
+
+- Review: replaced the CLI-based review flow with the process-only review agent that can make explicitly requested fixes.
+
+### Removed
+
+- Review: removed `lacode review`, `lacode review file`, `lacode review decide`, the review decision log, the `.opencode/review/` ignore rule, and the cartographer exclusion for `.opencode/review/`.
+
+### Fixed
+
+- Pool: the desktop notice titled "LaCode: rate limit reset" now appears only when the ended cooldown was recorded from an explicit rate limit or quota error (429, too-many-requests, rate limit, quota, budget, usage limit, free-tier limit). A cooldown recorded as provider overload now ends with a separate notice titled "LaCode: overload cleared". Other cooldown causes (outages, hangs, auth failures, empty responses) remain silent on expiry, as before. Cooldown durations and backoff curves are unchanged.
+
+### Documented
+
+- Review: updated README, `docs/REVIEW.md`, and `docs/CONFIGURATION.md` to describe the process-only review agent and its explicit-fix flow.
+
 ## [2.4.0-beta.2] — consistent, readable CLI output
 
 ### Added
@@ -1376,7 +1398,8 @@ experimental; `latest` remains 0.4.2.
 
 - First published release: pooled subagents over a shared set of models.
 
-[Unreleased]: https://github.com/lawaty/lacode/compare/v2.4.0-beta.2...HEAD
+[Unreleased]: https://github.com/lawaty/lacode/compare/v2.5.0-beta.0...HEAD
+[2.5.0-beta.0]: https://github.com/lawaty/lacode/compare/v2.4.0-beta.2...v2.5.0-beta.0
 [2.4.0-beta.2]: https://github.com/lawaty/lacode/compare/v2.4.0-beta.1...v2.4.0-beta.2
 [2.4.0-beta.1]: https://github.com/lawaty/lacode/compare/v2.3.1...v2.4.0-beta.1
 [2.3.1]: https://github.com/lawaty/lacode/compare/v2.3.0...v2.3.1

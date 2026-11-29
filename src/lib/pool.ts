@@ -218,6 +218,18 @@ export const STATED_COOLDOWN_MAX_MS = QUOTA_COOLDOWN_MAX_MS
  */
 export const isQuotaReason = (reason: string) => /quota|limit|rate|too-many|overloaded|budget|429/i.test(reason)
 
+export type StrikeCause = "quota" | "overload" | "other"
+
+// Announcement-honest classifier: "quota" only for explicit rate-limit/quota
+// causes. isQuotaReason above is the broad backoff/routing heuristic and is
+// NOT the notice classifier.
+export const strikeCause = (reason: string): StrikeCause =>
+  /quota|rate[\s_-]?limit|rate-limited|too-many|too many|usage[\s_-]?limit|\b429\b|budget|freelimiterror|free[\s_-]?tier|tier[\s_-]?limit|limits?[\s_-]?(?:reached|exceeded)/i.test(reason)
+    ? "quota"
+    : /overload|overcapacit/i.test(reason)
+      ? "overload"
+      : "other"
+
 /**
  * The reason a model id the provider does not serve is filed under.
  *
@@ -317,7 +329,7 @@ export type Claim = {
   s?: string
   g?: string
 }
-export type Strike = { model: string; until: number; strikes: number; reason: string; last: number }
+export type Strike = { model: string; until: number; strikes: number; reason: string; last: number; cause?: StrikeCause }
 export type Sibling = { id: string; claims: Claim[] }
 export type Snapshot = {
   counts: Map<number, number>
@@ -1424,6 +1436,9 @@ export function readLimits(s: State): Map<string, Strike> {
     try {
       const strike = JSON.parse(readFileSync(path, "utf8")) as Strike
       if (typeof strike.until !== "number" || typeof strike.model !== "string") continue
+      if (strike.cause !== "quota" && strike.cause !== "overload" && strike.cause !== "other") {
+        strike.cause = strikeCause(strike.reason ?? "")
+      }
       // An outage is not a strike: it benches the model for one flat window and
       // must not count towards the streak, or the next real failure on this
       // model would start at strike 2 and get twice the first window.
@@ -1467,12 +1482,13 @@ export function readLimits(s: State): Map<string, Strike> {
  * REAL limit on that model would start at strike 2 and take twice the window --
  * a healthy provider benched for the quota window over a moment's outage.
  */
-export function recordStrike(s: State, model: string, reason: string, stated?: number) {
+export function recordStrike(s: State, model: string, reason: string, stated?: number, causeOverride?: StrikeCause) {
   if (!s.dirReady) return
   // An outage is cooled flat and is never a strike, whatever window the caller
   // stated: one short window says "not right now", and the strike memory is
   // left alone so the next real failure on this model starts at strike 1.
   if (FLAT_OUTAGE_REASONS.has(reason)) return coolUnavailable(s, model, stated, reason)
+  const cause = causeOverride ?? strikeCause(reason)
   const now = Date.now()
   // A bucket is a shared quota: a limit on one line is evidence about every
   // line in it, so the whole group is benched with the same window. Without a
@@ -1502,7 +1518,7 @@ export function recordStrike(s: State, model: string, reason: string, stated?: n
   const until = now + (statedOk ? stated : backoff)
   let strike: Strike | undefined
   for (const target of targets) {
-    const record: Strike = { model: target, until, strikes, reason, last: now }
+    const record: Strike = { model: target, until, strikes, reason, last: now, cause }
     s.cooling.set(target, record)
     s.strikes.set(target, record)
     s.verifiedAt.delete(target)

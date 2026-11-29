@@ -1,0 +1,283 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs"
+import { homedir, tmpdir } from "node:os"
+import { join } from "node:path"
+
+import { AGENTS, buildAgentSet } from "../../src/agents.ts"
+import { verifyWriterRule } from "../../src/lib/writer-rule.ts"
+import { bootLaCode, stubInput } from "./_harness.mjs"
+
+const ROOT = "/srv/work/app"
+
+const patternMatches = (pattern, file) => {
+  const escaped = pattern
+    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*/g, ".*")
+    .replace(/\?/g, ".")
+  return new RegExp(`^${escaped}$`, "s").test(file)
+}
+
+const verdict = (rule, file) => {
+  if (rule === undefined) return "allow"
+  if (typeof rule === "string") return rule
+  let winner = rule["*"] ?? "allow"
+  for (const [pattern, value] of Object.entries(rule)) {
+    if (patternMatches(pattern, file)) winner = value
+  }
+  return winner
+}
+
+const bashPatternMatches = (pattern, command) => {
+  const normalized = pattern.replace(/\\/g, "/")
+  let escaped = normalized
+    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*/g, ".*")
+    .replace(/\?/g, ".")
+  escaped = escaped.replace(/ \.\*$/, "( .*)?")
+  return new RegExp(`^${escaped}$`, "s").test(command.replace(/\\/g, "/"))
+}
+
+const winningBash = (command) => {
+  const rule = buildAgentSet().review.permission.bash
+  const match = Object.entries(rule).findLast(([pattern]) => bashPatternMatches(pattern, command))
+  return match ? match[1] : "ask"
+}
+
+test("[US-49] the review agent is a visible non-pooled primary with no model or tools", () => {
+  const set = buildAgentSet()
+  const names = Object.keys(set).filter((name) => name === "review" || name.startsWith("review-"))
+  assert.deepEqual(names, ["review"])
+
+  const def = set.review
+  assert.equal(def.mode, "primary")
+  assert.equal(def.hidden, undefined)
+  assert.equal(def.temperature, 0.1)
+  assert.equal(Object.prototype.hasOwnProperty.call(def, "model"), false)
+  assert.equal(Object.prototype.hasOwnProperty.call(def, "tools"), false)
+
+  const perm = def.permission
+  assert.equal(Object.prototype.hasOwnProperty.call(perm ?? {}, "write"), false)
+  assert.equal(perm.read, "allow")
+  assert.equal(perm.glob, "allow")
+  assert.equal(perm.grep, "allow")
+  assert.equal(perm.list, "allow")
+  assert.equal(perm.webfetch, "deny")
+  assert.equal(perm.websearch, "deny")
+  assert.equal(perm.question, "allow")
+  assert.equal(perm.external_directory, "deny")
+  assert.equal(Object.prototype.hasOwnProperty.call(perm.bash, "*<*"), false)
+  assert.ok(Object.keys(AGENTS).indexOf("review") > Object.keys(AGENTS).indexOf("plan"))
+  assert.ok(Object.keys(AGENTS).indexOf("review") < Object.keys(AGENTS).indexOf("explore"))
+})
+
+test("[US-49] edit is allowed for ordinary files but denied for the map and AGENTS.md", () => {
+  const edit = buildAgentSet().review.permission.edit
+  assert.equal(edit["*"], "allow")
+
+  const narrow = [
+    ".opencode/context/**",
+    "*/.opencode/context/**",
+    "AGENTS.md",
+    "*/AGENTS.md",
+  ]
+  for (const key of narrow) {
+    assert.equal(edit[key], "deny", `${key} must be denied`)
+  }
+
+  // LAST match wins: every narrow deny must be declared after the broad allow,
+  // or the broad allow would override it and reopen the map/AGENTS.md.
+  const keys = Object.keys(edit)
+  const broad = keys.indexOf("*")
+  for (const key of narrow) {
+    assert.ok(keys.indexOf(key) > broad, `"${key}" must come AFTER "*"; order decides the winner`)
+  }
+
+  for (const file of ["src/agents.ts", "docs/REVIEW.md", "tests/stories/x.test.mjs"]) {
+    assert.equal(verdict(edit, file), "allow", `${file} must be allowed`)
+  }
+  for (const file of [
+    ".opencode/context/architecture.md",
+    "repo/.opencode/context/architecture.md",
+    "AGENTS.md",
+  ]) {
+    assert.equal(verdict(edit, file), "deny", `${file} must be denied`)
+  }
+})
+
+test("[US-49] task is denied for every subagent, including explore", () => {
+  const perm = buildAgentSet().review.permission
+  assert.deepEqual(perm.task, { "*": "deny" })
+
+  for (const name of ["explore", "implement", "context", "instructions"]) {
+    assert.equal(verdict(perm.task, name), "deny", `${name} must be denied`)
+  }
+})
+
+test("[US-49] the shipped agent set with the review agent still has no second writer", () => {
+  const dir = mkdtempSync(join(tmpdir(), "lacode-review-us49-"))
+  try {
+    const live = join(dir, "shipped-agents.jsonc")
+    writeFileSync(
+      live,
+      JSON.stringify({
+        agent: Object.fromEntries(
+          Object.entries(buildAgentSet()).map(([name, def]) => [name, { permission: def.permission }]),
+        ),
+      }),
+    )
+
+    for (const [root, map] of [
+      [ROOT, join(ROOT, ".opencode", "context")],
+      ["/", join(homedir(), ".opencode", "context")],
+      ["/srv/work/app", "/srv/work/app/.opencode/context"],
+    ]) {
+      assert.equal(
+        verifyWriterRule(live, map, root),
+        undefined,
+        `shipped config must have no second writer for root ${root}`,
+      )
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("[US-49] the review prompt carries the map and subagent-report rules", () => {
+  const prompt = buildAgentSet().review.prompt
+  assert.match(prompt, /Never edit `\.opencode\/context\/`; report map findings instead\./)
+  assert.match(prompt, /Subagent reports are claims too\. Verify anything that matters with git before relying on it\./)
+})
+
+test("[US-49] the prompt permits fixes only on request and leaves them unstaged", () => {
+  const prompt = buildAgentSet().review.prompt
+  assert.match(prompt, /When I ask you to fix a finding/)
+  assert.match(prompt, /Leave the fix unstaged/)
+  assert.match(prompt, /never make a change I did not ask for/i)
+  assert.match(prompt, /Never edit `\.opencode\/context\/`; report map findings instead\./)
+})
+
+test("[US-49] a user-defined review agent is kept byte-identical while the rest are injected", async () => {
+  const mine = {
+    description: "MY reviewer",
+    mode: "primary",
+    prompt: "MY REVIEW PROMPT",
+    permission: { edit: "deny" },
+    temperature: 0.7,
+  }
+  const stub = stubInput()
+  const hooks = await bootLaCode(stub)
+  const cfg = { agent: { review: { ...mine } } }
+  await hooks.config(cfg)
+
+  assert.deepEqual(cfg.agent.review, mine, "a user's review agent must survive injection untouched")
+  assert.ok(cfg.agent.explore, "the rest of the set must still be injected")
+  await hooks.dispose()
+})
+
+test("[US-49] with enabled:false no review agent is injected", async () => {
+  const stub = stubInput()
+  const hooks = await bootLaCode(stub, { enabled: false })
+  const cfg = {}
+  await hooks.config(cfg)
+
+  assert.equal(cfg.agent?.review, undefined, "the off switch must not inject the review agent")
+  await hooks.dispose()
+})
+
+test("[US-49] bash allows the listed read-only commands and asks only for git add", () => {
+  const allowed = [
+    "git status --porcelain",
+    "git diff --name-status -M",
+    "git diff --numstat",
+    "git log --oneline",
+    "git show HEAD",
+    "git ls-files -o --exclude-standard",
+    "sort",
+    "sort -u",
+    "uniq",
+    "uniq -c",
+    "uniq -d",
+    "comm -3 a b",
+    "wc -l",
+    "printf '%s\\n' a b",
+  ]
+  for (const cmd of allowed) {
+    assert.equal(winningBash(cmd), "allow", `${cmd} must be allowed`)
+  }
+  assert.equal(winningBash("git add -- src/a.ts"), "ask")
+})
+
+test("[US-49] bash denies unlisted commands and every write path", () => {
+  const denied = [
+    "git commit -m x",
+    "git push",
+    "git reset --hard",
+    "git checkout -- .",
+    "git stash",
+    "git clean -fd",
+    "rm -rf x",
+    "echo x > f",
+    "git diff > f",
+    "git diff --output=f",
+    "git diff --ext-diff",
+    "git difftool",
+    "sort -o f",
+    "uniq a b",
+    "git add -- .",
+    "git add -- -A",
+    "git add -- -u",
+  ]
+  for (const cmd of denied) {
+    const action = winningBash(cmd)
+    assert.notEqual(action, "allow", `${cmd} must not be allowed`)
+    assert.equal(action, "deny", `${cmd} must be denied by the bash table`)
+  }
+
+  const compound = "git status && git push"
+  const parts = compound.split(/\s*&&\s*/)
+  assert.deepEqual(parts, ["git status", "git push"])
+  assert.equal(winningBash("git status"), "allow")
+  assert.notEqual(winningBash("git push"), "allow")
+  assert.ok(parts.some((part) => winningBash(part) !== "allow"), "compound command must not be fully allowed")
+})
+
+test("[US-49] the prompt's coverage check is neither denied nor asked", () => {
+  const dir = mkdtempSync(join(tmpdir(), "lacode-review-us49-cov-"))
+  try {
+    const run = (args) => {
+      const res = spawnSync("git", args, { cwd: dir, encoding: "utf8" })
+      assert.equal(res.status, 0, res.stderr || res.stdout)
+      return res.stdout
+    }
+    run(["init"])
+    run(["config", "user.email", "test@example.com"])
+    run(["config", "user.name", "Test"])
+    writeFileSync(join(dir, "a.txt"), "a\n")
+    writeFileSync(join(dir, "b.txt"), "b\n")
+    run(["add", "a.txt", "b.txt"])
+    run(["commit", "-m", "init"])
+    writeFileSync(join(dir, "a.txt"), "a2\n")
+    writeFileSync(join(dir, "b.txt"), "b2\n")
+
+    const script = "comm -3 <(git diff --name-only | sort) <(printf '%s\\n' a.txt b.txt | sort)"
+    const res = spawnSync("bash", ["-c", script], { cwd: dir, encoding: "utf8" })
+    assert.equal(res.status, 0, res.stderr || res.stdout)
+
+    const commands = [
+      script,
+      "git diff --name-only",
+      "sort",
+      "printf '%s\\n' a.txt b.txt",
+    ]
+    for (const cmd of commands) {
+      const action = winningBash(cmd)
+      assert.equal(action, "allow", `${cmd} must be allow, got ${action}`)
+      assert.notEqual(action, "deny", `${cmd} must not be denied`)
+      assert.notEqual(action, "ask", `${cmd} must not be asked`)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

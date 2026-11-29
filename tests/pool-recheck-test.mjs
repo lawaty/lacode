@@ -689,6 +689,194 @@ const cooling = (id, dir, models, ms) => {
   else process.env.LACODE_NOTIFY_DIR = prevNotifyDir
 }
 
+// --- overloaded expiry announces overload-cleared, legacy derive path --------
+{
+  const dir = scratch()
+  const model = SLOT_MODELS[0]
+  const sent = []
+  const prevNotifyDir = process.env.LACODE_NOTIFY_DIR
+  process.env.LACODE_NOTIFY_DIR = scratch()
+  const hooks = await AgentPool(
+    { client, serverUrl: new URL("http://127.0.0.1:59999"), directory: "/tmp" },
+    {
+      id: "expiry-overload-legacy",
+      dir,
+      modelsFile: PRESET,
+      probeMs: 0,
+      watchMs: 0,
+      expiryMs: 50,
+      notify: (title, message) => sent.push(`${title}: ${message}`),
+    },
+  )
+  await hooks.config(shippedConfig())
+  const limitFileName = `limit.${model.replace(/[^a-zA-Z0-9._-]/g, "__")}.json`
+  writeFileSync(
+    join(dir, limitFileName),
+    JSON.stringify({ model, until: Date.now() + 800, strikes: 1, reason: "overloaded", last: Date.now() }),
+  )
+  await new Promise((resolve) => setTimeout(resolve, 1500))
+  assert(sent.length === 1, `an overloaded cooldown must notify once, got ${sent.length}: ${sent.join(" | ")}`)
+  assert(sent[0].startsWith("LaCode: overload cleared:"), `overload notice must have overload-cleared title: ${sent[0]}`)
+  assert(sent[0].includes(model), `overload notice must name the model: ${sent[0]}`)
+  assert(/overload has cleared/.test(sent[0]), `overload notice must say overload has cleared: ${sent[0]}`)
+  assert(!sent[0].includes("rate limit"), `overload notice must not mention rate limit: ${sent[0]}`)
+  await hooks.dispose?.()
+  if (prevNotifyDir === undefined) delete process.env.LACODE_NOTIFY_DIR
+  else process.env.LACODE_NOTIFY_DIR = prevNotifyDir
+}
+
+// --- explicit too-many-requests expiry still announces rate-limit reset -------
+{
+  const dir = scratch()
+  const model = SLOT_MODELS[1]
+  const sent = []
+  const prevNotifyDir = process.env.LACODE_NOTIFY_DIR
+  process.env.LACODE_NOTIFY_DIR = scratch()
+  const hooks = await AgentPool(
+    { client, serverUrl: new URL("http://127.0.0.1:59999"), directory: "/tmp" },
+    {
+      id: "expiry-too-many-requests",
+      dir,
+      modelsFile: PRESET,
+      probeMs: 0,
+      watchMs: 0,
+      expiryMs: 50,
+      notify: (title, message) => sent.push(`${title}: ${message}`),
+    },
+  )
+  await hooks.config(shippedConfig())
+  const limitFileName = `limit.${model.replace(/[^a-zA-Z0-9._-]/g, "__")}.json`
+  writeFileSync(
+    join(dir, limitFileName),
+    JSON.stringify({ model, until: Date.now() + 800, strikes: 1, reason: "too-many-requests", last: Date.now() }),
+  )
+  await new Promise((resolve) => setTimeout(resolve, 1500))
+  assert(sent.length === 1, `a too-many-requests cooldown must notify once, got ${sent.length}: ${sent.join(" | ")}`)
+  assert(sent[0].startsWith("LaCode: rate limit reset:"), `too-many-requests must keep rate-limit title: ${sent[0]}`)
+  assert(/rate limit has reset/.test(sent[0]), `too-many-requests must say rate limit has reset: ${sent[0]}`)
+  await hooks.dispose?.()
+  if (prevNotifyDir === undefined) delete process.env.LACODE_NOTIFY_DIR
+  else process.env.LACODE_NOTIFY_DIR = prevNotifyDir
+}
+
+// --- bare "limit" reason stays silent on expiry -------------------------------
+{
+  const dir = scratch()
+  const model = SLOT_MODELS[2]
+  const sent = []
+  const prevNotifyDir = process.env.LACODE_NOTIFY_DIR
+  process.env.LACODE_NOTIFY_DIR = scratch()
+  const hooks = await AgentPool(
+    { client, serverUrl: new URL("http://127.0.0.1:59999"), directory: "/tmp" },
+    {
+      id: "expiry-bare-limit",
+      dir,
+      modelsFile: PRESET,
+      probeMs: 0,
+      watchMs: 0,
+      expiryMs: 50,
+      notify: (title, message) => sent.push(`${title}: ${message}`),
+    },
+  )
+  await hooks.config(shippedConfig())
+  const limitFileName = `limit.${model.replace(/[^a-zA-Z0-9._-]/g, "__")}.json`
+  writeFileSync(
+    join(dir, limitFileName),
+    JSON.stringify({ model, until: Date.now() + 800, strikes: 1, reason: "limit", last: Date.now() }),
+  )
+  await new Promise((resolve) => setTimeout(resolve, 1500))
+  assert(sent.length === 0, `a bare "limit" expiry must stay silent, got ${sent.join(" | ")}`)
+  await hooks.dispose?.()
+  if (prevNotifyDir === undefined) delete process.env.LACODE_NOTIFY_DIR
+  else process.env.LACODE_NOTIFY_DIR = prevNotifyDir
+}
+
+// --- recordStrike persists cause and keeps quota backoff for overloaded -------
+{
+  const dir = scratch()
+  const model = SLOT_MODELS[3]
+  const s = pool.state({ id: "recordstrike-overload-cause", dir, modelsFile: PRESET })
+  pool.init(s, () => {})
+  pool.ensureSlots(s, () => {})
+  const strike = pool.recordStrike(s, model, "overloaded")
+  assert(strike?.cause === "overload", `recordStrike must persist overload cause, got ${JSON.stringify(strike)}`)
+  const limitFileName = `limit.${model.replace(/[^a-zA-Z0-9._-]/g, "__")}.json`
+  const record = JSON.parse(readFileSync(join(dir, limitFileName), "utf8"))
+  assert(record.cause === "overload", `limit file must persist cause overload, got ${JSON.stringify(record)}`)
+  assert(
+    record.until - record.last === pool.QUOTA_COOLDOWN_BASE_MS,
+    `overloaded must keep quota backoff base (${pool.QUOTA_COOLDOWN_BASE_MS}), got ${record.until - record.last}`,
+  )
+}
+
+// --- probe re-admission of an overloaded model sends no notice ----------------
+{
+  const dir = scratch()
+  const model = SLOT_MODELS[4 % SLOT_MODELS.length]
+  const { provider, id: modelID } = pool.splitModel(model)
+  const stub = stubClient({ [model]: async () => ({ role: "assistant", providerID: provider, modelID }) })
+  const sent = []
+  const prevNotifyDir = process.env.LACODE_NOTIFY_DIR
+  process.env.LACODE_NOTIFY_DIR = scratch()
+  const hooks = await AgentPool(
+    { client: { ...client, ...stub }, serverUrl: new URL("http://127.0.0.1:59999"), directory: "/tmp" },
+    {
+      id: "probe-overload-no-notify",
+      dir,
+      modelsFile: PRESET,
+      probeMs: 0,
+      watchMs: 0,
+      notify: (title, message) => sent.push(`${title}: ${message}`),
+    },
+  )
+  await hooks.config(shippedConfig())
+  const limitFileName = `limit.${model.replace(/[^a-zA-Z0-9._-]/g, "__")}.json`
+  writeFileSync(
+    join(dir, limitFileName),
+    JSON.stringify({ model, until: Date.now() + 60_000, strikes: 1, reason: "overloaded", cause: "overload", last: Date.now() }),
+  )
+  const result = await hooks.tool.pool_recheck.execute({ models: [model] }, {})
+  assert(/agent-pool:/.test(result.title), `probe recheck must report: ${result.title}`)
+  assert(sent.length === 0, `probe re-admission of overloaded model must not notify, got ${sent.join(" | ")}`)
+  assert(limitFiles(dir).length === 0, "overloaded cooldown file must be gone after probe re-admission")
+  await hooks.dispose?.()
+  if (prevNotifyDir === undefined) delete process.env.LACODE_NOTIFY_DIR
+  else process.env.LACODE_NOTIFY_DIR = prevNotifyDir
+}
+
+// --- notify:false suppresses the overload-cleared notice too ------------------
+{
+  const model = SLOT_MODELS[5 % SLOT_MODELS.length]
+  const sent = []
+  const claimsDir = scratch()
+  const modelsInline = { slots: [{ model, weight: 1, notify: false }] }
+  const prevNotifyDir = process.env.LACODE_NOTIFY_DIR
+  process.env.LACODE_NOTIFY_DIR = scratch()
+  const hooks = await AgentPool(
+    { client, serverUrl: new URL("http://127.0.0.1:59999"), directory: "/tmp" },
+    {
+      id: "notify-off-overload",
+      dir: claimsDir,
+      models: modelsInline,
+      probeMs: 0,
+      watchMs: 0,
+      expiryMs: 50,
+      notify: (title, message) => sent.push(`${title}: ${message}`),
+    },
+  )
+  await hooks.config(shippedConfig())
+  const limitFileName = `limit.${model.replace(/[^a-zA-Z0-9._-]/g, "__")}.json`
+  writeFileSync(
+    join(claimsDir, limitFileName),
+    JSON.stringify({ model, until: Date.now() + 800, strikes: 1, reason: "overloaded", last: Date.now() }),
+  )
+  await new Promise((resolve) => setTimeout(resolve, 1500))
+  assert(sent.length === 0, `notify:false must suppress overload-cleared notice too, got ${sent.join(" | ")}`)
+  await hooks.dispose?.()
+  if (prevNotifyDir === undefined) delete process.env.LACODE_NOTIFY_DIR
+  else process.env.LACODE_NOTIFY_DIR = prevNotifyDir
+}
+
 for (const dir of made) rmSync(dir, { recursive: true, force: true })
 globalThis.fetch = realFetch
 if (failures === 0) console.log("\nALL POOL RECHECK CHECKS PASSED")
