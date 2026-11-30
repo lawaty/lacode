@@ -7,6 +7,18 @@ All notable changes to LaCode are recorded here. The format follows
 Versions come from git release commits; the npm version is bumped in the same
 commit as the changelog entry it describes.
 
+## [2.7.0-beta.0] — prompt critique surfaces better alternatives
+
+### Changed
+
+- Prompt critique now leads with surfacing a materially better design, stack, tool, or decision, with its trade-off, for the user to accept or reject; the conflict and deprecation checks are now secondary.
+- Added a confidence guard (no live web data: name a standard only when confident), an anti-churn guard (never push rewrites of working code), and an explicit skip of trivial or purely clarifying requests.
+- The marker stays `v1`; the prefix remains idempotent and advisory.
+
+### Documented
+
+- Updated `README.md`, `docs/PROMPT-CRITIQUE.md`, `docs/CONFIGURATION.md`, and US-42 to describe the re-weighted behavior.
+
 ## [2.6.0-beta.1] — vocabulary-aware dictation rewrite
 
 ### Added
@@ -1440,7 +1452,8 @@ experimental; `latest` remains 0.4.2.
 
 - First published release: pooled subagents over a shared set of models.
 
-[Unreleased]: https://github.com/lawaty/lacode/compare/v2.6.0-beta.1...HEAD
+[Unreleased]: https://github.com/lawaty/lacode/compare/v2.7.0-beta.0...HEAD
+[2.7.0-beta.0]: https://github.com/lawaty/lacode/compare/1372e1f...v2.7.0-beta.0
 [2.6.0-beta.1]: https://github.com/lawaty/lacode/compare/v2.6.0-beta.0...v2.6.0-beta.1
 [2.6.0-beta.0]: https://github.com/lawaty/lacode/compare/v2.5.0-beta.0...v2.6.0-beta.0
 [2.5.0-beta.0]: https://github.com/lawaty/lacode/compare/v2.4.0-beta.2...v2.5.0-beta.0
