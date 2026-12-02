@@ -1947,6 +1947,28 @@ export function idleFor(s: State, claim: Claim, now: number) {
   return seen ? now - seen : Infinity
 }
 
+/** Newest activity from a session that is not a probe. */
+export function lastUserActivity(activity: Map<string, number>, isProbe: (sessionID: string) => boolean): number {
+  let latest = 0
+  for (const [sessionID, seen] of activity) {
+    if (isProbe(sessionID)) continue
+    if (seen > latest) latest = seen
+  }
+  return latest
+}
+
+/** The periodic probe runs only while a session was active within the gate; 0 disables the gate. */
+export function probeGateAllows(idleGateMs: number, lastActivity: number, now = Date.now()): boolean {
+  if (idleGateMs <= 0) return true
+  return now - lastActivity <= idleGateMs
+}
+
+/** The first activity after the gate ran out earns exactly one probe on return. */
+export function shouldWakeProbe(idleGateMs: number, previousActivity: number, now = Date.now()): boolean {
+  if (idleGateMs <= 0) return false
+  return previousActivity === 0 || now - previousActivity > idleGateMs
+}
+
 // The condemn rule, in exactly ONE place. The reaper (findStuck) and the status
 // view (pool_status) both judge a claim with this, so a claim the status reports
 // as healthy cannot be one the reaper is about to kill: two sources of truth for

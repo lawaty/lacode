@@ -6,8 +6,13 @@ import { join } from "node:path"
 import * as tl from "../src/lib/timeline.ts"
 
 const dir = mkdtempSync(join(tmpdir(), "lacode-timeline-"))
+const previousTimelineDir = process.env.LACODE_TIMELINE_DIR
 process.env.LACODE_TIMELINE_DIR = dir
 after(() => rmSync(dir, { recursive: true, force: true }))
+after(() => {
+  if (previousTimelineDir === undefined) delete process.env.LACODE_TIMELINE_DIR
+  else process.env.LACODE_TIMELINE_DIR = previousTimelineDir
+})
 
 test("timelineFile validates sessionID", () => {
   assert.throws(() => tl.timelineFile("a/b"))
@@ -137,6 +142,61 @@ test("appendEntriesAt/readEntriesAt round trip", () => {
   assert.deepEqual(last[last.length - 1].through, { messageID: "m1", time: 10 })
   assert.deepEqual(tl.readEntriesAt(join(dir, "missing.jsonl")), [])
   assert.deepEqual(tl.readEntriesAt(file, 0), [])
+})
+
+test("appendTimelineEntries preserves id and parent on read", () => {
+  const sid = "sess_obj_fields"
+  assert.equal(tl.appendTimelineEntries(sid, [
+    { text: "with id", id: "e1" },
+    { text: "with parent", parent: "p1" },
+  ], 1000), 2)
+  const entries = tl.readEntries(sid)
+  assert.equal(entries.length, 2)
+  assert.equal(entries[0].id, "e1")
+  assert.equal(entries[0].parent, undefined)
+  assert.equal(entries[1].parent, "p1")
+  assert.equal(entries[1].id, undefined)
+  tl.removeEntries(sid)
+})
+
+test("appendTimelineEntriesAt dedups by (parent, text)", () => {
+  const file = join(dir, "obj-dedup.jsonl")
+  assert.equal(tl.appendTimelineEntriesAt(file, [
+    { text: "same", parent: "A" },
+    { text: "same", parent: "B" },
+  ], 1000), 2)
+  assert.equal(tl.appendTimelineEntriesAt(file, [
+    { text: "SAME", parent: "A" },
+  ], 2000), 0)
+  const entries = tl.readEntriesAt(file)
+  assert.equal(entries.length, 2)
+  assert.deepEqual(entries.map((e) => e.parent), ["A", "B"])
+})
+
+test("appendTimelineEntriesAt keeps a legacy entry and a same-label primary in one batch", () => {
+  const file = join(dir, "obj-legacy-primary-dedup.jsonl")
+  assert.equal(tl.appendTimelineEntriesAt(file, [
+    { text: "money precision" },
+    { text: "money precision", id: "p1" },
+  ], 1000), 2)
+  assert.deepEqual(tl.readEntriesAt(file), [
+    { ts: 1000, text: "money precision" },
+    { ts: 1000, text: "money precision", id: "p1" },
+  ])
+})
+
+test("appendTimelineEntries stamps through on every entry in a batch", () => {
+  const sid = "sess_obj_through"
+  const through = { messageID: "m1", time: 10 }
+  assert.equal(tl.appendTimelineEntries(sid, [
+    { text: "one" },
+    { text: "two" },
+    { text: "three" },
+  ], 1000, through), 3)
+  const entries = tl.readEntries(sid)
+  assert.equal(entries.length, 3)
+  for (const e of entries) assert.deepEqual(e.through, through)
+  tl.removeEntries(sid)
 })
 
 test("appendEntries writes real newlines between entries", () => {
@@ -448,4 +508,413 @@ test("buildExcerpt keeps input when childTitle does not repeat description", () 
   const r = tl.buildExcerpt(msgs)
   assert.match(r.text, /\[tool\] task \(completed\) Explore code -> Child summary/)
   assert.doesNotMatch(r.text, /<task id=/)
+})
+
+test("normalizeTimelineLabel canonicalizes case, whitespace, and trailing punctuation", () => {
+  assert.equal(tl.normalizeTimelineLabel("  Money   PRECISION:  "), "money precision")
+  assert.equal(tl.normalizeTimelineLabel("Pricing view.;:"), "pricing view")
+})
+
+test("nextPrimaryId accepts entry and open-primary shapes", () => {
+  assert.equal(tl.nextPrimaryId([]), "p1")
+  assert.equal(tl.nextPrimaryId([{ ts: 1, text: "old", id: "p3" }, { id: "p12" }, {}]), "p13")
+  assert.equal(tl.nextPrimaryId([{ id: "p3", label: "old", lastActive: 1 }]), "p4")
+})
+
+test("openPrimariesFrom ignores legacy entries and applies detail activity", () => {
+  const entries = [
+    { ts: 1, text: "money", id: "p1" },
+    { ts: 2, text: "legacy" },
+    { ts: 3, text: "pricing", id: "p2" },
+    { ts: 10, text: "money detail", parent: "p1" },
+    { ts: 4, text: "pricing detail", parent: "p2" },
+    { ts: 20, text: "unknown detail", parent: "missing" },
+  ]
+  assert.deepEqual(tl.openPrimariesFrom(entries), [
+    { id: "p1", label: "money", lastActive: 10 },
+    { id: "p2", label: "pricing", lastActive: 4 },
+  ])
+})
+
+test("cleanBulletLine preserves parseBullets cleaning and length rules", () => {
+  assert.equal(tl.cleanBulletLine(" - **Pool:** added `bucket` routing "), "Pool: added bucket routing")
+  assert.equal(tl.cleanBulletLine("1. \u001b[31mRed\u001b[0m"), "Red")
+  assert.equal(tl.cleanBulletLine("- ** **"), null)
+  assert.equal(tl.cleanBulletLine("-A"), null)
+  assert.equal(tl.cleanBulletLine("```\n- fenced"), null)
+  const kept = "x".repeat(318)
+  assert.equal(tl.cleanBulletLine("- " + kept), kept)
+  assert.equal(tl.cleanBulletLine("- " + kept + "x"), null)
+})
+
+test("parseTimelineOutput happy path", () => {
+  const result = tl.parseTimelineOutput(
+    "PRIMARY money precision\n- Unified all money precision.\nPRIMARY pricing view\n- Reworked the pricing view.",
+    6,
+    [],
+  )
+  assert.deepEqual(result, {
+    entries: [
+      { text: "money precision", id: "p1" },
+      { text: "Unified all money precision.", parent: "p1" },
+      { text: "pricing view", id: "p2" },
+      { text: "Reworked the pricing view.", parent: "p2" },
+    ],
+    salvaged: false,
+    sawPrimary: true,
+  })
+})
+
+test("parseTimelineOutput repeat label attaches without a new primary", () => {
+  const result = tl.parseTimelineOutput(
+    "PRIMARY money precision\n- New detail.",
+    6,
+    [{ id: "p1", label: "Money precision", lastActive: 5 }],
+  )
+  assert.deepEqual(result, {
+    entries: [{ text: "New detail.", parent: "p1" }],
+    salvaged: false,
+    sawPrimary: true,
+  })
+})
+
+test("parseTimelineOutput matches normalized labels", () => {
+  const result = tl.parseTimelineOutput(
+    "PRIMARY money precision\n- One.\nPRIMARY   MONEY \t PRECISION:\n- Two.\nPRIMARY Money Precision.;\n- Three.",
+    6,
+    [{ id: "p1", label: "Money precision", lastActive: 5 }],
+  )
+  assert.deepEqual(result, {
+    entries: [
+      { text: "One.", parent: "p1" },
+      { text: "Two.", parent: "p1" },
+      { text: "Three.", parent: "p1" },
+    ],
+    salvaged: false,
+    sawPrimary: true,
+  })
+})
+
+test("parseTimelineOutput seeds new ids from open primaries", () => {
+  const result = tl.parseTimelineOutput(
+    "PRIMARY fresh\n- New detail.",
+    6,
+    [{ id: "p3", label: "old", lastActive: 1 }],
+  )
+  assert.deepEqual(result, {
+    entries: [
+      { text: "fresh", id: "p4" },
+      { text: "New detail.", parent: "p4" },
+    ],
+    salvaged: false,
+    sawPrimary: true,
+  })
+})
+
+test("parseTimelineOutput attaches an orphan to the most recently active primary", () => {
+  const result = tl.parseTimelineOutput(
+    "- Orphan.\nPRIMARY older\n- Known.",
+    6,
+    [
+      { id: "p1", label: "older", lastActive: 5 },
+      { id: "p2", label: "newer", lastActive: 9 },
+    ],
+  )
+  assert.deepEqual(result, {
+    entries: [
+      { text: "Orphan.", parent: "p2" },
+      { text: "Known.", parent: "p1" },
+    ],
+    salvaged: false,
+    sawPrimary: true,
+  })
+})
+
+test("parseTimelineOutput promotes the first orphan when no primary is open", () => {
+  const result = tl.parseTimelineOutput(
+    "- First orphan.\n- Second orphan.\nPRIMARY explicit\n- Explicit detail.",
+    6,
+    [],
+  )
+  assert.deepEqual(result, {
+    entries: [
+      { text: "First orphan.", id: "p1" },
+      { text: "Second orphan.", parent: "p1" },
+      { text: "explicit", id: "p2" },
+      { text: "Explicit detail.", parent: "p2" },
+    ],
+    salvaged: false,
+    sawPrimary: true,
+  })
+})
+
+test("parseTimelineOutput drops a primary with no details", () => {
+  const result = tl.parseTimelineOutput("PRIMARY lonely\nPRIMARY money precision\n- x", 6, [])
+  assert.equal(result.salvaged, false)
+  assert.equal(result.entries.some((entry) => entry.text === "lonely"), false)
+  assert.deepEqual(result.entries.map((entry) => entry.text), ["money precision", "x"])
+  assert.equal(result.entries[1].parent, result.entries[0].id)
+})
+
+test("parseTimelineOutput salvages bullets as legacy entries", () => {
+  const result = tl.parseTimelineOutput("- **First.**\n* Second\nplain prose", 6, [])
+  assert.deepEqual(result, {
+    entries: [{ text: "First." }, { text: "Second" }],
+    salvaged: true,
+    sawPrimary: false,
+  })
+  for (const entry of result.entries) {
+    assert.equal("id" in entry, false)
+    assert.equal("parent" in entry, false)
+  }
+  assert.deepEqual(tl.parseTimelineOutput("plain prose", 6, []), { entries: [], salvaged: false, sawPrimary: false })
+})
+
+test("parseTimelineOutput caps total details", () => {
+  const result = tl.parseTimelineOutput("PRIMARY money\n- one\n- two\n- three", 2, [])
+  assert.deepEqual(result, {
+    entries: [
+      { text: "money", id: "p1" },
+      { text: "one", parent: "p1" },
+      { text: "two", parent: "p1" },
+    ],
+    salvaged: false,
+    sawPrimary: true,
+  })
+})
+
+test("parseTimelineOutput dedups details by parent and lowercased text", () => {
+  const result = tl.parseTimelineOutput(
+    "PRIMARY money\n- Same.\n- SAME.\nPRIMARY pricing\n- Same.",
+    6,
+    [],
+  )
+  assert.deepEqual(result, {
+    entries: [
+      { text: "money", id: "p1" },
+      { text: "Same.", parent: "p1" },
+      { text: "pricing", id: "p2" },
+      { text: "Same.", parent: "p2" },
+    ],
+    salvaged: false,
+    sawPrimary: true,
+  })
+})
+
+test("parseTimelineOutput appends each primary before its first detail", () => {
+  const result = tl.parseTimelineOutput(
+    "PRIMARY money precision\n- Unified all money precision.\nPRIMARY pricing view\n- Reworked the pricing view.",
+    6,
+    [],
+  )
+  for (const id of ["p1", "p2"]) {
+    const primaryIndex = result.entries.findIndex((entry) => entry.id === id)
+    const detailIndex = result.entries.findIndex((entry) => entry.parent === id)
+    assert.ok(primaryIndex >= 0)
+    assert.ok(detailIndex > primaryIndex)
+  }
+})
+
+test("readEntriesAt skips blank lines between valid entries", () => {
+  const file = join(dir, "resilience-blank.jsonl")
+  writeFileSync(file, '{"ts":1,"text":"a"}\n\n{"ts":2,"text":"b"}\n')
+  assert.deepEqual(tl.readEntriesAt(file), [
+    { ts: 1, text: "a" },
+    { ts: 2, text: "b" },
+  ])
+})
+
+test("readEntriesAt skips whitespace-only lines", () => {
+  const file = join(dir, "resilience-whitespace.jsonl")
+  writeFileSync(file, '{"ts":1,"text":"a"}\n \t \n{"ts":2,"text":"b"}\n')
+  assert.deepEqual(tl.readEntriesAt(file), [
+    { ts: 1, text: "a" },
+    { ts: 2, text: "b" },
+  ])
+})
+
+test("readEntriesAt skips malformed JSON lines", () => {
+  const file = join(dir, "resilience-malformed.jsonl")
+  writeFileSync(file, '{"ts":1,"text":"a"}\n{bad\n{"ts":2,"text":"b"}\n')
+  assert.deepEqual(tl.readEntriesAt(file), [
+    { ts: 1, text: "a" },
+    { ts: 2, text: "b" },
+  ])
+})
+
+test("readEntriesAt skips non-object JSON lines", () => {
+  const file = join(dir, "resilience-nonobject.jsonl")
+  writeFileSync(file, '{"ts":1,"text":"a"}\nnull\n42\n{"ts":2,"text":"b"}\n')
+  assert.deepEqual(tl.readEntriesAt(file), [
+    { ts: 1, text: "a" },
+    { ts: 2, text: "b" },
+  ])
+})
+
+test("readEntriesAt skips lines missing text", () => {
+  const file = join(dir, "resilience-missing-text.jsonl")
+  writeFileSync(file, '{"ts":1,"text":"a"}\n{"ts":1}\n{"ts":2,"text":"b"}\n')
+  assert.deepEqual(tl.readEntriesAt(file), [
+    { ts: 1, text: "a" },
+    { ts: 2, text: "b" },
+  ])
+})
+
+test("readEntriesAt skips lines where text is not a string", () => {
+  const file = join(dir, "resilience-text-type.jsonl")
+  writeFileSync(file, '{"ts":1,"text":"a"}\n{"ts":1,"text":42}\n{"ts":2,"text":"b"}\n')
+  assert.deepEqual(tl.readEntriesAt(file), [
+    { ts: 1, text: "a" },
+    { ts: 2, text: "b" },
+  ])
+})
+
+test("readEntriesAt skips lines missing ts", () => {
+  const file = join(dir, "resilience-missing-ts.jsonl")
+  writeFileSync(file, '{"ts":1,"text":"a"}\n{"text":"x"}\n{"ts":2,"text":"b"}\n')
+  assert.deepEqual(tl.readEntriesAt(file), [
+    { ts: 1, text: "a" },
+    { ts: 2, text: "b" },
+  ])
+})
+
+test("readEntriesAt parses final line without trailing newline", () => {
+  const file = join(dir, "resilience-no-final-nl.jsonl")
+  writeFileSync(file, '{"ts":1,"text":"a"}\n{"ts":2,"text":"b"}')
+  assert.deepEqual(tl.readEntriesAt(file), [
+    { ts: 1, text: "a" },
+    { ts: 2, text: "b" },
+  ])
+})
+
+test("appendTimelineEntriesAt truncates object text to 320 chars", () => {
+  const file = join(dir, "obj-trunc-320.jsonl")
+  const long = "x".repeat(400)
+  assert.equal(tl.appendTimelineEntriesAt(file, [{ text: long }], 1000), 1)
+  const entries = tl.readEntriesAt(file)
+  assert.equal(entries.length, 1)
+  assert.equal(entries[0].text.length, 320)
+  assert.equal(entries[0].text, "x".repeat(320))
+})
+
+test("appendTimelineEntriesAt dedups identical entries within one batch", () => {
+  const file = join(dir, "obj-batch-dedup.jsonl")
+  assert.equal(tl.appendTimelineEntriesAt(file, [
+    { text: "same", parent: "p1" },
+    { text: "same", parent: "p1" },
+  ], 1000), 1)
+  const entries = tl.readEntriesAt(file)
+  assert.deepEqual(entries, [{ ts: 1000, text: "same", parent: "p1" }])
+})
+
+test("appendTimelineEntriesAt keeps same text with different id/parent keys in one batch", () => {
+  const file = join(dir, "obj-key-distinct.jsonl")
+  assert.equal(tl.appendTimelineEntriesAt(file, [
+    { text: "same", id: "p1" },
+    { text: "same", parent: "p2" },
+  ], 1000), 2)
+  assert.deepEqual(tl.readEntriesAt(file), [
+    { ts: 1000, text: "same", id: "p1" },
+    { ts: 1000, text: "same", parent: "p2" },
+  ])
+})
+
+test("normalizeTimelineLabel handles tabs, newlines, unicode, and empty input", () => {
+  assert.equal(tl.normalizeTimelineLabel("a\tb"), "a b")
+  assert.equal(tl.normalizeTimelineLabel("a\nb"), "a b")
+  assert.equal(tl.normalizeTimelineLabel("  Café  "), "café")
+  assert.equal(tl.normalizeTimelineLabel(""), "")
+  assert.equal(tl.normalizeTimelineLabel("   "), "")
+})
+
+test("parseTimelineOutput ignores fenced code block markers but parses bullet inside fence", () => {
+  const result = tl.parseTimelineOutput("```\n- inside\n```", 6, [])
+  assert.deepEqual(result, { entries: [{ text: "inside" }], salvaged: true, sawPrimary: false })
+})
+
+test("parseTimelineOutput accepts numbered list markers 1. and 2)", () => {
+  const result = tl.parseTimelineOutput("PRIMARY p\n1. one\n2) two", 6, [])
+  assert.deepEqual(result, {
+    entries: [
+      { text: "p", id: "p1" },
+      { text: "one", parent: "p1" },
+      { text: "two", parent: "p1" },
+    ],
+    salvaged: false,
+    sawPrimary: true,
+  })
+})
+
+test("parseTimelineOutput accepts * and • bullet forms", () => {
+  const result = tl.parseTimelineOutput("PRIMARY p\n* a\n• b", 6, [])
+  assert.deepEqual(result, {
+    entries: [
+      { text: "p", id: "p1" },
+      { text: "a", parent: "p1" },
+      { text: "b", parent: "p1" },
+    ],
+    salvaged: false,
+    sawPrimary: true,
+  })
+})
+
+test("parseTimelineOutput treats PRIMARY with no label as non-primary and salvages bullets", () => {
+  const result = tl.parseTimelineOutput("PRIMARY\n- x", 6, [])
+  assert.deepEqual(result, { entries: [{ text: "x" }], salvaged: true, sawPrimary: true })
+})
+
+test("parseTimelineOutput accepts a label over 6 words verbatim", () => {
+  const result = tl.parseTimelineOutput("PRIMARY a b c d e f g\n- x", 6, [])
+  assert.deepEqual(result, {
+    entries: [
+      { text: "a b c d e f g", id: "p1" },
+      { text: "x", parent: "p1" },
+    ],
+    salvaged: false,
+    sawPrimary: true,
+  })
+})
+
+test("parseTimelineOutput drops a detail over 320 chars", () => {
+  const long = "x".repeat(321)
+  const result = tl.parseTimelineOutput(`PRIMARY p\n- ${long}`, 6, [])
+  assert.deepEqual(result, { entries: [], salvaged: false, sawPrimary: true })
+})
+
+test("parseTimelineOutput salvages multiple orphan bullets when no primary is open", () => {
+  const result = tl.parseTimelineOutput("- a\n- b", 6, [])
+  assert.deepEqual(result, { entries: [{ text: "a" }, { text: "b" }], salvaged: true, sawPrimary: false })
+})
+
+test("parseTimelineOutput returns empty unsalvaged result for empty input", () => {
+  assert.deepEqual(tl.parseTimelineOutput("", 6, []), { entries: [], salvaged: false, sawPrimary: false })
+})
+
+test("parseTimelineOutput trims trailing spaces from PRIMARY label", () => {
+  const result = tl.parseTimelineOutput("PRIMARY money   \n- x", 6, [])
+  assert.deepEqual(result, {
+    entries: [
+      { text: "money", id: "p1" },
+      { text: "x", parent: "p1" },
+    ],
+    salvaged: false,
+    sawPrimary: true,
+  })
+})
+
+test("parseTimelineOutput primary-only cases", () => {
+  assert.deepEqual(tl.parseTimelineOutput("PRIMARY money precision", 6, []), { entries: [], salvaged: false, sawPrimary: true })
+  assert.deepEqual(tl.parseTimelineOutput("PRIMARY", 6, []), { entries: [], salvaged: false, sawPrimary: true })
+  assert.deepEqual(tl.parseTimelineOutput("PRIMARY money precision\\nPRIMARY money precision", 6, []), { entries: [], salvaged: false, sawPrimary: true })
+})
+
+test("nextPrimaryId ignores malformed ids and handles duplicates", () => {
+  assert.equal(tl.nextPrimaryId([
+    { id: "p" },
+    { id: "p0" },
+    { id: "p-1" },
+    { id: "abc" },
+    { id: "p2" },
+    { id: "p2" },
+  ]), "p3")
 })

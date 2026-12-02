@@ -1,12 +1,12 @@
 // Epic L -- pool refresh reliability.
 //
-//   US-39  the 6-hour refresh completes, retries what can recover, and never
+//   US-39  the 12-hour refresh completes, retries what can recover, and never
 //          lets a partial scan shrink the pool
 //
 // The story exists because a daily scan was killed by a reboot mid-run and
 // `Persistent=true` did not retry it: systemd records the trigger when the
 // service starts, not when it succeeds. These tests pin the replacement:
-// a 6-hour calendar plus a startup catch-up, a bounded scan that keeps the
+// a 12-hour calendar plus a missed-slot catch-up, a bounded scan that keeps the
 // previous rows it did not reach, a transient retry, and a lock so a retry
 // cannot race the scheduled run.
 
@@ -43,14 +43,14 @@ const makeProviders = () => [
   provider("openrouter", [ok("openrouter/a", 85, 131072), ok("openrouter/b", 84, 1048576)]),
 ]
 
-test("[US-39] the installed timer runs every 6 hours and has a startup catch-up", () => {
+test("[US-39] the installed timer runs every 12 hours and catches a missed slot", () => {
   const units = renderTimerUnits({
     nodePath: "/usr/bin/node",
     scriptPath: "/repo/scripts/refresh-pool.mjs",
     home: "/home/tester",
   })
-  assert.match(units.timer, /OnCalendar=\*-\*-\* 00\/6:00:00/, units.timer)
-  assert.match(units.timer, /OnStartupSec=5min/, units.timer)
+  assert.match(units.timer, /OnCalendar=\*-\*-\* 00\/12:00:00/, units.timer)
+  assert.ok(!units.timer.includes("OnStartupSec"), "a boot scan on a cold network is not forced")
   assert.match(units.timer, /Persistent=true/, units.timer)
   assert.match(units.service, /TimeoutStartSec=infinity/, units.service)
 })
@@ -241,7 +241,7 @@ test("[US-41] the structural verdict names the violation", () => {
   assert.ok(tailless.problems.some((p) => p.includes("tail")), `tail violation must be named, got ${tailless.problems.join("; ")}`)
 })
 
-test("[US-40] an opencode outage keeps the pool and rechecks in five minutes", () => {
+test("[US-40] an opencode outage rechecks on the bounded cadence; a sooner reset is honoured", () => {
   const { providers } = statusDegradedProviders({
     status: "degraded",
     components: [
@@ -251,10 +251,16 @@ test("[US-40] an opencode outage keeps the pool and rechecks in five minutes", (
     ],
   })
   assert.deepEqual(providers, ["opencode"])
+  assert.equal(degradedRetryDelay(undefined, NOW), 900, "an outage rechecks on the 15-minute cadence")
   assert.equal(
     degradedRetryDelay({ after: new Date(NOW + 6 * 60 * 60 * 1000).toISOString(), models: [] }, NOW),
-    300,
-    "a reset hours out must not stop the 5-minute rechecks",
+    900,
+    "a reset hours out rechecks on the cadence, not a hard wait",
+  )
+  assert.equal(
+    degradedRetryDelay({ after: new Date(NOW - 60 * 1000).toISOString(), models: [] }, NOW),
+    900,
+    "a passed reset still rechecks so early recovery is caught",
   )
 })
 

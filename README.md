@@ -26,10 +26,16 @@ is also on disk at `node_modules/@lawaty/lacode/CHANGELOG.md`.
 | Weighted model pool | An expensive main model burns through its quota doing file listing. |
 | Per-model cooldowns and failover | A provider rate-limits mid-session and the whole thing hard-fails, while other providers sit idle. |
 | Secondary pool | Every primary slot is cooling, so work fails even though other providers still have quota. |
+| Pool refresh resilience | A reboot, a scan timeout or a provider outage used to bench slots and shrink the pool, so a cold start began degraded. |
+| Idle-host probe gate | An idle machine kept re-probing cooling models and spending quota for nothing. |
+| Deduplicated gateway scans | Gateway aliases mirror the same catalogue, so a refresh paid to scan the same models several times. |
 | Hang reaper | A wedged subagent holds its slot forever, so the session stalls with no error and no timeout. |
 | Desktop notifications | With several sessions open you cannot see which one finished, or which is blocked on a question. |
 | Permission answers on the popup | An approval blocks a background session, and finding that session just to click Allow is the interruption. |
-| Autonomy modes | A long task stalls on permission prompts and clarifying questions you would have answered the same way. |
+| YOLO mode | A long task stalls on filesystem permission prompts you would have approved the same way. |
+| Unattended `ykb` agent | A long run stalls on questions you would have answered the same way, but YOLO should not blanket-approve bash or the network. |
+| Timeline threads | A flat summary hides which updates belong to the same piece of work. |
+| Browser automation gate | An agent could reach for a browser without being asked. |
 | Distinct notification sounds | A popup says something happened, but not at a glance whether it is a finish, a question or a block. |
 | SSH notification tunnel | Work on a remote host raises its notification on that host, which has no desktop. |
 | Repository context map | Every task starts by exploring your codebase cold, re-deriving the same layout, entry points and boundaries. |
@@ -158,6 +164,7 @@ option is optional:
 | `notifyProviders` | `["opencode","opencode-go"]` | Default provider set for the slot re-admission notice. Accepts provider ids, `"all"` or `"none"`; a per-slot `notify:on`/`notify:off` still overrides it. |
 | `reapMs` | `30000` | Hang-reaper interval. |
 | `probeMs` | `900000` | How often benched models are checked by actually using them. `0` turns the periodic check off and leaves the `pool_recheck` tool as the only way to ask. |
+| `idleGateMs` | `900000` | The periodic cooldown probe runs only while a real session was active this recently. `0` removes the gate. An idle host does not re-probe cooling models; the first activity after the window triggers one pass. |
 | `selfUpdate` | `true` | Check for a newer release at most once per ~6h and install it in the background; it applies on the next opencode start. `false` — or `LACODE_NO_SELFUPDATE=1` — turns the check off. |
 | `feedbackHint` | `true` | Show the one-time feedback note on the first interactive run. `false` — or `LACODE_NO_FEEDBACK_HINT=1` — turns it off. The flag lives in `~/.local/share/opencode/lacode/feedback.json`; nothing is sent anywhere. |
 | `promptCritique` | `false` | Opt-in (beta): prepend a critique instruction to primary and planner agent prompts (`build`, `plan`, and any user-defined `basic`/`expert`). Subagents and pooled variants are untouched. |
@@ -165,33 +172,31 @@ option is optional:
 | `omniroute` | — | Optional [OmniRoute](docs/OMNIROUTE.md) gateway integration. Absent or `{ enabled: false }` changes nothing. |
 | `contextAutoUpdate` | `true` | Automatic context-map refresh when a session that edited files goes idle. `false` turns the automatic update off; the `/context-init` and `/context-update` commands still work. |
 | `timeline` | enabled | Per-session timeline summary. `false` disables it (`LACODE_TIMELINE=0` does the same); an object sets `intervalMs`, `maxEntries`, `retryMs` and `maxBackoffMs`. |
-| `yolo` | `false` | YOLO mode: permission requests that would ask are auto-approved. Explicit `deny` rules still win. The TUI writes this option when you run `/yolo`. |
-| `ykb` | `false` | YKB (You Know Better) mode: the agent is told not to ask, and questions that still appear are answered with the recommended option. The TUI writes this option when you run `/ykb`. |
+| `yolo` | `false` | YOLO mode: filesystem/file-directory permission requests that would `ask` (`read`, `glob`, `grep`, `list`, `edit`, `write`, `apply_patch`, `external_directory`) are auto-approved. `bash`, `task`, `webfetch`, `websearch`, and `question` still prompt. An explicit `deny` still wins. The TUI writes this option when you run `/yolo`. |
 | `watchMs` | `1000` | How often the pool files are checked for changes. `0` disables live reload. |
 | `watchDebounceMs` | `250` | Collapse a burst of editor writes into one reload. |
 | `imagePaste` | — | Image attachments: `maxBytes` (4 MiB), `maxImages` (10) and `dir`. |
 
-The `timeline` option controls a per-session timeline sidebar (`src/tui/timeline.tsx`), mounted by default and showing the most recent entries newest-first; `timeline: false` removes it.
+The `timeline` option controls a per-session timeline sidebar (`src/tui/timeline.tsx`), mounted by default. The summarizer groups entries into named threads (`PRIMARY <thread>`) and the sidebar shows one row per thread, newest first; `<leader>j` and `<leader>k` move between threads, and `<leader>t` expands or collapses a thread's detail. `timeline: false` removes it.
 
 ## Modes
 
-Two autonomy modes live on the lacode plugin entry and can be toggled from the TUI. They act independently — YOLO on permissions, YKB on questions — so you can run either or both:
+One autonomy mode lives on the lacode plugin entry and can be toggled from the TUI:
 
 | Command | Effect |
 | --- | --- |
-| `/yolo` | Toggle YOLO. Every permission request that would `ask` is approved automatically; an explicit `deny` still wins. |
-| `/ykb` | Toggle YKB (You Know Better). The agent is told not to ask questions and to continue with its recommendation. A question that still appears is answered with its `(Recommended)` option, or its first option when none is marked. |
-| `/modes` | Show both switches. |
+| `/yolo` | Toggle YOLO. Filesystem/file-directory permission requests that would `ask` (`read`, `glob`, `grep`, `list`, `edit`, `write`, `apply_patch`, `external_directory`) are approved automatically; `bash`, `task`, `webfetch`, `websearch`, and `question` still prompt. An explicit `deny` still wins. |
+| `/modes` | Show the switch. |
 
 ```jsonc
 {
   "plugin": [
-    ["@lawaty/lacode", { "yolo": true, "ykb": false }]
+    ["@lawaty/lacode", { "yolo": true }]
   ]
 }
 ```
 
-The toggles edit the `yolo` / `ykb` options on the lacode plugin entry in your global opencode config (`~/.config/opencode/opencode.jsonc`, or `$XDG_CONFIG_HOME/opencode/opencode.jsonc`), preserving comments. The server reads that file on the next decision — no restart. Turning a mode on also answers requests that are already pending. The lacode plugin entry must already exist in the global config; a project-only entry cannot be toggled. A free-text question with no options is left for the user, since there is no option to choose.
+The toggle edits the `yolo` option on the lacode plugin entry in your global opencode config (`~/.config/opencode/opencode.jsonc`, or `$XDG_CONFIG_HOME/opencode/opencode.jsonc`), preserving comments. The server reads that file on the next decision — no restart. Turning the mode on also answers requests that are already pending. The lacode plugin entry must already exist in the global config; a project-only entry cannot be toggled.
 
 ### Staying up to date
 
@@ -255,10 +260,14 @@ bare name is the only thing that works: a hand-named variant such as `explore-1`
 is coerced to its base and routed by the pool, so naming one cannot pin a
 provider or skip ordered slot filling.
 
-Alongside them is `review`, a process-only primary agent for large changes. It
-groups the unstaged files into features, walks them one at a time, cites the
-map's `[binding]` rules, and stages only on your explicit approval; there is no
-CLI, no log, and no persisted state.
+Alongside them are two non-pooled primary agents. `review` is a process-only
+agent for large changes: it groups the unstaged files into features, walks them
+one at a time, cites the map's `[binding]` rules, and stages only on your
+explicit approval; there is no CLI, no log, and no persisted state. `ykb` is a
+visible `build` variant that asks nothing and is meant for unattended runs — it
+cannot ask questions (`question` denied), delegates exploration to the pool
+(direct `read`, `glob`, `grep` and `list` are denied), keeps `edit`, `bash`, web
+and external-directory access, and decides on its own and keeps going.
 
 A slot's `weight` is its per-pass concurrency budget, and its default cap. A
 larger optional `ceiling` (max parallel sessions; flat form `ceil:<n>`) lets a
@@ -337,7 +346,11 @@ Two more surfaces that need no configuration:
 
 Two background repairs need no configuration: on Linux, a one-per-version timer
 migration installs or refreshes a systemd user timer that runs `refresh-pool`
-(`src/lib/timer-migration.ts`); and a provider-compat fetch wrapper normalizes
+(`src/lib/timer-migration.ts`). That timer runs every 12 hours, catches a slot
+missed while the machine was off with `Persistent=true`, and deliberately has no
+startup trigger; a degraded run rechecks on a 15-minute cadence, and a scan
+timeout or network error is not benched — only a scan-confirmed rate limit is.
+And a provider-compat fetch wrapper normalizes
 object-shaped reasoning in streams and retries a known flaky upstream 400, so a
 provider's response shape or a transient gateway fault cannot fail a spawn
 (`src/lib/provider-compat.ts`). Both degrade silently when the platform or host

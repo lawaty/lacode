@@ -1,4 +1,4 @@
-import { readFileSync, unwatchFile, watchFile } from "node:fs"
+import { readFileSync, unwatchFile, watchFile, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { tool, type Hooks, type PluginOptions } from "@opencode-ai/plugin"
@@ -116,6 +116,13 @@ const HANG_FALLBACK_MS = 10 * 60 * 1000
  * model at a time.
  */
 const PROBE_INTERVAL_MS = 15 * 60 * 1000
+/**
+ * Probing only runs while a real session was active this recently. An idle host
+ * does not re-check cooling models: a cooling window self-expires at `until`,
+ * so nothing is stuck, and the one probe fired on the first activity after idle
+ * catches an early recovery right when someone can use it.
+ */
+const PROBE_IDLE_GATE_MS = 15 * 60 * 1000
 // How often we notice that a cooldown's window simply ran out. Routing already
 // re-admits such a slot on the next snapshot; this only makes the recovery
 // visible without waiting for the 15-minute probe.
@@ -239,6 +246,8 @@ export type AgentPoolOptions = {
   reapMs?: number
   /** How often cooled models are probed by using them; the 15m default, 0 disables. */
   probeMs?: number
+  /** Probe only while a session was active this recently; the 15m default, 0 disables the gate. */
+  idleGateMs?: number
   /** Poll interval for the pool files; the 1s default, 0 disables the watcher. */
   watchMs?: number
   /** How long to wait after a pool-file change before reloading; the 250ms default. */
@@ -352,52 +361,54 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
   const probeDirectory = directory ?? process.cwd()
 
   const pickWorkingSlot = async (snap: pool.Snapshot, neededContext?: number): Promise<pool.Slot | undefined> => {
-    const candidates = pool.pickSlots(s, snap, neededContext)
-    if (candidates.length === 0) return undefined
-    // Fast exits before any request: the ordinary pick is the same first entry,
-    // so a skipped preflight changes only speed, never the chosen slot.
-    if (!preflightEnabled || s.probing || !canProbe) return candidates[0]
+    // Fast exits before any request: the ordinary pick is still the decider,
+    // preflight only verifies it. A skipped preflight changes speed, never the choice.
+    if (!preflightEnabled || s.probing || !canProbe) return pool.pickSlot(s, snap, neededContext)
 
-    const now = Date.now()
-    const fresh = (model: string) => now - (s.verifiedAt.get(model) ?? 0) < PREFLIGHT_TTL_MS
-    const firstFresh = candidates.findIndex((slot) => fresh(slot.model))
-    // Only the slots ahead of the first trusted one can win; probing past it would
-    // spend requests on a slot the order would not choose anyway.
-    const toProbe = (firstFresh === -1 ? candidates : candidates.slice(0, firstFresh)).slice(0, PREFLIGHT_MAX_PROBES)
+    const fresh = (model: string) => Date.now() - (s.verifiedAt.get(model) ?? 0) < PREFLIGHT_TTL_MS
+    const deadline = Date.now() + PREFLIGHT_BUDGET_MS
+    const probed = new Set<string>()
+    let snapshot = snap
+    let probes = 0
 
-    if (toProbe.length > 0) {
+    while (probes < PREFLIGHT_MAX_PROBES) {
+      // Re-pick from current state every pass: a refusal benches its slot via
+      // recordStrike, so the next pass sees it cooling and routes elsewhere.
+      const slot = pool.pickSlot(s, snapshot, neededContext)
+      if (!slot) return undefined
+      if (fresh(slot.model)) return slot
+      // Defensive: a refusal that did not bench would otherwise loop on the same model.
+      if (probed.has(slot.model)) break
+
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) break
+      probes++
+      probed.add(slot.model)
+
       let outcomes: probe.ProbeOutcome[] = []
       try {
         outcomes = await probe.probeFirst(client as probe.ProbeClient, {
           state: s,
           directory: probeDirectory,
-          models: toProbe.map((slot) => slot.model),
+          models: [slot.model],
           timeoutMs: preflightMs,
-          budgetMs: PREFLIGHT_BUDGET_MS,
+          budgetMs: remaining,
           benchFailures: true,
         })
       } catch (error) {
-        // A probe must never cost a spawn. Fall through to the ordered list.
+        // A probe must never cost a spawn. Fall through to the state-based pick.
         await log("debug", `route preflight failed: ${String(error)}`)
+        break
       }
-      const answered = outcomes.find((outcome) => outcome.ok)
-      if (answered) {
-        const slot = candidates.find((candidate) => candidate.model === answered.model)
-        if (slot) return slot
-      }
-      const skipped = outcomes.filter((outcome) => !outcome.ok)
-      if (skipped.length > 0) {
-        await log(
-          "info",
-          `preflight skipped ${skipped.map((outcome) => `${outcome.model} (${outcome.reason})`).join(", ")}`,
-        )
-      }
+      const outcome = outcomes[0]
+      if (outcome?.ok) return slot
+      if (!outcome) break // probe could not run (e.g. state busy): do not add delay
+      await log("info", `preflight skipped ${outcome.model} (${outcome.reason})`)
+      snapshot = pool.snapshot(s)
     }
 
-    if (firstFresh >= 0) return candidates[firstFresh]
-    // Every preferred slot refused and none was already trusted. The probes wrote
-    // cooldowns, so a fresh snapshot routes around them — the ordinary pick is
-    // still the decider, it just sees better evidence now.
+    // Probe cap or budget reached, or a trusted slot appeared: let the ordinary
+    // state-based pick decide on a fresh snapshot, without further probing delay.
     return pool.pickSlot(s, pool.snapshot(s), neededContext)
   }
 
@@ -552,7 +563,50 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
   // only lever is to rewrite the persisted tool part once opencode emits it.
   const pendingCancelledParts = new Map<string, CancelledTaskPart>()
   const patchedCancelledParts = new Set<string>()
+  const fallbackPatched = new Set<string>()
+  const CANCELLED_FALLBACK_MS = 1_500
+  const fallbackTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  const clearFallbackTimer = (key: string) => { const t = fallbackTimers.get(key); if (t) { clearTimeout(t); fallbackTimers.delete(key) } }
+  const noCauseRecorded = new Set<string>()
   const cancelledPrefix = "Task Cancelled by LaCode:"
+  const isCancelledText = (text: string): boolean => /task\s+(?:cancel+ed|aborted)\b/i.test(text)
+  const recordNoCause = (
+    key: string,
+    sessionID: string,
+    callID: string,
+    spawn: { base: string; slot: number; model: string; t: number } | undefined,
+    raw: string,
+  ): void => {
+    if (noCauseRecorded.has(key)) return
+    noCauseRecorded.add(key)
+    if (noCauseRecorded.size > 64) {
+      const oldest = noCauseRecorded.values().next().value
+      if (oldest !== undefined) noCauseRecorded.delete(oldest)
+    }
+    pool.recordFailure(s, {
+      ts: Date.now(),
+      source: "pool",
+      base: undefined,
+      slot: spawn?.slot ?? 0,
+      model: spawn?.model ?? "?",
+      session: sessionID,
+      reason: "cancelled without recorded cause",
+      elapsedMs: spawn ? Date.now() - spawn.t : 0,
+      released: true,
+      detail: `callID=${callID}; raw=${raw.slice(0, 200)}`,
+    })
+  }
+  const fallbackCancelledMessage = (
+    sessionID: string,
+    callID: string,
+    spawn: { base: string; slot: number; model: string; t: number } | undefined,
+  ): string =>
+    [
+      "Task Cancelled by LaCode: unexpected failure — no cause was recorded for this task.",
+      `task ${sessionID}/${callID}; ${spawn ? `slot ${spawn.slot}; model ${spawn.model}; elapsed ${Date.now() - spawn.t}ms` : "not pool-routed"}`,
+      `Details: ${s.dir}/failures.jsonl`,
+      "If you cancelled this task yourself, this is expected; otherwise the provider or session failed without a recorded cause.",
+    ].join("\n")
 
   // The card rewrite below is best-effort and fails in the field: the client the
   // plugin is handed has no `part` sub-client (so the SDK path never runs), and
@@ -575,12 +629,22 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
     }
   }
 
-  const patchCancelledPart = async (part: CancelledTaskPart, key: string, report: AbortReport) => {
-    if (patchedCancelledParts.has(key)) return
-    patchedCancelledParts.add(key)
-    if (patchedCancelledParts.size > 64) {
-      const oldest = patchedCancelledParts.values().next().value
-      if (oldest !== undefined) patchedCancelledParts.delete(oldest)
+  const patchCancelledPart = async (part: CancelledTaskPart, key: string, report: AbortReport, fallback = false) => {
+    if (fallback) {
+      if (patchedCancelledParts.has(key) || fallbackPatched.has(key)) return
+      fallbackPatched.add(key)
+      if (fallbackPatched.size > 64) {
+        const oldest = fallbackPatched.values().next().value
+        if (oldest !== undefined) fallbackPatched.delete(oldest)
+      }
+    } else {
+      if (patchedCancelledParts.has(key)) return
+      patchedCancelledParts.add(key)
+      if (patchedCancelledParts.size > 64) {
+        const oldest = patchedCancelledParts.values().next().value
+        if (oldest !== undefined) patchedCancelledParts.delete(oldest)
+      }
+      fallbackPatched.delete(key)
     }
     const error = `${cancelledPrefix} ${report.message}`
     const updated = { ...part, state: { ...part.state, error } }
@@ -643,6 +707,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       failure: report.kind,
       released: report.released,
     })
+    clearFallbackTimer(key)
     const pending = pendingCancelledParts.get(key)
     if (pending) {
       pendingCancelledParts.delete(key)
@@ -1033,7 +1098,25 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
     }
   }
 
-  const runProbe = async (models?: string[]): Promise<probe.ProbeReport> => {
+  const probeMs = opts.probeMs ?? PROBE_INTERVAL_MS
+  const idleGateMs = opts.idleGateMs ?? PROBE_IDLE_GATE_MS
+  const probeStampPath = join(s.dir, "probe-stamp.json")
+
+  /** Newest activity for a non-probe session. A probe session must not keep the
+   * gate open, or the probe would feed itself. */
+  const lastUserActivity = (): number => pool.lastUserActivity(s.activity, (sessionID) => pool.isProbe(s, sessionID))
+
+  const runProbe = async (models?: string[], options: { force?: boolean } = {}): Promise<probe.ProbeReport> => {
+    // One probe pass per window across every opencode process sharing this pool.
+    const stampWindow = Math.min(probeMs > 0 ? probeMs : PROBE_INTERVAL_MS, idleGateMs > 0 ? idleGateMs : PROBE_INTERVAL_MS)
+    if (!options.force) {
+      try {
+        const stamp = JSON.parse(readFileSync(probeStampPath, "utf8")) as { at?: number }
+        if (Date.now() - Number(stamp?.at ?? 0) < stampWindow) return EMPTY_REPORT
+      } catch {
+        /* no stamp yet; this is the first pass */
+      }
+    }
     let report = EMPTY_REPORT
     try {
       report = await probe.probeCooling(client as probe.ProbeClient, { state: s, directory, models })
@@ -1041,17 +1124,29 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       await log("error", `pool probe failed: ${String(error)}`)
       return EMPTY_REPORT
     }
+    try {
+      writeFileSync(probeStampPath, JSON.stringify({ at: Date.now() }))
+    } catch {
+      /* best effort; a missing stamp only costs a redundant pass */
+    }
     await announce(report)
     return report
   }
 
-  const probeMs = opts.probeMs ?? PROBE_INTERVAL_MS
-  const probeTimer = probeMs > 0 ? setInterval(() => void runProbe(), probeMs) : undefined
+  const probeTimer =
+    probeMs > 0
+      ? setInterval(() => {
+          // Idle hosts have nothing to re-check; recovery is caught on the next
+          // session's first event (see the event hook).
+          if (!pool.probeGateAllows(idleGateMs, lastUserActivity())) return
+          void runProbe()
+        }, probeMs)
+      : undefined
   probeTimer?.unref?.()
   void log(
     "info",
     probeMs > 0
-      ? `cooldown probe armed: every ${Math.round(probeMs / 60000)}m, checks the models that are cooling by using them (one request each, one at a time); 0 to disable`
+      ? `cooldown probe armed: every ${Math.round(probeMs / 60000)}m while a session was active in the last ${Math.round(idleGateMs / 60000)}m, checks the models that are cooling by using them (one request each, one at a time); 0 to disable`
       : "cooldown probe disabled (probeMs: 0); use the pool_recheck tool to check on demand",
   )
 
@@ -1298,6 +1393,25 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         // still bounds a task that never goes quiet.
         const noteLive = (sessionID: unknown) => {
           if (typeof sessionID === "string" && sessionID) pool.noteActivity(s, sessionID)
+        }
+
+        // Idle probing is off. On the first event after the idle window, do one
+        // pass so an early recovery is re-admitted when the user comes back.
+        const wakeSession = (() => {
+          if (typeof props.sessionID === "string") return props.sessionID
+          const info = props.info as { id?: string; sessionID?: string } | undefined
+          if (typeof info?.sessionID === "string") return info.sessionID
+          if (typeof info?.id === "string") return info.id
+          const part = props.part as { sessionID?: string } | undefined
+          return typeof part?.sessionID === "string" ? part.sessionID : undefined
+        })()
+        const isSessionTraffic =
+          event.type === "session.status" ||
+          event.type === "session.created" ||
+          event.type === "message.updated" ||
+          event.type === "message.part.updated"
+        if (isSessionTraffic && typeof wakeSession === "string" && !pool.isProbe(s, wakeSession) && pool.shouldWakeProbe(idleGateMs, lastUserActivity())) {
+          void runProbe()
         }
 
         // opencode reports free-tier exhaustion itself, per session: a retry
@@ -1669,7 +1783,9 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
             part?.type === "tool" &&
             part.tool === "task" &&
             part.state?.status === "error" &&
-            part.state.error === "Task cancelled" &&
+            typeof part.state.error === "string" &&
+            isCancelledText(part.state.error) &&
+            !part.state.error.startsWith(cancelledPrefix) &&
             part.id &&
             part.sessionID &&
             part.messageID &&
@@ -1699,7 +1815,30 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
               pendingCancelledParts.set(key, full)
               if (pendingCancelledParts.size > 32) {
                 const oldest = pendingCancelledParts.keys().next().value
-                if (oldest !== undefined) pendingCancelledParts.delete(oldest)
+                if (oldest !== undefined) {
+                  pendingCancelledParts.delete(oldest)
+                  clearFallbackTimer(oldest)
+                }
+              }
+              if (!fallbackTimers.has(key)) {
+                const timer = setTimeout(() => {
+                  fallbackTimers.delete(key)
+                  const pending = pendingCancelledParts.get(key)
+                  if (!pending) return
+                  const spawn = spawns.get(key)
+                  recordNoCause(key, pending.sessionID, pending.callID, spawn, pending.state.error)
+                  const report: AbortReport = {
+                    slot: spawn?.slot ?? 0,
+                    model: spawn?.model ?? "?",
+                    elapsedMs: spawn ? Date.now() - spawn.t : 0,
+                    kind: "provider error",
+                    released: true,
+                    message: `unexpected failure — no cause was recorded for this task. Details: ${s.dir}/failures.jsonl (task ${pending.sessionID}/${pending.callID}${spawn ? `; slot ${spawn.slot}; model ${spawn.model}` : ""})`,
+                  }
+                  void patchCancelledPart(pending, key, report, true)
+                }, CANCELLED_FALLBACK_MS)
+                timer.unref?.()
+                fallbackTimers.set(key, timer)
               }
             }
           }
@@ -2027,7 +2166,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       const spawn = spawns.get(key)
       pool.release(s, key)
       const text = typeof output.output === "string" ? output.output : ""
-      const cancelled = abortReports.has(key) || /task\s+cancel+ed/i.test(text)
+      const cancelled = abortReports.has(key) || isCancelledText(text)
       // A completed task with no text is a model failure, not a success. The
       // answer is wrapped in `<task …><task_result>…</task_result></task>`, so
       // check the BODY, not the raw string -- a blank answer is a full wrapper,
@@ -2064,7 +2203,13 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       if (!cancelled && spawn && body.trim() !== "") s.verifiedAt.set(spawn.model, Date.now())
       spawns.delete(key)
       const report = abortReports.get(key)
-      if (!report) return
+      if (!report) {
+        if (isCancelledText(text) && !text.startsWith(cancelledPrefix)) {
+          recordNoCause(key, input.sessionID, input.callID, spawn, text)
+          output.output = fallbackCancelledMessage(input.sessionID, input.callID, spawn)
+        }
+        return
+      }
       abortReports.delete(key)
       pool.recordFailure(s, {
         ts: Date.now(),
@@ -2086,7 +2231,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       // "Task cancelled" is not reachable for an abort this plugin caused. This
       // only covers a spawn that completed before the abort landed; cancelled
       // spawns are handled by the event hook.
-      output.output = /task\s+cancel+ed/i.test(text) ? detail : text ? `${text}\n\n${detail}` : detail
+      output.output = isCancelledText(text) ? detail : text ? `${text}\n\n${detail}` : detail
     },
 
     tool: {
@@ -2102,7 +2247,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         async execute(args) {
           await refreshProviders(true)
           const models = args?.models
-          const report = models && models.length > 0 ? await runValidation(models) : await runProbe()
+          const report = models && models.length > 0 ? await runValidation(models) : await runProbe(undefined, { force: true })
           return { title: `agent-pool: ${reportTitle(report)}`, output: reportText(report) }
         },
       }),
@@ -2218,7 +2363,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
                       : coolingNow.length > 0
                         ? "never in this process (cooldowns came from disk)"
                         : "never (nothing has been cooling)"
-                  }, every ${Math.round(probeMs / 60000)}m; call the pool_recheck tool (or run /pool-recheck) to ask now.`
+                  }, every ${Math.round(probeMs / 60000)}m while a session was active in the last ${Math.round(idleGateMs / 60000)}m; call the pool_recheck tool (or run /pool-recheck) to ask now.`
                 : "cooldown probe: off (probeMs: 0); call the pool_recheck tool (or run /pool-recheck) to ask now.",
               watchMs > 0
                 ? `pool config watch: ${sources.join(", ")} every ${watchMs}ms; a change reloads the slot table and validates every slot.`
@@ -2268,6 +2413,9 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       if (probeTimer) clearInterval(probeTimer)
       if (expiryTimer) clearInterval(expiryTimer)
       if (reloadTimer) clearTimeout(reloadTimer)
+      for (const t of fallbackTimers.values()) clearTimeout(t)
+      fallbackTimers.clear()
+      pendingCancelledParts.clear()
       for (const source of sources) unwatchFile(source, scheduleReload)
       s.own.clear()
       // Drop the per-session bookkeeping with the claims: nothing can be running

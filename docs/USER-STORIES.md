@@ -174,13 +174,14 @@ A limit does not always arrive as an error. Sometimes the provider accepts the r
 ### US-39: The pool refresh completes, retries what failed, and never starves
 **As a** user relying on the scored pool, **I want** the refresh to finish even when the machine reboots, **so that** the pool is never stranded on stale scores and a transient provider failure does not erase a model I was using.
 
-A daily scan was killed by a reboot mid-run, and because systemd records a trigger when the service starts, `Persistent=true` did not retry it. The refresh now runs every 6 hours, gets a startup trigger, scans the core providers first under a wall-clock budget, keeps previous rows for providers it could not finish, and preserves the last measured score of a model that failed transiently. A PID lock keeps the 6-hour run and a retry timer from racing.
+A daily scan was killed by a reboot mid-run, and because systemd records a trigger when the service starts, `Persistent=true` did not retry it. The refresh now runs every 12 hours and catches a calendar slot missed while the machine was off, but it deliberately has no startup trigger: a scan five minutes after boot ran on a cold network, timed out, and wrote those timeouts as long benches. It scans the core providers first under a wall-clock budget, keeps previous rows for providers it could not finish, and preserves the last measured score of a model that failed transiently. A PID lock keeps the 12-hour run and a retry timer from racing.
 
 **Story ID(s) for tests:** US-39
 **Acceptance criteria:**
-- [ ] Given the installed timer, When it is rendered, Then it has `OnCalendar=*-*-* 00/6:00:00`, `OnStartupSec=5min`, and `Persistent=true`, and the service has `TimeoutStartSec=infinity`.
+- [ ] Given the installed timer, When it is rendered, Then it has `OnCalendar=*-*-* 00/12:00:00` and `Persistent=true` (and no `OnStartupSec`), and the service has `TimeoutStartSec=infinity`.
 - [ ] Given a scan reaches its wall-clock budget, When the scores are written, Then unscanned and truncated providers keep their previous rows, so a partial run cannot shrink the pool.
-- [ ] Given a model failed transiently (timeout, rate limit, credit), When selection runs, Then its last measured score is retained and a retry is scheduled; the refresh rechecks within 5 minutes while anything failed, even when the stated reset is hours out.
+- [ ] Given a model failed transiently (timeout, rate limit, credit), When selection runs, Then its last measured score is retained and a retry is scheduled on the bounded degraded cadence (default 15 minutes), honouring a sooner provider reset. A passed reset still rechecks on that cadence so early recovery is caught, and the canary probes only cooling members, never a healthy one.
+- [ ] Given a scan probe times out or fails on the network, When the scan finishes, Then that model is **not** benched; only a scan-confirmed quota/rate limit is benched (at its stated reset, else a short 15-minute fallback), so a cold boot can never turn every slot into a cooldown.
 - [ ] Given a permanent failure (401, 403 agreement, 404), When selection runs, Then the model is not retried and does not fall back to a previous score.
 - [ ] Given three consecutive provider-level timeouts or network errors during a scan, When the breaker trips, Then the scan stops probing that provider, keeps its previous rows, and names the provider as degraded.
 - [ ] Given enough other providers to fill the pool, When selection runs, Then exactly one `opencode` slot is reserved last with weight 2.
@@ -189,16 +190,17 @@ A daily scan was killed by a reboot mid-run, and because systemd records a trigg
 ### US-40: A degraded scan never shrinks the pool, and recovery is detected within minutes
 **As a** user whose providers degrade for minutes to hours, **I want** the refresh to keep the working pool through the outage and restore it as soon as the degradation lifts, **so that** a transient outage never strands me on two slots and I never wait a full cycle for the recovery.
 
-A refresh once replaced a healthy ten-slot pool with a two-slot scan because nothing stopped a degenerate selection from being written. The writer now refuses any selection below half the previous pool (minimum four slots) and keeps the previous file, and before scanning it checks the live opencode status: when opencode's serving path reports degraded and the pool is intact, the scan is skipped entirely and a recheck is scheduled in 5 minutes. The same 5-minute cadence applies after any failed run, so the moment the status clears — or a scan comes back full — the pool is restored on the next recheck instead of the next 6-hour slot.
+A refresh once replaced a healthy ten-slot pool with a two-slot scan because nothing stopped a degenerate selection from being written. The writer now refuses any selection below half the previous pool (minimum four slots) and keeps the previous file, and before scanning it checks the live opencode status: when opencode's serving path reports degraded and the pool is intact, the scan is skipped entirely and a recheck is scheduled on the degraded cadence. A rate-limited run rechecks on that same bounded cadence (default 15 minutes), honouring a sooner reset: models sometimes recover before their stated window, and a probe against a still-limited model costs nothing. The canary probes only members that carry a cooling record, so a healthy model is never spent on a recheck.
 
 **Story ID(s) for tests:** US-40
 **Acceptance criteria:**
-- [ ] Given a healthy pool and a scan that returns fewer slots than half of it (minimum four), When the refresh finishes, Then the previous pool file is left untouched, the refusal is logged, and a recheck is scheduled in 5 minutes.
+- [ ] Given a healthy pool and a scan that returns fewer slots than half of it (minimum four), When the refresh finishes, Then the previous pool file is left untouched, the refusal is logged, and a recheck is scheduled on the degraded cadence (default 15 minutes).
 - [ ] Given a scan that drops the opencode-go head or the opencode tail the current pool has, When the refresh finishes, Then the previous pool is kept even at full count, because the structure is the contract.
-- [ ] Given opencode's serving path reports a hard outage on the live status and the current pool is structurally intact, When the refresh runs, Then no scan is started, the pool is kept, and a recheck is scheduled in 5 minutes.
+- [ ] Given opencode's serving path reports a hard outage on the live status and the current pool is structurally intact, When the refresh runs, Then no scan is started, the pool is kept, and a recheck is scheduled on the degraded cadence (default 15 minutes).
 - [ ] Given the status reports degraded (latency, elevated errors) rather than down, When the refresh runs, Then the scan proceeds as normal, because models routinely answer while the page says degraded.
-- [ ] Given any failed run with a stated reset hours out, When the retry is scheduled, Then the recheck still happens within 5 minutes; a sooner provider reset is honoured.
-- [ ] Given the degradation lifts, When the next 5-minute recheck runs, Then a full scan restores the pool instead of waiting for the next 6-hour slot.
+- [ ] Given any failed run with a stated reset hours out, When the retry is scheduled, Then the recheck is bounded to the degraded cadence (default 15 minutes), and a sooner reset is honoured.
+- [ ] Given a failed run whose stated reset has already passed, When the retry is scheduled, Then it still rechecks on the bounded cadence so a model that recovered early is caught.
+- [ ] Given the degradation lifts, When the next scheduled recheck runs, Then a full scan restores the pool instead of waiting for the next 12-hour slot.
 - [ ] Given a thin or missing pool, When a fuller scan completes, Then it is always written — the guard only ever blocks shrinking, never recovery.
 - [ ] Given the status endpoint is unreachable, When the refresh runs, Then the scan proceeds as before, because an unknown signal must never block a refresh and the write guard still protects the pool.
 
@@ -599,36 +601,33 @@ A failed summarization used to clear the pending flag and never reschedule, so o
 - [ ] Given the sweep runs, When it completes, Then the `event_sequence` and `session` tables are never changed.
 - [ ] Given a run, When it completes, Then one JSON line is appended to `~/.local/share/opencode/lacode/event-prune.jsonl` carrying ts, days, graceHours, cutoff, rows, bytes, aggregates, dryRun and elapsedMs.
 
-## Epic K — Autonomy modes (YOLO and YKB)
+## Epic K — Autonomy (YOLO and the ykb agent)
 
-### US-37: YOLO mode approves permissions without stopping
-**As a** user running a long autonomous task, **I want** permission prompts to be approved automatically while YOLO is on, **so that** the agent keeps working instead of waiting for routine approvals, while an explicit `deny` still protects me.
+### US-37: YOLO auto-approves filesystem access only
+**As a** user running a long autonomous task, **I want** YOLO to auto-approve only filesystem and directory access prompts, **so that** the agent keeps working through routine file access while commits, pushes, network access, task spawns and questions still ask me, and an explicit `deny` still protects me.
 
-Permission prompts are the main thing that breaks a long autonomous run: every `ask` blocks the session until a human answers. YOLO flips that decision to `allow` at the permission hook, keeps an explicit `deny` authoritative, and answers any request that still reaches the event bus. The state lives in the `yolo` option on the lacode plugin entry in the global `opencode.jsonc`; the TUI writes it and the server reads it on the next decision, so enabling it also clears what is already pending.
+Permission prompts are the main thing that breaks a long autonomous run, but not every prompt is routine file access. YOLO flips filesystem permission decisions from `ask` to `allow` and answers filesystem permission events that still reach the bus, while decision-making kinds keep asking. The state lives in the `yolo` option on the lacode plugin entry in the global `opencode.jsonc`; the TUI writes it and the server reads it on the next decision.
 
 **Story ID(s) for tests:** US-37
 **Acceptance criteria:**
-- [ ] Given YOLO is on, When the runtime's permission decision is `ask`, Then it becomes `allow` without a prompt, while an existing `deny` or `allow` is left unchanged.
-- [ ] Given YOLO is off, When the runtime's permission decision is `ask`, Then it stays `ask` and still reaches the user.
-- [ ] Given a `permission.asked` event still reaches the event bus while YOLO is on and carries a request id and a session id, When the handler runs, Then the plugin replies `once` for that request; an event missing either id is ignored.
-- [ ] Given YOLO is toggled in the TUI, When the global `opencode.jsonc` changes, Then the next permission decision sees the new value without a restart, and requests already pending are answered.
-- [ ] Given the TUI toggles a mode, When it writes the global `opencode.jsonc`, Then only the `yolo` / `ykb` options on the lacode plugin entry change, comments and formatting are preserved, and the config remains the single source of truth.
-- [ ] Given the README and configuration reference, Then the `yolo` option and the `/yolo` command are documented alongside `/modes`.
+- [ ] Given YOLO is on, When a filesystem permission decision is `ask`, Then it becomes `allow` without a prompt, while `deny` and `allow` are unchanged.
+- [ ] Given YOLO is on, When a `bash`/`task`/`webfetch`/`websearch`/`question` permission would ask, Then it still asks the user.
+- [ ] Given `applyYoloPermissions` runs, Then it upgrades only filesystem keys at config load and leaves a top-level scalar `permission: "ask"` unchanged.
+- [ ] Given a permission event still reaches the bus, Then it is answered `once` only when its kind is filesystem.
+- [ ] Given the TUI, Then `/yolo` toggles it and `/modes` reports only YOLO; docs name `/yolo`.
+- [ ] Given `/ykb`, Then it no longer exists (that is US-38).
 
-### US-38: YKB mode chooses the recommendation instead of asking
-**As a** user who wants the agent to keep moving, **I want** YKB (You Know Better) mode to suppress questions and pick the recommended option itself, **so that** it finishes or blocks on a real dependency rather than waiting for me to choose.
+### US-38: The ykb agent runs unattended without asking
+**As a** user who wants a task to run while I am away, **I want** a `ykb` primary agent that never asks questions and proceeds with its own judgement, **so that** unattended work completes or reports blockers instead of waiting for me.
 
-A question costs a full turn and a human decision, even when the agent has a clear recommendation. YKB adds a system instruction that tells the agent to choose and continue, and auto-answers any question that still reaches the runtime with its `(Recommended)` option (or the first option when none is marked). A free-text question with no options is left for the user, because there is nothing to choose.
+YKB is now a per-session primary agent rather than a global mode. It is a visible, non-pooled `build` variant with `question: "deny"` and no `"ask"` permission values, so it cannot prompt. Its prompt tells it to decide, keep going to completion, and report judgement calls and unverified work.
 
 **Story ID(s) for tests:** US-38
 **Acceptance criteria:**
-- [ ] Given YKB is on, When a request is built, Then the system prompt carries the YKB instruction exactly once; when YKB is off, the instruction is absent.
-- [ ] Given a question offers options and YKB is on, When the plugin answers it, Then each question selects the option marked `(Recommended)` (case-insensitive, in the label or description), or the first option when none is marked.
-- [ ] Given a question has no options, When YKB sees it, Then it leaves the question for the user and records a warning rather than inventing an answer.
-- [ ] Given YKB is off, When a question is asked, Then the plugin sends no answer.
-- [ ] Given YKB is toggled on in the TUI, When questions are already pending, Then they are answered with the same recommendation rule.
-- [ ] Given YOLO and YKB are both on, When permission and question events arrive, Then each mode acts only on its own event and the other mode's behavior is unchanged.
-- [ ] Given the README and configuration reference, Then the `ykb` option and the `/ykb` and `/modes` commands are documented.
+- [ ] Given the injected agent set, Then a visible non-pooled primary `ykb` exists, a `build` variant with `mode: "primary"`, description, prompt, permission and temperature.
+- [ ] Given the `ykb` permission block, Then `question` is `deny` and no permission value is `"ask"` (nested values included), so it cannot prompt.
+- [ ] Given the `ykb` prompt, Then it tells the agent to never ask/wait, to make the call it judges best, to keep going to completion, and to report judgement calls and unverified work; the description mentions unattended runs.
+- [ ] Given the old global mode, Then the `ykb` plugin option, `/ykb` command, question auto-answer handler and YKB instruction injection are gone, and docs no longer advertise `/ykb` as a command.
 
 ### US-42: Prompt critique is opt-in and reaches only primary and planner agents
 **As a** user who wants the agent to challenge my request against the standards, **I want** an opt-in `promptCritique` option that prepends a fixed critique instruction only to primary and planner agents, **so that** the agent names materially better alternatives with their trade-offs and warns me when my prompt conflicts with conventions, accepted practice, or the project's standards.
@@ -659,11 +658,14 @@ The option defaults to off, so upgrading changes nothing. When it is on, the ins
 ### US-44: Web access is available only with explicit user permission
 **As a** user, **I want** web tools enabled but gated by explicit per-request permission, **so that** agents can fetch current information when I ask them to without reaching the web implicitly.
 
+The same gate covers browser automation: every injected agent prompt carries a soft instruction never to use `playwright_browser_*` without explicit per-request permission, and never as a substitute for file or system access. It is guidance, not a permission grant; a user-defined prompt that replaces a LaCode agent does not inherit it.
+
 **Story ID(s) for tests:** US-44
 **Acceptance criteria:**
 - [ ] Given the injected agent configs for `build`, `plan`, `explore`, `implement`, and `instructions`, When their permissions are inspected, Then `webfetch` and `websearch` are `allow`.
 - [ ] Given the build agent prompt body, When it is inspected, Then it states web access is available only with explicit user permission for the current request and does not claim web access is denied or cannot be used.
-- [ ] Given `.opencode/prompts/build.txt`, When it is inspected, Then it states web access is available only with explicit user permission for the current request.
+- [ ] Given any injected agent prompt, When it is inspected, Then it carries the browser-automation soft rule: `playwright_browser_*` is never implied, requires explicit per-request permission, and is never a substitute for file or system access.
+- [ ] Given `.opencode/prompts/build.txt`, When it is inspected, Then it states web access is available only with explicit user permission for the current request, and carries the same browser-automation soft rule.
 - [ ] Given the injected agent configs for `build` and `plan`, When their permissions are inspected, Then `read`, `glob`, `grep`, and `list` remain `deny`.
 
 ### US-45: CLI presentation keeps machine output clean

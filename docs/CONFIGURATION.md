@@ -91,23 +91,22 @@ opencode-go head / opencode tail) is unchanged.
 
 ## Modes
 
-Two runtime modes live on the lacode plugin entry and can be toggled from the TUI:
+One runtime mode lives on the lacode plugin entry and can be toggled from the TUI:
 
 | Command | Effect |
 | --- | --- |
-| `/yolo` | Toggle YOLO. Every permission request that would `ask` is approved automatically; an explicit `deny` still wins. |
-| `/ykb` | Toggle YKB (You Know Better). The agent is told not to ask questions and to continue with its recommendation. A question that still appears is answered with its `(Recommended)` option, or its first option when none is marked. |
-| `/modes` | Show both switches. |
+| `/yolo` | Toggle YOLO. Filesystem/file-directory permission requests that would `ask` (`read`, `glob`, `grep`, `list`, `edit`, `write`, `apply_patch`, `external_directory`) are approved automatically; `bash`, `task`, `webfetch`, `websearch`, and `question` still prompt. An explicit `deny` still wins. |
+| `/modes` | Show the switch. |
 
 ```jsonc
 {
   "plugin": [
-    ["@lawaty/lacode", { "yolo": true, "ykb": false }]
+    ["@lawaty/lacode", { "yolo": true }]
   ]
 }
 ```
 
-The toggles edit the `yolo` / `ykb` options on the lacode plugin entry in your global opencode config (`~/.config/opencode/opencode.jsonc`, or `$XDG_CONFIG_HOME/opencode/opencode.jsonc`), preserving comments. The server reads that file on the next decision — no restart. Turning a mode on also answers requests that are already pending. The lacode plugin entry must already exist in the global config; a project-only entry cannot be toggled. A free-text question with no options is left for the user, since there is no option to choose.
+The toggle edits the `yolo` option on the lacode plugin entry in your global opencode config (`~/.config/opencode/opencode.jsonc`, or `$XDG_CONFIG_HOME/opencode/opencode.jsonc`), preserving comments. The server reads that file on the next decision — no restart. Turning the mode on also answers requests that are already pending. The lacode plugin entry must already exist in the global config; a project-only entry cannot be toggled.
 
 ## Plugin options
 
@@ -220,6 +219,13 @@ Note that you cannot *spawn* a variant by name: the pool rewrites
 `explore-1` and friends to their base and routes them, so per-variant
 permissions only ever apply to a spawn the plugin routed itself.
 
+Separately from permissions, LaCode's injected agent prompts carry a soft
+instruction never to use browser automation (`playwright_browser_*`) without
+explicit per-request permission, and never as a substitute for file or system
+access. It is guidance, not enforcement: a user-defined prompt that replaces a
+LaCode agent does not inherit it, so put the rule in your own prompt or the
+project's `AGENTS.md` if you override one.
+
 The pool files are the exception to the restart rule: editing `pool.txt`,
 `pool.json` or the bundled preset is picked up live — the table reloads, the
 variant agents re-bind and every slot is validated. A change to `opencode.jsonc`
@@ -239,13 +245,16 @@ mention/direct-session case cannot be detected before it runs.
 
 **One key per base, plus a variant per slot**: the 5 bases `build`, `plan`,
 `explore`, `implement`, `context`, one hidden `<base>-<slot>` pool variant per
-resolved slot for each of the 3 pooled bases, `review` as a sixth, non-pooled
-primary (a process-only review organizer with no slot, no CLI, no persisted
-state; it can fix findings only on explicit request, never edits the context map
-or `AGENTS.md`, and leaves fixes unstaged for approval), and the hidden
-`instructions`
+resolved slot for each of the 3 pooled bases, and the hidden `instructions`
 agent — the one writer of the project's root `AGENTS.md`, reachable only from
-the `/agent-instructions` command.
+the `/agent-instructions` command. Alongside them are two non-pooled primaries:
+`review`, a process-only review organizer with no slot, no CLI, no persisted
+state (it can fix findings only on explicit request, never edits the context map
+or `AGENTS.md`, and leaves fixes unstaged for approval), and `ykb`, a visible
+`build` variant that asks nothing and is meant for unattended runs (`question`
+denied; it decides on its own and keeps going). It delegates exploration to the
+pool — direct `read`, `glob`, `grep` and `list` are denied — and keeps `edit`,
+`bash`, web and external-directory access.
 
 `build` and `plan` exist in opencode as built-ins, so on a stock config those
 two keys are already taken and merge-without-clobber keeps the built-in — the

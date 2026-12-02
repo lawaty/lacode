@@ -63,10 +63,10 @@ test("[US-49] the review agent is a visible non-pooled primary with no model or 
   assert.equal(perm.glob, "allow")
   assert.equal(perm.grep, "allow")
   assert.equal(perm.list, "allow")
-  assert.equal(perm.webfetch, "deny")
-  assert.equal(perm.websearch, "deny")
+  assert.equal(perm.webfetch, "ask")
+  assert.equal(perm.websearch, "ask")
   assert.equal(perm.question, "allow")
-  assert.equal(perm.external_directory, "deny")
+  assert.equal(perm.external_directory, "ask")
   assert.equal(Object.prototype.hasOwnProperty.call(perm.bash, "*<*"), false)
   assert.ok(Object.keys(AGENTS).indexOf("review") > Object.keys(AGENTS).indexOf("plan"))
   assert.ok(Object.keys(AGENTS).indexOf("review") < Object.keys(AGENTS).indexOf("explore"))
@@ -106,12 +106,12 @@ test("[US-49] edit is allowed for ordinary files but denied for the map and AGEN
   }
 })
 
-test("[US-49] task is denied for every subagent, including explore", () => {
+test("[US-49] task asks for every subagent, including explore", () => {
   const perm = buildAgentSet().review.permission
-  assert.deepEqual(perm.task, { "*": "deny" })
+  assert.deepEqual(perm.task, { "*": "ask" })
 
   for (const name of ["explore", "implement", "context", "instructions"]) {
-    assert.equal(verdict(perm.task, name), "deny", `${name} must be denied`)
+    assert.equal(verdict(perm.task, name), "ask", `${name} must ask`)
   }
 })
 
@@ -186,7 +186,7 @@ test("[US-49] with enabled:false no review agent is injected", async () => {
   await hooks.dispose()
 })
 
-test("[US-49] bash allows the listed read-only commands and asks only for git add", () => {
+test("[US-49] bash allows the listed read-only commands and asks for everything else", () => {
   const allowed = [
     "git status --porcelain",
     "git diff --name-status -M",
@@ -209,7 +209,7 @@ test("[US-49] bash allows the listed read-only commands and asks only for git ad
   assert.equal(winningBash("git add -- src/a.ts"), "ask")
 })
 
-test("[US-49] bash denies unlisted commands and every write path", () => {
+test("[US-49] bash asks for unlisted commands and every write path", () => {
   const denied = [
     "git commit -m x",
     "git push",
@@ -232,14 +232,14 @@ test("[US-49] bash denies unlisted commands and every write path", () => {
   for (const cmd of denied) {
     const action = winningBash(cmd)
     assert.notEqual(action, "allow", `${cmd} must not be allowed`)
-    assert.equal(action, "deny", `${cmd} must be denied by the bash table`)
+    assert.equal(action, "ask", `${cmd} must ask by the bash table`)
   }
 
   const compound = "git status && git push"
   const parts = compound.split(/\s*&&\s*/)
   assert.deepEqual(parts, ["git status", "git push"])
   assert.equal(winningBash("git status"), "allow")
-  assert.notEqual(winningBash("git push"), "allow")
+  assert.equal(winningBash("git push"), "ask")
   assert.ok(parts.some((part) => winningBash(part) !== "allow"), "compound command must not be fully allowed")
 })
 

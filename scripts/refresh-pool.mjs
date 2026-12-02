@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Refreshable pool builder; the installed systemd timer runs it every 6 hours.
+// Refreshable pool builder; the installed systemd timer runs it every 12 hours.
 //
 // Reads the scorer's output (~/.config/lacode/model-scores.json) and proposes a
 // rewritten ~/.config/lacode/pool.txt. It never partially writes and never
@@ -49,14 +49,17 @@ export const REFRESH_TIMER_NAME = "lacode-refresh-pool.timer"
  * MIN_POOL_SLOTS so a thin-but-real pool is still protected.
  */
 export const MIN_POOL_SLOTS = 4
-/** While degraded, recheck on this cadence instead of waiting out a long reset. */
-export const DEGRADED_RETRY_S = 5 * 60
+/** Degraded recheck cadence. Long enough not to hammer; short enough that a
+ * model which recovers before its stated window is still noticed. */
+export const DEGRADED_RETRY_S = 15 * 60
+/** Absolute ceiling for a scheduled retry (also guards jitter). */
+export const MAX_RETRY_DELAY_S = 24 * 60 * 60
 
 const REFRESH_LOCK_DIR = join(HOME, ".config", "lacode", "refresh.lock")
 const REFRESH_LOCK_STALE_MS = 60 * 60 * 1000
 
 /**
- * One refresh at a time. The 6-hourly service and a transient retry timer can
+ * One refresh at a time. The 12-hourly service and a transient retry timer can
  * otherwise overlap and race on model-scores.json. A killed run leaves the lock
  * behind, so a live PID keeps it only for an hour; a dead PID or a stale lock is
  * reclaimed by the next run.
@@ -241,12 +244,18 @@ function runScorer(max, extraArgs = [], printOnly = false) {
 /**
  * Cheap health check: probe exactly the current pool members (no catalogue
  * sweep). Every member answers → the pool stands as-is: no full scan, no
- * retry, back to the 6-hour cadence. Anything else → false, and the caller
+ * retry, back to the 12-hour cadence. Anything else → false, and the caller
  * runs a full scan to verify. Returns true when the pool stands.
  */
-function runCanary({ currentPoolText, scorerArgs, max, printOnly = false }) {
-  const members = parsePoolSlots(currentPoolText).map((slot) => slot.model)
-  if (members.length === 0) return false
+function runCanary({ currentPoolText, scorerArgs, max, printOnly = false, models }) {
+  const poolMembers = parsePoolSlots(currentPoolText).map((slot) => slot.model)
+  const members = Array.isArray(models) ? models.filter((model) => poolMembers.includes(model)) : poolMembers
+  if (members.length === 0) {
+    const message = c.green("canary: no cooling pool member to recheck; pool stands")
+    if (printOnly) console.error(message)
+    else console.log(message)
+    return true
+  }
   const report = (message) => {
     if (printOnly) console.error(message)
     else console.log(message)
@@ -263,10 +272,10 @@ function runCanary({ currentPoolText, scorerArgs, max, printOnly = false }) {
     }
     const missing = members.filter((model) => !answered.has(model))
     if (missing.length === 0) {
-      report(c.green(`canary healthy: all ${members.length} pool member(s) answered; pool stands, no full scan`))
+      report(c.green(`canary healthy: all ${members.length} cooling member(s) answered; pool stands`))
       return true
     }
-    report(c.yellow(`canary: ${missing.length} member(s) not answering (${missing.join(", ")}); running a full scan`))
+    report(c.yellow(`canary: ${missing.length} cooling member(s) not answering (${missing.join(", ")}); rechecking later`))
     return false
   } finally {
     try {
@@ -288,26 +297,32 @@ export function poolSlotCount(text) {
  * the moment a probe watches it answer.
  */
 export const SCAN_BENCH_REASON = "scan-kept"
-// Bench a kept-but-failing member until the next scheduled refresh. The timer
-// runs every six hours; a 45-minute bench left the slot routable for most of the
-// cycle, so it kept failing spawns between refreshes. The cooldown probe still
-// re-admits the model as soon as it watches it answer, so a real recovery is not
-// made to wait for the timer.
-export const SCAN_BENCH_WINDOW_MS = 6 * 60 * 60 * 1000
+// A scan-confirmed quota/rate limit with no stated reset is benched for this
+// short fallback. A scan TIMEOUT or network error is not benched at all: at boot
+// the scan's own 12s probe deadline is the slow thing, and turning that into a
+// multi-hour "cooldown" is what made every slot look cooling after a night off.
+export const SCAN_BENCH_WINDOW_MS = 15 * 60 * 1000
 export const scanBenchDir = (home = HOME) => join(home, ".local", "share", "opencode", "agent-pool")
 export const scanBenchFile = (model) => `limit.${String(model).replace(/[^a-zA-Z0-9._-]/g, "__")}.json`
 
+/** Pool members that currently carry a cooling record. A recheck probes only
+ * these: probing a healthy member would spend a working model for nothing. */
+export function coolingPoolMembers(poolText, dir = scanBenchDir()) {
+  return parsePoolSlots(poolText)
+    .map((slot) => slot.model)
+    .filter((model) => existsSync(join(dir, scanBenchFile(model))))
+}
+
 /**
- * Pure bench plan for the current pool members. A member whose current row
- * failed transiently is benched until its stated reset (else until the next
- * scheduled refresh); a member that answered has any stale bench cleared; a
- * no-row member is left alone unless it was retained and its provider's scan
- * degraded, in which case it is benched for one window. Only pool members are
- * ever touched.
+ * Pure bench plan for the current pool members. Only a scan-confirmed QUOTA
+ * rate limit is benched (until its stated reset, else a short fallback). A
+ * timeout or network error during a scan is weak evidence — at boot the scan's
+ * own probe deadline is the slow thing — so it is left routable; the runtime
+ * cools a model that actually fails a spawn and the cooling probe re-admits it.
+ * An answered member has its stale bench cleared; a member with no row is left
+ * alone. Only pool members are ever touched.
  */
-export function computeScanBench({ selectionModels, providers, retainedModels, degradedProviders, now = Date.now() }) {
-  const retained = retainedModels instanceof Set ? retainedModels : new Set(retainedModels ?? [])
-  const degraded = degradedProviders instanceof Set ? degradedProviders : new Set(degradedProviders ?? [])
+export function computeScanBench({ selectionModels, providers, now = Date.now() }) {
   const currentByModel = new Map()
   for (const entry of Array.isArray(providers) ? providers : []) {
     for (const row of Array.isArray(entry?.rows) ? entry.rows : []) {
@@ -318,27 +333,19 @@ export function computeScanBench({ selectionModels, providers, retainedModels, d
   const clear = []
   for (const model of selectionModels ?? []) {
     const row = currentByModel.get(model)
-    if (!row) {
-      // A member kept only because its provider scan degraded has no row to
-      // convict it, but also no evidence it works. Bench it in place for one
-      // refresh window instead of handing it live spawns: retention must not
-      // be a free pass back into rotation. A newly selected model on a merely
-      // unscanned provider keeps the old behaviour (left alone).
-      if (retained.has(model) && degraded.has(providerOf(model))) {
-        bench.push({ model, until: now + SCAN_BENCH_WINDOW_MS, kind: "unscanned" })
-      }
-      continue
-    }
+    if (!row) continue
     if (row.ok !== false) {
       clear.push(model)
       continue
     }
     if (!isTransientFailure(row)) continue
+    // A timeout/network/server row is not a quota verdict. Leave it routable.
+    if (row.kind !== "rate-limited") continue
     const at = Number(row.retryAfter)
     bench.push({
       model,
       until: Number.isFinite(at) && at > now ? at : now + SCAN_BENCH_WINDOW_MS,
-      kind: String(row.kind ?? "unknown"),
+      kind: "rate-limited",
     })
   }
   return { bench, clear }
@@ -424,18 +431,18 @@ export function shouldKeepPool({ currentPoolText, newSlots }) {
 }
 
 /**
- * How long until the next look while degraded. A provider reset in the future
- * is honoured, but the wait never exceeds the degraded cadence: a reset hours
- * out must not stop the 5-minute rechecks, and a reset that already passed
- * means recheck on the cadence. No retry information at all also means the
- * cadence.
+ * How long until the next degraded look. A sooner provider-stated reset is
+ * honoured, but the wait is otherwise the degraded cadence: models sometimes
+ * recover before their stated window, so we keep looking — just not every five
+ * minutes. A reset already in the past falls back to the cadence too. Rechecks
+ * cost nothing against an exhausted quota; the token burn was probing healthy
+ * members, which the canary no longer does.
  */
-export function degradedRetryDelay(retry, now = Date.now(), cap = DEGRADED_RETRY_S) {
+export function degradedRetryDelay(retry, now = Date.now(), cadence = DEGRADED_RETRY_S) {
   const at = Date.parse(retry?.after ?? "")
-  if (!Number.isFinite(at)) return cap
+  if (!Number.isFinite(at)) return cadence
   const wait = Math.ceil((at - now) / 1000)
-  if (wait <= 0) return cap
-  return Math.min(wait, cap)
+  return wait > 0 ? Math.min(wait, cadence) : cadence
 }
 
 export function scheduleRetryIn(seconds, options = {}) {
@@ -483,11 +490,34 @@ export function scheduleRetry(retry, options = {}) {
   return scheduled
 }
 
-/** Schedule a recheck on the degraded cadence (default 5 minutes). Retries run
+/** Schedule a recheck on the degraded cadence (default 15 minutes). Retries run
  * a cheap canary first and only fall back to a full scan when a pool member
  * stops answering. */
 export function scheduleRetrySoon(seconds = DEGRADED_RETRY_S, options = {}) {
   return scheduleRetryIn(seconds, { ...options, args: [...(options.args ?? []), "--canary"] })
+}
+
+/**
+ * Decide whether a degraded run should arm another canary. A healthy canary
+ * means the pool stands: return to the 12-hour cadence instead of re-arming off
+ * a stale `scores.retry`. A passed reset still rechecks on the bounded cadence
+ * (a model can recover before its window), and the canary only probes cooling
+ * members, so a healthy model is never spent.
+ */
+export function degradedRetryPlan({
+  canary = false,
+  canaryStands = false,
+  retry,
+  now = Date.now(),
+  cadence = DEGRADED_RETRY_S,
+  jitter = 0,
+  printOnly = false,
+  noRetry = false,
+} = {}) {
+  if (printOnly || noRetry || !retry) return { schedule: false, reason: "no retry" }
+  if (canary && canaryStands) return { schedule: false, reason: "canary healthy; back to the 12-hour cadence" }
+  const extra = jitter > 0 ? Math.floor(Math.random() * (jitter + 1)) : 0
+  return { schedule: true, seconds: Math.min(degradedRetryDelay(retry, now, cadence) + extra, MAX_RETRY_DELAY_S) }
 }
 
 export function renderTimerUnits(input = {}) {
@@ -509,15 +539,14 @@ Environment=PATH=${home}/.opencode/bin:/usr/local/bin:/usr/bin:/bin
 Nice=10
 `
   const timer = `[Unit]
-Description=LaCode model pool refresh every 6 hours
+Description=LaCode model pool refresh every 12 hours
 
 [Timer]
-OnCalendar=*-*-* 00/6:00:00
-# A reboot kills a run mid-scan. Persistent=true does NOT retry that, because
-# systemd records the trigger when the service starts, not when it succeeds, so
-# the 6-hour slot is already spent even though the run never finished. A startup
-# trigger gives the next boot a fresh run even if the previous one was killed.
-OnStartupSec=5min
+OnCalendar=*-*-* 00/12:00:00
+# Persistent=true catches a calendar slot missed while the machine was off.
+# There is deliberately no startup trigger: a scan five minutes after boot ran on a
+# cold network, timed out, and wrote those failures as long benches. A missed
+# slot is still caught up, but a scan timeout is no longer turned into a bench.
 Persistent=true
 Unit=${REFRESH_SERVICE_NAME}
 
@@ -573,7 +602,7 @@ function usage() {
 
   --from-scores     skip scoring, use the existing ~/.config/lacode/model-scores.json
   --no-retry        do not schedule a transient retry after a rate-limited run
-  --install-timer   install and enable a user systemd oneshot service + 6-hourly
+  --install-timer   install and enable a user systemd oneshot service + 12-hourly
                     timer (add --stable to copy the script to ~/.local/lib/lacode
                     and point ExecStart there, so plugin-cache updates do not break
                     it). Refresh on demand with:
@@ -595,13 +624,14 @@ Degradation behaviour: before scanning, the refresh reads
 https://status.opencode.ai/api/status. The page is a hint, never a verdict:
 sick providers are only probed last, and nothing is ever skipped or benched
 because of it. A canary (--canary, used by every degraded recheck) probes only
-the current pool members and runs a full scan solely when one stops answering.
+the pool members that currently carry a cooling record, never a healthy one.
 After a scan, a selection that breaks the pool structure or (when opencode-go
 is available, the default layout) falls below half the contract pool size
 (minimum ${MIN_POOL_SLOTS} slots) is never written; the previous pool is kept,
-transiently failed members are still benched in place, and a 5-minute canary
-recheck is scheduled. A retry is always rechecked within 5 minutes while
-anything failed, even when the stated reset is hours out.`)
+scan-confirmed rate limits are benched in place (scan timeouts and network
+errors are left routable), and a canary recheck is scheduled on the degraded
+cadence (default 15 minutes), honouring a sooner provider reset. Only cooling
+members are probed, so a healthy model is never spent on a recheck.`)
 }
 
 async function main() {
@@ -642,6 +672,7 @@ async function main() {
   phaseHeading("Refreshing pool")
   const currentPoolText = readTextFile(poolPath)
   const canary = argv.includes("--canary")
+  let canaryStands = false
 
   // Live status is a hint, never a verdict. Gating services that report down
   // or degraded only reorder probes (sick providers last) so they cannot eat
@@ -673,7 +704,7 @@ async function main() {
     try {
       if (canary) {
         phaseHeading("Running canary")
-        runCanary({ poolPath, currentPoolText, scorerArgs, max, printOnly })
+        canaryStands = runCanary({ currentPoolText, scorerArgs, max, printOnly, models: coolingPoolMembers(currentPoolText) })
       } else {
         phaseHeading("Full model scan")
         runFullScan()
@@ -758,7 +789,7 @@ async function main() {
   ].join(" | ")
 
   // Fail closed on a degenerate selection: keep the previous pool, say so
-  // loudly, and recheck in 5 minutes instead of waiting out a long reset.
+  // loudly, and recheck on the degraded cadence instead of waiting out a long reset.
   // --force-write is the human override for a genuinely changed catalogue.
   if (!printOnly && !forceWrite) {
     const kept = shouldKeepPool({ currentPoolText, newSlots: built.slots })
@@ -778,14 +809,25 @@ async function main() {
     }
   }
 
-  if (!printOnly && !noRetry && scores.retry) {
-    const delay = degradedRetryDelay(scores.retry, Date.now(), retryInterval) + (retryJitter > 0 ? Math.floor(Math.random() * (retryJitter + 1)) : 0)
-    const scheduled = scheduleRetrySoon(delay)
+  const retryPlan = degradedRetryPlan({
+    canary,
+    canaryStands,
+    retry: scores.retry,
+    now: Date.now(),
+    cadence: retryInterval,
+    jitter: retryJitter,
+    printOnly,
+    noRetry,
+  })
+  if (retryPlan.schedule) {
+    const scheduled = scheduleRetrySoon(retryPlan.seconds)
     if (scheduled.scheduled) {
       console.log(c.yellow(`scheduled retry in ${scheduled.seconds}s for ${scores.retry.models.length} model(s) (reset ${scores.retry.after})`))
     } else {
       console.log(c.red(`retry not scheduled: ${scheduled.reason}`))
     }
+  } else if (scores.retry) {
+    console.log(c.green(`no fast recheck: ${retryPlan.reason}`))
   }
 
   if (printOnly) {

@@ -7,6 +7,7 @@ import { ROOT, cleanupAll, stubInput } from "./_harness.mjs"
 test.after(cleanupAll)
 
 const LaCode = (await import(join(ROOT, "src", "index.ts"))).default
+const { AGENTS, BROWSER_SOFT_RULE, buildAgentSet } = await import(join(ROOT, "src", "agents.ts"))
 
 async function injected() {
   const stub = stubInput()
@@ -45,6 +46,30 @@ test("[US-44] .opencode/prompts/build.txt requires explicit per-request web perm
   assert.match(prompt, /websearch/, "build.txt must name websearch")
   assert.match(prompt, /explicitly grants?\s+permission\s+for\s+the\s+current\s+request/i, "build.txt must require explicit per-request permission")
   assert.doesNotMatch(prompt, /cannot\s+fetch\s+or\s+search\s+the\s+web/i, "build.txt must not claim web is denied")
+})
+
+test("[US-44] every injected agent prompt carries the browser soft rule", async () => {
+  const cfg = await injected()
+  for (const [name, agent] of Object.entries(cfg.agent)) {
+    assert.equal(typeof agent.prompt, "string", `${name} must have a prompt`)
+    assert.ok(agent.prompt.includes(BROWSER_SOFT_RULE), `${name} must carry the browser soft rule`)
+    assert.equal(agent.prompt.split(BROWSER_SOFT_RULE).length - 1, 1, `${name} must carry it exactly once`)
+  }
+})
+
+test("[US-44] appending the browser rule is idempotent and leaves AGENTS unchanged", () => {
+  const before = AGENTS.build.prompt
+  const first = buildAgentSet()
+  const second = buildAgentSet()
+  assert.equal(first.build.prompt, second.build.prompt, "repeated builds must not duplicate the rule")
+  assert.ok(first.build.prompt.includes(BROWSER_SOFT_RULE))
+  assert.equal(AGENTS.build.prompt, before, "the source AGENTS tree must not be mutated")
+})
+
+test("[US-44] .opencode/prompts/build.txt carries the browser soft rule", () => {
+  const prompt = readFileSync(join(ROOT, ".opencode", "prompts", "build.txt"), "utf8")
+  assert.match(prompt, /playwright_browser_\*/, "build.txt must name playwright_browser_*")
+  assert.match(prompt, /explicitly grants?\s+permission\s+for\s+the\s+current\s+request/i, "build.txt must require explicit per-request permission")
 })
 
 test("[US-44] web access does not broaden read/glob/grep/list for root agents", async () => {

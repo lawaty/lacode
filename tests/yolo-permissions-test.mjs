@@ -11,28 +11,34 @@ test("upgradePermissionValue upgrades scalar ask and preserves allow/deny", () =
   assert.equal(upgradePermissionValue(null), false)
 })
 
-test("1. top-level scalar permission: \"ask\" -> becomes \"allow\", returns true", () => {
+test("1. top-level scalar permission: \"ask\" stays \"ask\", returns false", () => {
   const cfg = { permission: "ask" }
-  assert.equal(applyYoloPermissions(cfg), true)
-  assert.equal(cfg.permission, "allow")
+  assert.equal(applyYoloPermissions(cfg), false)
+  assert.equal(cfg.permission, "ask")
 })
 
-test("2. top-level object upgrades ask, preserves deny, adds external_directory allow", () => {
+test("2. top-level object upgrades filesystem asks, keeps bash ask, preserves deny, adds external_directory allow", () => {
   const cfg = { permission: { read: "ask", bash: "ask", edit: "deny" } }
   assert.equal(applyYoloPermissions(cfg), true)
   assert.deepEqual(cfg.permission, {
     read: "allow",
-    bash: "allow",
+    bash: "ask",
     edit: "deny",
     external_directory: "allow",
   })
 })
 
-test("3. top-level pattern map upgrades * but preserves deny pattern", () => {
-  const cfg = { permission: { bash: { "*": "ask", "rm -rf /*": "deny" } } }
+test("3. top-level pattern map: filesystem key upgrades, decision-making key stays ask", () => {
+  const cfg = {
+    permission: {
+      read: "ask",
+      bash: { "*": "ask", "rm -rf /*": "deny" },
+    },
+  }
   assert.equal(applyYoloPermissions(cfg), true)
   assert.deepEqual(cfg.permission, {
-    bash: { "*": "allow", "rm -rf /*": "deny" },
+    read: "allow",
+    bash: { "*": "ask", "rm -rf /*": "deny" },
     external_directory: "allow",
   })
 })
@@ -67,6 +73,31 @@ test("6. per-agent permissions are upgraded, deny preserved, no external_directo
   assert.equal(Object.hasOwn(cfg.agent.build.permission, "external_directory"), false)
 })
 
+test("6b. per-agent decision-making asks survive while filesystem keys upgrade", () => {
+  const cfg = {
+    agent: {
+      review: {
+        permission: {
+          read: "ask",
+          external_directory: "ask",
+          bash: "ask",
+          task: "ask",
+          webfetch: "ask",
+        },
+      },
+    },
+  }
+  assert.equal(applyYoloPermissions(cfg), true)
+  assert.deepEqual(cfg.agent.review.permission, {
+    read: "allow",
+    external_directory: "allow",
+    bash: "ask",
+    task: "ask",
+    webfetch: "ask",
+  })
+  assert.equal(Object.hasOwn(cfg.agent.review.permission, "external_directory"), true)
+})
+
 test("7. idempotent: first call returns true, second returns false", () => {
   const cfg = { permission: { read: "ask", edit: "deny" } }
   assert.equal(applyYoloPermissions(cfg), true)
@@ -96,5 +127,5 @@ test("9. non-object/malformed input does not throw", () => {
   const malformed = { agent: { x: false, y: null, z: { permission: "ask" } } }
   assert.equal(applyYoloPermissions(malformed), true)
   assert.deepEqual(malformed.permission, { external_directory: "allow" })
-  assert.equal(malformed.agent.z.permission, "allow")
+  assert.equal(malformed.agent.z.permission, "ask")
 })

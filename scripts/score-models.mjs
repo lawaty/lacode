@@ -49,6 +49,7 @@ import {
   parsePoolDirectives,
   parsePoolSlots,
   providerRank,
+  restrictAliasCatalogues,
   retryAfterMs,
   selectPool,
 } from "./pool-selection.mjs"
@@ -624,6 +625,11 @@ async function main() {
   const currentSlots = parsePoolSlots(currentPoolText).filter(
     (slot) => !excludedProviders.has(String(slot.model).split("/")[0]),
   )
+  // Gateway aliases probe the same upstream catalogue as openrouter. Scanning
+  // all of them is pure duplication (and cost); only verify the ones that are
+  // actually in the pool. `openrouter` keeps the full catalogue scan.
+  const currentSlotModels = new Set(currentSlots.map((slot) => slot.model))
+  scanned = restrictAliasCatalogues(scanned, currentSlotModels)
   if (probeModels && probeModels.size > 0) {
     const seen = new Set()
     scanned = scanned.flatMap((entry) => {

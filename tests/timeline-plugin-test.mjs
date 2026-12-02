@@ -21,6 +21,7 @@ import { join } from "node:path"
 import { timelineHooks } from "../src/plugins/timeline.ts"
 import {
   TIMELINE_STATE_VERSION,
+  appendTimelineEntries,
   readEntries,
   readTimelineState,
   removeTimelineState,
@@ -29,8 +30,13 @@ import {
 } from "../src/lib/timeline.ts"
 
 const ROOT = mkdtempSync(join(tmpdir(), "lacode-timeline-plugin-"))
+const previousTimelineDir = process.env.LACODE_TIMELINE_DIR
 process.env.LACODE_TIMELINE_DIR = join(ROOT, "timeline")
 after(() => rmSync(ROOT, { recursive: true, force: true }))
+after(() => {
+  if (previousTimelineDir === undefined) delete process.env.LACODE_TIMELINE_DIR
+  else process.env.LACODE_TIMELINE_DIR = previousTimelineDir
+})
 
 const LOG_LEVELS = ["debug", "info", "warn", "error"]
 
@@ -1058,5 +1064,360 @@ test("a side-maintenance task is not filtered when the root owns the tooling", a
     await hooks.dispose()
     cleanupSession(session.id)
     rmSync(ownsDir, { recursive: true, force: true })
+  }
+})
+
+test("PRIMARY output writes two-level entries with id and parent", async () => {
+  const session = { id: "root-primary-happy", title: "Primary happy" }
+  const { hooks } = await boot({
+    session,
+    messages: transcript(session.id),
+    prompt: async () => ({
+      data: {
+        info: {},
+        parts: [{
+          type: "text",
+          text: "PRIMARY money precision\n- Unified all money precision to milli across the codebase.\n- Dropped the milli suffix where the type already carries the unit.",
+        }],
+      },
+    }),
+  })
+
+  try {
+    await hooks.event({
+      event: { type: "message.updated", properties: { info: { sessionID: session.id, role: "assistant" } } },
+    })
+    await hooks.event({ event: { type: "session.idle", properties: { sessionID: session.id } } })
+
+    const built = await waitFor(() => readEntries(session.id).length >= 3)
+    assert.ok(built, `expected three entries, got ${JSON.stringify(readEntries(session.id))}`)
+    const entries = readEntries(session.id)
+    assert.deepEqual(entries.map((entry) => entry.text), [
+      "money precision",
+      "Unified all money precision to milli across the codebase.",
+      "Dropped the milli suffix where the type already carries the unit.",
+    ])
+    assert.equal(entries[0].id, "p1")
+    assert.equal(entries[0].parent, undefined)
+    assert.equal(entries[1].parent, "p1")
+    assert.equal(entries[2].parent, "p1")
+    assert.equal(entries[1].id, undefined)
+    assert.equal(entries[2].id, undefined)
+  } finally {
+    await hooks.dispose()
+    cleanupSession(session.id)
+  }
+})
+
+test("a repeated PRIMARY label continues the existing primary across ticks", async () => {
+  const session = { id: "root-primary-repeat", title: "Primary repeat" }
+  const messages = transcript(session.id)
+  let call = 0
+  const { hooks } = await boot({
+    session,
+    messages,
+    prompt: async () => {
+      call++
+      const text = call === 1
+        ? "PRIMARY money precision\n- Unified all money precision to milli."
+        : "PRIMARY money precision\n- Fixed the rounding drift."
+      return { data: { info: {}, parts: [{ type: "text", text }] } }
+    },
+  })
+
+  try {
+    await hooks.event({
+      event: { type: "message.updated", properties: { info: { sessionID: session.id, role: "assistant" } } },
+    })
+    await hooks.event({ event: { type: "session.idle", properties: { sessionID: session.id } } })
+    const first = await waitFor(
+      () => readEntries(session.id).length >= 2 && readTimelineState(session.id)?.pending === false,
+    )
+    assert.ok(first, `expected the first tick to create a primary and a detail, got ${JSON.stringify(readEntries(session.id))}`)
+    assert.equal(readEntries(session.id)[0].id, "p1")
+
+    // A new message gives the second tick a non-empty excerpt to summarize.
+    messages.push({
+      info: { id: "m3", role: "assistant", time: { created: 3 } },
+      parts: [{ type: "text", text: "more work" }],
+    })
+    await hooks.event({
+      event: { type: "message.updated", properties: { info: { sessionID: session.id, role: "assistant" } } },
+    })
+    await hooks.event({ event: { type: "session.idle", properties: { sessionID: session.id } } })
+    const second = await waitFor(
+      () => readEntries(session.id).length >= 3 && readTimelineState(session.id)?.pending === false,
+    )
+    assert.ok(second, `expected the second tick to append a detail, got ${JSON.stringify(readEntries(session.id))}`)
+
+    const entries = readEntries(session.id)
+    assert.equal(entries.filter((entry) => entry.id === "p1").length, 1, "the primary must not be duplicated")
+    assert.equal(entries.filter((entry) => entry.parent === "p1").length, 2, "both details must be parented to p1")
+    assert.ok(entries.some((entry) => entry.text === "Fixed the rounding drift." && entry.parent === "p1"))
+  } finally {
+    await hooks.dispose()
+    cleanupSession(session.id)
+  }
+})
+
+test("an orphan detail attaches to the most recent open primary", async () => {
+  const session = { id: "root-orphan-detail", title: "Orphan detail" }
+  appendTimelineEntries(session.id, [{ text: "money precision", id: "p1" }], 1000)
+  const { hooks } = await boot({
+    session,
+    messages: transcript(session.id),
+    prompt: async () => ({
+      data: {
+        info: {},
+        parts: [{
+          type: "text",
+          text: "- Fixed the rounding drift.\nPRIMARY pricing view\n- Reworked the product pricing view into a confirmed sell-price layer.",
+        }],
+      },
+    }),
+  })
+
+  try {
+    await hooks.event({
+      event: { type: "message.updated", properties: { info: { sessionID: session.id, role: "assistant" } } },
+    })
+    await hooks.event({ event: { type: "session.idle", properties: { sessionID: session.id } } })
+
+    const built = await waitFor(() => readEntries(session.id).length >= 3)
+    assert.ok(built, `expected three entries, got ${JSON.stringify(readEntries(session.id))}`)
+    const entries = readEntries(session.id)
+    const orphan = entries.find((entry) => entry.text === "Fixed the rounding drift.")
+    assert.ok(orphan, `expected the orphan detail, got ${JSON.stringify(entries)}`)
+    assert.equal(orphan.parent, "p1", "the orphan detail must attach to the existing primary")
+    assert.equal(orphan.id, undefined)
+    assert.ok(entries.some((entry) => entry.text === "pricing view" && entry.id === "p2"))
+  } finally {
+    await hooks.dispose()
+    cleanupSession(session.id)
+  }
+})
+
+test("the prompt lists open primaries only when they exist, capped at eight", async () => {
+  const header = "Open primaries (to continue one, repeat its label exactly on a PRIMARY line):"
+  const empty = { id: "root-prompt-no-primary", title: "No primary" }
+  const first = await boot({ session: empty, messages: transcript(empty.id) })
+  try {
+    await first.hooks.event({
+      event: { type: "message.updated", properties: { info: { sessionID: empty.id, role: "assistant" } } },
+    })
+    await first.hooks.event({ event: { type: "session.idle", properties: { sessionID: empty.id } } })
+    const prompted = await waitFor(() => first.promptTexts.length > 0)
+    assert.ok(prompted, "expected a summarizer prompt")
+    assert.ok(!first.promptTexts[0].includes(header), `expected no open-primaries block, got ${first.promptTexts[0]}`)
+  } finally {
+    await first.hooks.dispose()
+    cleanupSession(empty.id)
+  }
+
+  const session = { id: "root-prompt-eight", title: "Eight primaries" }
+  for (let i = 0; i < 10; i++) {
+    appendTimelineEntries(session.id, [{ text: `thread ${i}`, id: `p${i + 1}` }], 1000 + i)
+  }
+  const second = await boot({ session, messages: transcript(session.id) })
+  try {
+    await second.hooks.event({
+      event: { type: "message.updated", properties: { info: { sessionID: session.id, role: "assistant" } } },
+    })
+    await second.hooks.event({ event: { type: "session.idle", properties: { sessionID: session.id } } })
+    const prompted = await waitFor(() => second.promptTexts.length > 0)
+    assert.ok(prompted, "expected a summarizer prompt")
+    const promptText = second.promptTexts[0]
+    assert.ok(promptText.includes(header), `expected the open-primaries block, got ${promptText}`)
+    const block = promptText.split(header)[1].split("Existing timeline (do not repeat):")[0]
+    const labels = block.split("\n").map((line) => line.trim()).filter((line) => line.startsWith("- "))
+    assert.equal(labels.length, 8, `expected at most 8 labels, got ${JSON.stringify(labels)}`)
+    assert.deepEqual(labels, [
+      "- thread 9", "- thread 8", "- thread 7", "- thread 6",
+      "- thread 5", "- thread 4", "- thread 3", "- thread 2",
+    ])
+  } finally {
+    await second.hooks.dispose()
+    cleanupSession(session.id)
+  }
+})
+
+test("salvaged entries carry neither id nor parent", async () => {
+  const session = { id: "root-salvage-shape", title: "Salvage shape" }
+  const { hooks } = await boot({ session, messages: transcript(session.id) })
+  try {
+    await hooks.event({
+      event: { type: "message.updated", properties: { info: { sessionID: session.id, role: "assistant" } } },
+    })
+    await hooks.event({ event: { type: "session.idle", properties: { sessionID: session.id } } })
+
+    const built = await waitFor(() => readEntries(session.id).length === 2)
+    assert.ok(built, `expected two salvaged entries, got ${JSON.stringify(readEntries(session.id))}`)
+    const entries = readEntries(session.id)
+    assert.deepEqual(entries.map((entry) => entry.text), ["Built the thing", "Ran the tests"])
+    for (const entry of entries) {
+      assert.equal(entry.id, undefined, `salvaged entry must not carry an id: ${JSON.stringify(entry)}`)
+      assert.equal(entry.parent, undefined, `salvaged entry must not carry a parent: ${JSON.stringify(entry)}`)
+    }
+  } finally {
+    await hooks.dispose()
+    cleanupSession(session.id)
+  }
+})
+
+test("a summarizer prompt error keeps the cursor unchanged and records a failure", async () => {
+  const session = { id: "root-tick-failure", title: "Tick failure" }
+  const { hooks } = await boot({
+    session,
+    messages: transcript(session.id),
+    prompt: async () => ({ data: { info: { error: "boom" } } }),
+  })
+
+  try {
+    await hooks.event({
+      event: { type: "message.updated", properties: { info: { sessionID: session.id, role: "assistant" } } },
+    })
+    await hooks.event({ event: { type: "session.idle", properties: { sessionID: session.id } } })
+
+    const failed = await waitFor(
+      () => readTimelineState(session.id)?.pending === true && (readTimelineState(session.id)?.failures ?? 0) >= 1,
+    )
+    assert.ok(failed, `expected a failed tick, got ${JSON.stringify(readTimelineState(session.id))}`)
+    assert.deepEqual(readEntries(session.id), [])
+    const state = readTimelineState(session.id)
+    assert.equal(state?.cursor, undefined)
+    assert.ok((state?.failures ?? 0) >= 1)
+  } finally {
+    await hooks.dispose()
+    cleanupSession(session.id)
+  }
+})
+
+test("duplicate PRIMARY details across two ticks are deduped in the timeline file", async () => {
+  const session = { id: "root-dedup-ticks", title: "Dedup ticks" }
+  const messages = transcript(session.id)
+  const reply = {
+    data: {
+      info: {},
+      parts: [{
+        type: "text",
+        text: "PRIMARY money precision\n- Unified all money precision to milli across the codebase.",
+      }],
+    },
+  }
+  let calls = 0
+  const { hooks } = await boot({
+    session,
+    messages,
+    prompt: async () => {
+      calls++
+      return reply
+    },
+  })
+
+  try {
+    await hooks.event({
+      event: { type: "message.updated", properties: { info: { sessionID: session.id, role: "assistant" } } },
+    })
+    await hooks.event({ event: { type: "session.idle", properties: { sessionID: session.id } } })
+    const first = await waitFor(
+      () => readEntries(session.id).length >= 2 && readTimelineState(session.id)?.pending === false,
+    )
+    assert.ok(first, `expected first tick to write entries, got ${JSON.stringify(readEntries(session.id))}`)
+
+    messages.push({
+      info: { id: "m3", role: "assistant", time: { created: 3 } },
+      parts: [{ type: "text", text: "follow-up work" }],
+    })
+    await hooks.event({
+      event: { type: "message.updated", properties: { info: { sessionID: session.id, role: "assistant" } } },
+    })
+    await hooks.event({ event: { type: "session.idle", properties: { sessionID: session.id } } })
+    const second = await waitFor(() => calls >= 2 && readTimelineState(session.id)?.pending === false)
+    assert.ok(second, `expected second tick to settle, calls=${calls}, state=${JSON.stringify(readTimelineState(session.id))}`)
+
+    const entries = readEntries(session.id)
+    const primaries = entries.filter((entry) => entry.text === "money precision")
+    const details = entries.filter(
+      (entry) => entry.text === "Unified all money precision to milli across the codebase.",
+    )
+    assert.equal(primaries.length, 1, `expected exactly one primary, got ${JSON.stringify(entries)}`)
+    assert.equal(details.length, 1, `expected detail deduped across ticks, got ${JSON.stringify(entries)}`)
+    assert.equal(details[0].parent, primaries[0].id)
+  } finally {
+    await hooks.dispose()
+    cleanupSession(session.id)
+  }
+})
+
+test("resume fallback uses the last detail entry through cursor when no state file exists", async () => {
+  const session = { id: "root-resume-detail-through", title: "Resume detail through" }
+  const messages = [
+    { info: { id: "m1", role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "old work" }] },
+    { info: { id: "m2", role: "assistant", time: { created: 2 } }, parts: [{ type: "text", text: "old result" }] },
+    { info: { id: "m3", role: "user", time: { created: 3 } }, parts: [{ type: "text", text: "new work" }] },
+    { info: { id: "m4", role: "assistant", time: { created: 4 } }, parts: [{ type: "text", text: "new result" }] },
+  ]
+  appendTimelineEntries(
+    session.id,
+    [
+      { text: "money precision", id: "p1" },
+      { text: "Unified money precision across the codebase.", parent: "p1" },
+    ],
+    1000,
+    { messageID: "m2", time: 2 },
+  )
+  assert.equal(existsSync(timelineStateFile(session.id)), false)
+
+  const { hooks, promptTexts } = await boot({ session, messages })
+
+  try {
+    await hooks.event({
+      event: { type: "message.updated", properties: { info: { sessionID: session.id, role: "assistant" } } },
+    })
+    await hooks.event({ event: { type: "session.idle", properties: { sessionID: session.id } } })
+
+    const prompted = await waitFor(() => promptTexts.length > 0)
+    assert.ok(prompted, "expected a summarizer prompt after boot with detail-through fallback")
+    const promptText = promptTexts.join("\n")
+    assert.ok(!promptText.includes("old work"), `expected old messages to be skipped, got ${promptText}`)
+    assert.ok(!promptText.includes("old result"), `expected old messages to be skipped, got ${promptText}`)
+    assert.ok(promptText.includes("new work"), `expected post-through messages in prompt, got ${promptText}`)
+    assert.ok(promptText.includes("new result"), `expected post-through messages in prompt, got ${promptText}`)
+  } finally {
+    await hooks.dispose()
+    cleanupSession(session.id)
+  }
+})
+
+test("primary-only output fails instead of writing junk", async () => {
+  const session = { id: "root-primary-only", title: "Primary only" }
+  const messages = transcript(session.id)
+  const { hooks, logs } = await boot({
+    session,
+    messages,
+    prompt: async () => ({
+      data: {
+        info: {},
+        parts: [{ type: "text", text: "PRIMARY money precision" }],
+      },
+    }),
+  })
+
+  try {
+    await hooks.event({
+      event: { type: "message.updated", properties: { info: { sessionID: session.id, role: "assistant" } } },
+    })
+    await hooks.event({ event: { type: "session.idle", properties: { sessionID: session.id } } })
+
+    const failed = await waitFor(() => logs.some((line) => line.message === "timeline: summarize failed"))
+    assert.ok(failed, `expected a summarize failure line, got ${JSON.stringify(logs)}`)
+    const entries = readEntries(session.id)
+    assert.ok(!entries.some((entry) => /PRIMARY/i.test(entry.text)), `expected no PRIMARY entry, got ${JSON.stringify(entries)}`)
+    const failure = logs.find((line) => line.message === "timeline: summarize failed")
+    assert.equal(failure.level, "warn")
+    assert.equal(failure.extra?.error, "primary-only output")
+  } finally {
+    await hooks.dispose()
+    cleanupSession(session.id)
   }
 })

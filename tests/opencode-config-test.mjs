@@ -12,7 +12,7 @@ function setupEnv() {
 
 const baseConfig = `{
   "plugin": [
-    ["file:///home/lawaty/Projects/lacode/dist/index.js", { "yolo": false, "ykb": false }]
+    ["file:///home/lawaty/Projects/lacode/dist/index.js", { "yolo": false }]
   ]
 }
 `
@@ -39,7 +39,7 @@ test("comments and trailing commas parse", async () => {
     `{
   // a comment
   "plugin": [
-    ["file:///home/lawaty/Projects/lacode/dist/index.js", { "yolo": false, }],
+    ["file:///home/lawaty/Projects/lacode/dist/index.js", { "yolo": false }],
   ],
 }
 `,
@@ -71,11 +71,11 @@ test("readModeOptions returns booleans and undefined for missing keys", async ()
   const opts = mod.readModeOptions({
     plugin: [["file:///home/lawaty/Projects/lacode/dist/index.js", { yolo: true }]],
   })
-  assert.deepEqual(opts, { yolo: true, ykb: undefined })
+  assert.deepEqual(opts, { yolo: true })
   const none = mod.readModeOptions({
-    plugin: [["file:///home/lawaty/Projects/lacode/dist/index.js", { yolo: "no", ykb: 1 }]],
+    plugin: [["file:///home/lawaty/Projects/lacode/dist/index.js", { yolo: "no" }]],
   })
-  assert.deepEqual(none, { yolo: undefined, ykb: undefined })
+  assert.deepEqual(none, { yolo: undefined })
   rmSync(setupEnv(), { recursive: true, force: true })
 })
 
@@ -89,17 +89,16 @@ test("writeModeOptions updates values, preserves // comments, and leaves no .tmp
     `{
   // keep this comment
   "plugin": [
-    ["file:///home/lawaty/Projects/lacode/dist/index.js", { "yolo": false, "ykb": false }]
+    ["file:///home/lawaty/Projects/lacode/dist/index.js", { "yolo": false }]
   ]
 }
 `,
   )
   const mod = await import(`../src/lib/opencode-config.ts?case=5&t=${Date.now()}`)
-  mod.writeModeOptions({ yolo: true, ykb: true }, path)
+  mod.writeModeOptions({ yolo: true }, path)
   const text = readFileSync(path, "utf8")
   assert.match(text, /\/\/ keep this comment/)
   assert.match(text, /"yolo": true/)
-  assert.match(text, /"ykb": true/)
   const files = readdirSync(dir)
   assert.ok(!files.some((f) => f.endsWith(".tmp")), `unexpected tmp files: ${files.join(",")}`)
   rmSync(root, { recursive: true, force: true })
@@ -125,9 +124,9 @@ test("a tuple with no options object gains one", async () => {
   const path = join(dir, "opencode.jsonc")
   writeFileSync(path, `{\n  "plugin": [["@lawaty/lacode"]]\n}\n`)
   const mod = await import(`../src/lib/opencode-config.ts?case=7&t=${Date.now()}`)
-  mod.writeModeOptions({ ykb: true }, path)
+  mod.writeModeOptions({ yolo: true }, path)
   const cfg = mod.readOpencodeConfig(path)
-  assert.deepEqual(cfg.plugin, [["@lawaty/lacode", { ykb: true }]])
+  assert.deepEqual(cfg.plugin, [["@lawaty/lacode", { yolo: true }]])
   rmSync(root, { recursive: true, force: true })
 })
 
@@ -151,9 +150,9 @@ test(".json fallback is read and written", async () => {
   const mod = await import(`../src/lib/opencode-config.ts?case=9&t=${Date.now()}`)
   assert.equal(mod.globalOpencodeConfigPath(), path)
   const cfg = mod.readOpencodeConfig(path)
-  assert.deepEqual(mod.readModeOptions(cfg), { yolo: false, ykb: false })
+  assert.deepEqual(mod.readModeOptions(cfg), { yolo: false })
   mod.writeModeOptions({ yolo: true }, path)
   const updated = mod.readOpencodeConfig(path)
-  assert.deepEqual(mod.readModeOptions(updated), { yolo: true, ykb: false })
+  assert.deepEqual(mod.readModeOptions(updated), { yolo: true })
   rmSync(root, { recursive: true, force: true })
 })

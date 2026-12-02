@@ -14,6 +14,7 @@ import {
   parsePoolSlots,
   poolStructureValid,
   providerRank,
+  restrictAliasCatalogues,
   retryAfterMs,
   selectPool,
 } from "../scripts/pool-selection.mjs"
@@ -566,4 +567,22 @@ test("current opencode-go slots keep useGoStructure true when providers lack go"
   assert.equal(retained.weight, 4)
   assert.equal(retained.retained, true)
   assert.equal(selection[0].model, "opencode-go/x", "retained go head must stay first")
+})
+
+test("restrictAliasCatalogues keeps only pool members for gateway aliases", () => {
+  const scanned = [
+    { provider: "openrouter", models: [{ model: "openrouter/a" }, { model: "openrouter/b" }] },
+    { provider: "console-openrouter", models: [{ model: "console-openrouter/a" }, { model: "console-openrouter/b" }] },
+    { provider: "cloudflare-ai-gateway", models: [{ model: "cloudflare-ai-gateway/x" }] },
+    { provider: "google", models: [{ model: "google/g" }] },
+  ]
+  const out = restrictAliasCatalogues(scanned, new Set(["console-openrouter/b"]))
+  assert.deepEqual(out.map((entry) => entry.provider), ["openrouter", "console-openrouter", "google"])
+  assert.deepEqual(out.find((entry) => entry.provider === "console-openrouter").models, [{ model: "console-openrouter/b" }])
+  assert.deepEqual(
+    restrictAliasCatalogues(scanned, new Set()).map((entry) => entry.provider),
+    ["openrouter", "google"],
+    "an alias with no pool member is dropped entirely",
+  )
+  assert.deepEqual(restrictAliasCatalogues([], new Set(["x"])), [])
 })

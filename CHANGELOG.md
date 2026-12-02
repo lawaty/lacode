@@ -7,6 +7,38 @@ All notable changes to LaCode are recorded here. The format follows
 Versions come from git release commits; the npm version is bumped in the same
 commit as the changelog entry it describes.
 
+## [2.8.0-beta.0] — filesystem-only YOLO, ykb agent, and timeline threads
+
+### Added
+
+- Added the `ykb` primary agent, a visible non-pooled `build` variant for unattended runs: it cannot ask questions (`question` denied), delegates exploration to the pool (direct `read`/`glob`/`grep`/`list` are denied), keeps `edit`, `bash`, web and external-directory access, and is told to decide on its own and keep going.
+- Timeline threads: the summarizer now emits `PRIMARY <thread>` lines and groups each thread's bullets beneath it; a later slice continues an open thread by repeating its exact label. The sidebar shows one row per thread, newest first, and `<leader>j` / `<leader>k` / `<leader>t` move between threads and expand or collapse a thread's detail.
+- Browser automation soft rule: every injected LaCode agent prompt now states that `playwright_browser_*` is never implied, requires explicit per-request permission, and is never a substitute for file or system access (US-44).
+- Pool: the refresh timer runs every 12 hours and relies on `Persistent=true` to catch a slot missed while the machine was off; it deliberately has no startup trigger.
+- Pool: a degraded run rechecks on a bounded 15-minute cadence (`--retry-interval`, default 900s) instead of 5 minutes, honouring a sooner stated reset.
+- Pool: the canary probes only pool members that carry a cooling record, and a cross-process probe stamp stops two opencode processes from re-probing the same window.
+- Pool: `score-models` probes only current pool members for the `console-openrouter` and `cloudflare-ai-gateway` gateway aliases, which mirror the OpenRouter catalogue, so a refresh no longer scans the same catalogue several times.
+
+### Changed
+
+- YOLO now auto-approves only filesystem/file-directory permission requests (`read`, `glob`, `grep`, `list`, `edit`, `write`, `apply_patch`, `external_directory`); `bash`, `task`, `webfetch`, `websearch`, and `question` still prompt, and an explicit `deny` still wins.
+- The periodic cooldown probe runs only while a real session was active in the last 15 minutes (`idleGateMs`, 0 disables the gate). An idle host no longer spends requests re-checking cooling models; the first activity after the window triggers one pass.
+- Review agent: `bash` is now a last-match table where only the read-only git/text commands run without a prompt. `git add -- <paths>`, every other command, `webfetch`, `websearch`, `external_directory` and every `task` spawn ask first, and the dangerous redirect/output/metacharacter forms are declared last so they always prompt.
+- Routing preflight probes one slot at a time and re-picks from a fresh snapshot after a refusal, instead of probing a batch ahead of the first trusted slot.
+
+### Fixed
+
+- A scan timeout or network error no longer benches a pool member: only a scan-confirmed quota/rate limit is benched (at its stated reset, or a 15-minute fallback), so a cold boot cannot turn every slot into a cooldown.
+- A cancelled task with no recorded cause now gets a fallback message and a `cancelled without recorded cause` entry in `failures.jsonl`, instead of a bare "Task Cancelled".
+
+### Removed
+
+- Removed the global YKB mode and `/ykb` command, including question auto-answering and instruction injection.
+
+### Documented
+
+- Updated `README.md`, `docs/CONFIGURATION.md`, and `docs/USER-STORIES.md` for filesystem-only YOLO, the `ykb` agent, timeline threads, the refresh cadence, the idle probe gate, and the browser soft rule.
+
 ## [2.7.0-beta.0] — prompt critique surfaces better alternatives
 
 ### Changed

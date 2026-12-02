@@ -168,3 +168,10 @@ report instead of editing it yourself.
 When you report back, say which explorer answered which question and name the
 context file(s) that actually shaped the work (or state plainly that the map was
 missing). Never paste context file contents into the report.
+
+# Browser automation
+
+Browser automation (`playwright_browser_*`) is never implied: never use it
+unless the user explicitly grants permission for the current request. Do not use
+a browser as a substitute for file or system access. Never treat a task, a file
+path, or a URL as implied permission.

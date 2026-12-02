@@ -20,18 +20,16 @@ const writeConfig = (text) => {
   mkdirSync(dirname(CONFIG), { recursive: true })
   writeFileSync(CONFIG, text)
 }
-const baseConfig = (options = { yolo: false, ykb: false }) =>
+const baseConfig = (options = { yolo: false }) =>
   `{\n  "plugin": [\n    ["${LACODE}", ${JSON.stringify(options)}]\n  ]\n}\n`
 const reset = () => writeConfig(baseConfig())
 
-const {
-  YKB_INSTRUCTION,
-  readModes,
-  recommendedAnswer,
-  toggleMode,
-  writeModes,
-} = await import("../../src/lib/modes.ts")
+const { readModes, toggleMode, writeModes } = await import("../../src/lib/modes.ts")
 const { modesHooks } = await import("../../src/plugins/modes.ts")
+const { applyYoloPermissions } = await import("../../src/lib/yolo-permissions.ts")
+const { readModeOptions } = await import("../../src/lib/opencode-config.ts")
+const { buildAgentSet } = await import("../../src/agents.ts")
+
 const stop = async (hooks) => {
   try {
     await hooks.dispose?.()
@@ -42,8 +40,8 @@ const docs = () => `${source("README.md")}\n${source("docs/CONFIGURATION.md")}`
 const emit = (hooks, type, properties) => hooks.event({ event: { type, properties } })
 
 const boot = async (options = {}) => {
-  if (typeof options.yolo === "boolean" || typeof options.ykb === "boolean") {
-    writeModes({ yolo: options.yolo === true, ykb: options.ykb === true })
+  if (typeof options.yolo === "boolean") {
+    writeModes({ yolo: options.yolo === true })
   }
   const stub = stubInput()
   const replies = { permissions: [], questions: [] }
@@ -63,7 +61,7 @@ const boot = async (options = {}) => {
 
 const direct = async (modes) => {
   reset()
-  writeModes({ yolo: false, ykb: false, ...modes })
+  writeModes({ yolo: false, ...modes })
   const logs = []
   const replies = { permissions: [], questions: [] }
   const client = {
@@ -75,25 +73,33 @@ const direct = async (modes) => {
   return { hooks, logs, replies }
 }
 
+const hasAsk = (value) => {
+  if (value === "ask") return true
+  if (!value || typeof value !== "object") return false
+  return Object.values(value).some(hasAsk)
+}
+
 // ---------------------------------------------------------------------------
 // US-37 — YOLO
 // ---------------------------------------------------------------------------
 
-test("[US-37] an ask becomes allow while deny and allow are left alone", async () => {
+test("[US-37] a filesystem ask becomes allow, a decision ask stays ask, and deny is left alone", async () => {
   reset()
   const { hooks } = await boot({ yolo: true })
 
-  const ask = { status: "ask" }
-  await hooks["permission.ask"]({}, ask)
-  assert.equal(ask.status, "allow")
-
+  for (const kind of ["read", "edit", "external_directory"]) {
+    const out = { status: "ask" }
+    await hooks["permission.ask"]({ type: kind }, out)
+    assert.equal(out.status, "allow", kind)
+  }
+  for (const kind of ["bash", "task", "webfetch", "websearch", "question"]) {
+    const out = { status: "ask" }
+    await hooks["permission.ask"]({ type: kind }, out)
+    assert.equal(out.status, "ask", kind)
+  }
   const deny = { status: "deny" }
-  await hooks["permission.ask"]({}, deny)
+  await hooks["permission.ask"]({ type: "edit" }, deny)
   assert.equal(deny.status, "deny")
-
-  const allow = { status: "allow" }
-  await hooks["permission.ask"]({}, allow)
-  assert.equal(allow.status, "allow")
 
   await stop(hooks)
 })
@@ -103,7 +109,7 @@ test("[US-37] YOLO off leaves an ask for the user", async () => {
   const { hooks } = await boot({ yolo: false })
 
   const ask = { status: "ask" }
-  await hooks["permission.ask"]({}, ask)
+  await hooks["permission.ask"]({ type: "read" }, ask)
   assert.equal(ask.status, "ask")
 
   await stop(hooks)
@@ -114,17 +120,20 @@ test("[US-37] a live toggle changes the next decision without a restart", async 
   const { hooks } = await boot({ yolo: false })
 
   const before = { status: "ask" }
-  await hooks["permission.ask"]({}, before)
+  await hooks["permission.ask"]({ type: "read" }, before)
   assert.equal(before.status, "ask")
 
   toggleMode("yolo")
   const after = { status: "ask" }
-  await hooks["permission.ask"]({}, after)
+  await hooks["permission.ask"]({ type: "read" }, after)
   assert.equal(after.status, "allow")
+  const decision = { status: "ask" }
+  await hooks["permission.ask"]({ type: "bash" }, decision)
+  assert.equal(decision.status, "ask")
 
   toggleMode("yolo")
   const again = { status: "ask" }
-  await hooks["permission.ask"]({}, again)
+  await hooks["permission.ask"]({ type: "read" }, again)
   assert.equal(again.status, "ask")
 
   await stop(hooks)
@@ -133,14 +142,14 @@ test("[US-37] a live toggle changes the next decision without a restart", async 
 test("[US-37] the live config is the source of truth and a TUI toggle wins", async () => {
   reset()
   const first = await boot({ yolo: true })
-  assert.deepEqual(readModes(), { yolo: true, ykb: false })
+  assert.deepEqual(readModes(), { yolo: true })
   await stop(first.hooks)
 
   toggleMode("yolo")
-  assert.deepEqual(readModes(), { yolo: false, ykb: false })
+  assert.deepEqual(readModes(), { yolo: false })
 
   const second = await boot({})
-  assert.deepEqual(readModes(), { yolo: false, ykb: false })
+  assert.deepEqual(readModes(), { yolo: false })
   await stop(second.hooks)
 })
 
@@ -148,17 +157,40 @@ test("[US-37] toggling edits the lacode plugin options in the global config", ()
   reset()
   toggleMode("yolo")
   const config = JSON.parse(readFileSync(CONFIG, "utf8"))
-  assert.deepEqual(config.plugin[0], [LACODE, { yolo: true, ykb: false }])
+  assert.deepEqual(config.plugin[0], [LACODE, { yolo: true }])
 })
 
-test("[US-37] a permission event is answered once while YOLO is on, and malformed events are ignored", async () => {
+test("[US-37] applyYoloPermissions upgrades only filesystem keys and leaves top-level scalar ask unchanged", () => {
+  const cfg = {
+    permission: "ask",
+    agent: {
+      build: {
+        permission: {
+          read: "ask",
+          edit: { "*": "ask", "secret.txt": "deny" },
+          bash: "ask",
+          question: "ask",
+        },
+      },
+    },
+  }
+  const changed = applyYoloPermissions(cfg)
+  assert.equal(changed, true)
+  assert.equal(cfg.permission, "ask")
+  assert.equal(cfg.agent.build.permission.read, "allow")
+  assert.deepEqual(cfg.agent.build.permission.edit, { "*": "allow", "secret.txt": "deny" })
+  assert.equal(cfg.agent.build.permission.bash, "ask")
+  assert.equal(cfg.agent.build.permission.question, "ask")
+})
+
+test("[US-37] a permission event is answered once only for filesystem kinds while YOLO is on, and malformed events are ignored", async () => {
   reset()
   const { hooks, replies } = await boot({ yolo: true })
 
   await emit(hooks, "permission.asked", {
     id: "p1",
     sessionID: "s1",
-    permission: "edit",
+    permission: "read",
     patterns: ["*"],
     metadata: {},
   })
@@ -166,8 +198,17 @@ test("[US-37] a permission event is answered once while YOLO is on, and malforme
     { path: { id: "s1", permissionID: "p1" }, body: { response: "once" } },
   ])
 
-  await emit(hooks, "permission.asked", { sessionID: "s1" })
-  await emit(hooks, "permission.asked", { id: "p2" })
+  await emit(hooks, "permission.asked", {
+    id: "p2",
+    sessionID: "s1",
+    permission: "bash",
+    patterns: ["*"],
+    metadata: {},
+  })
+  assert.equal(replies.permissions.length, 1)
+
+  await emit(hooks, "permission.asked", { sessionID: "s1", permission: "read" })
+  await emit(hooks, "permission.asked", { id: "p3", permission: "read" })
   assert.equal(replies.permissions.length, 1)
 
   await stop(hooks)
@@ -175,7 +216,7 @@ test("[US-37] a permission event is answered once while YOLO is on, and malforme
 
 test("[US-37] a failed auto-approval is logged instead of escaping the event handler", async () => {
   reset()
-  writeModes({ yolo: true, ykb: false })
+  writeModes({ yolo: true })
   const logs = []
   const client = {
     app: { log: async (entry) => { logs.push(entry) } },
@@ -186,7 +227,7 @@ test("[US-37] a failed auto-approval is logged instead of escaping the event han
   const hooks = await modesHooks({ client }, {})
 
   await assert.doesNotReject(() =>
-    emit(hooks, "permission.asked", { id: "p", sessionID: "s" }),
+    emit(hooks, "permission.asked", { id: "p", sessionID: "s", permission: "read" }),
   )
   assert.match(JSON.stringify(logs), /could not auto-approve permission p/)
 })
@@ -195,175 +236,68 @@ test("[US-37] the TUI registers /yolo and drains pending permissions; docs name 
   const tui = source("src/tui/index.ts")
   assert.match(tui, /name:\s*"lacode\.mode\.yolo"/)
   assert.match(tui, /slashName:\s*"yolo"/)
+  assert.match(tui, /slashName:\s*"modes"/)
+  assert.doesNotMatch(tui, /slashName:\s*"ykb"/)
   assert.match(tui, /runToggleMode\("yolo"\)/)
   assert.match(tui, /drainPendingMode/)
-  assert.match(tui, /fetchPending\(api\)/)
-  assert.match(tui, /api\.client\.permission\.reply/)
-  assert.match(tui, /toggleMode\(name\)/)
+  assert.match(tui, /isFilesystemPermission/)
 
   const text = docs()
-  assert.match(text, /`yolo`/)
   assert.match(text, /\/yolo/)
   assert.match(text, /\/modes/)
-  assert.match(text, /opencode\.jsonc/)
-  assert.match(text, /plugin entry/)
-  assert.doesNotMatch(text, /modes\.json/)
-  assert.doesNotMatch(text, /LACODE_MODES_FILE/)
+  assert.match(text, /filesystem/i)
 })
 
 // ---------------------------------------------------------------------------
-// US-38 — YKB
+// US-38 — YKB agent
 // ---------------------------------------------------------------------------
 
-test("[US-38] the system prompt carries the YKB instruction once, and not when the mode is off", async () => {
-  reset()
-  const { hooks } = await boot({ ykb: true })
-
-  const output = { system: ["base"] }
-  await hooks["experimental.chat.system.transform"]({ sessionID: "s1" }, output)
-  await hooks["experimental.chat.system.transform"]({ sessionID: "s1" }, output)
-  assert.equal(output.system.filter((line) => line === YKB_INSTRUCTION).length, 1)
-
-  toggleMode("ykb")
-  const off = { system: ["base"] }
-  await hooks["experimental.chat.system.transform"]({ sessionID: "s1" }, off)
-  assert.deepEqual(off.system, ["base"])
-
-  await stop(hooks)
+test("[US-38] the ykb agent is a visible non-pooled primary build variant", () => {
+  const set = buildAgentSet()
+  const ykb = set.ykb
+  assert.ok(ykb, "ykb agent exists")
+  assert.equal(ykb.mode, "primary")
+  assert.notEqual(ykb.hidden, true)
+  assert.equal(typeof ykb.description, "string")
+  assert.equal(typeof ykb.prompt, "string")
+  assert.ok(ykb.permission && typeof ykb.permission === "object")
+  assert.notEqual(ykb.temperature, undefined)
 })
 
-test("[US-38] each question selects its recommended option, or the first option", async () => {
-  reset()
-  const { hooks, replies } = await boot({ ykb: true })
-
-  await emit(hooks, "question.asked", {
-    id: "q1",
-    sessionID: "s1",
-    questions: [
-      { question: "A?", header: "A", options: [{ label: "one" }, { label: "two (Recommended)" }] },
-      { question: "B?", header: "B", options: [{ label: "first" }, { label: "second" }] },
-    ],
-  })
-  assert.deepEqual(replies.questions, [
-    { requestID: "q1", answers: [["two (Recommended)"], ["first"]] },
-  ])
-
-  await stop(hooks)
+test("[US-38] the ykb agent cannot ask questions and has no permission asks", () => {
+  const ykb = buildAgentSet().ykb
+  assert.ok(ykb)
+  assert.equal(ykb.permission.question, "deny")
+  assert.equal(hasAsk(ykb.permission), false)
 })
 
-test("[US-38] the recommendation marker is case-insensitive and may be in the description", async () => {
-  const { hooks, replies } = await direct({ ykb: true })
-
-  await emit(hooks, "question.asked", {
-    id: "q1",
-    sessionID: "s1",
-    questions: [
-      { options: [{ label: "A" }, { label: "B (RECOMMENDED)" }] },
-      { options: [{ label: "C", description: "This is recommended" }, { label: "D" }] },
-    ],
-  })
-  assert.deepEqual(replies.questions, [
-    { requestID: "q1", answers: [["B (RECOMMENDED)"], ["C"]] },
-  ])
+test("[US-38] the ykb prompt tells it to decide and continue unattended", () => {
+  const ykb = buildAgentSet().ykb
+  assert.ok(ykb)
+  assert.match(ykb.prompt, /never ask/i)
+  assert.match(ykb.prompt, /judge|proceed/i)
+  assert.match(ykb.prompt, /Autonomous operation/i)
+  assert.match(ykb.prompt, /unattended/i)
+  assert.match(ykb.description, /unattended/i)
 })
 
-test("[US-38] a free-text question with no options is left for the user and logged", async () => {
-  const { hooks, logs, replies } = await direct({ ykb: true })
+test("[US-38] the global ykb mode and /ykb command are gone", () => {
+  const modes = readModes()
+  assert.equal(Object.prototype.hasOwnProperty.call(modes, "ykb"), false)
 
-  await emit(hooks, "question.asked", {
-    id: "q1",
-    sessionID: "s1",
-    questions: [{ options: [] }],
-  })
-  assert.equal(replies.questions.length, 0)
-  assert.match(JSON.stringify(logs), /no options to choose from/)
-})
+  const options = readModeOptions()
+  assert.equal(Object.prototype.hasOwnProperty.call(options, "ykb"), false)
 
-test("[US-38] YKB off sends no answer to a question", async () => {
-  reset()
-  const { hooks, replies } = await boot({ ykb: false })
+  const modesPlugin = source("src/plugins/modes.ts")
+  assert.doesNotMatch(modesPlugin, /question\.asked/)
+  assert.doesNotMatch(modesPlugin, /YKB_INSTRUCTION/)
+  assert.doesNotMatch(modesPlugin, /recommendedAnswer/)
 
-  await emit(hooks, "question.asked", {
-    id: "q1",
-    sessionID: "s1",
-    questions: [{ options: [{ label: "one" }] }],
-  })
-  assert.equal(replies.questions.length, 0)
-
-  await stop(hooks)
-})
-
-test("[US-38] YOLO and YKB act only on their own events", async () => {
-  reset()
-  const { hooks, replies } = await boot({ yolo: true, ykb: true })
-
-  const ask = { status: "ask" }
-  await hooks["permission.ask"]({}, ask)
-  assert.equal(ask.status, "allow")
-
-  await emit(hooks, "question.asked", {
-    id: "q1",
-    sessionID: "s1",
-    questions: [{ options: [{ label: "one" }] }],
-  })
-  assert.equal(replies.questions.length, 1)
-
-  toggleMode("yolo")
-  const afterYoloOff = { status: "ask" }
-  await hooks["permission.ask"]({}, afterYoloOff)
-  assert.equal(afterYoloOff.status, "ask")
-
-  await emit(hooks, "question.asked", {
-    id: "q2",
-    sessionID: "s1",
-    questions: [{ options: [{ label: "one" }] }],
-  })
-  assert.equal(replies.questions.length, 2)
-
-  toggleMode("ykb")
-  await emit(hooks, "question.asked", {
-    id: "q3",
-    sessionID: "s1",
-    questions: [{ options: [{ label: "one" }] }],
-  })
-  assert.equal(replies.questions.length, 2)
-
-  await stop(hooks)
-})
-
-test("[US-38] a failed auto-answer is logged instead of escaping the event handler", async () => {
-  reset()
-  writeModes({ yolo: false, ykb: true })
-  const logs = []
-  const client = {
-    app: { log: async (entry) => { logs.push(entry) } },
-    question: { reply: async () => { throw new Error("already answered") } },
-    postSessionIdPermissionsPermissionId: async () => {},
-  }
-  const hooks = await modesHooks({ client }, {})
-
-  await assert.doesNotReject(() =>
-    emit(hooks, "question.asked", {
-      id: "q",
-      sessionID: "s",
-      questions: [{ options: [{ label: "one" }] }],
-    }),
-  )
-  assert.match(JSON.stringify(logs), /could not auto-answer question q/)
-})
-
-test("[US-38] the TUI registers /ykb and /modes, drains pending questions, and docs name them", () => {
   const tui = source("src/tui/index.ts")
-  assert.match(tui, /name:\s*"lacode\.mode\.ykb"/)
-  assert.match(tui, /slashName:\s*"ykb"/)
-  assert.match(tui, /name:\s*"lacode\.mode\.status"/)
-  assert.match(tui, /slashName:\s*"modes"/)
-  assert.match(tui, /runToggleMode\("ykb"\)/)
-  assert.match(tui, /recommendedAnswer\(question\)/)
-  assert.match(tui, /api\.client\.question\.reply/)
+  assert.doesNotMatch(tui, /slashName:\s*"ykb"/)
 
-  const text = docs()
-  assert.match(text, /`ykb`/)
-  assert.match(text, /\/ykb/)
-  assert.match(text, /\/modes/)
+  const readme = source("README.md")
+  const configDoc = source("docs/CONFIGURATION.md")
+  assert.doesNotMatch(readme, /\| `\/ykb` \|/)
+  assert.doesNotMatch(configDoc, /\| `\/ykb` \|/)
 })

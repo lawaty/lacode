@@ -332,10 +332,10 @@ await check("an unanswered question suppresses the redundant 'finished'", () => 
 })
 
 // ---------------------------------------------------------------------------
-// YOLO: permission popups suppressed while YOLO is on
+// YOLO: permission popups suppressed for filesystem kinds while YOLO is on
 // ---------------------------------------------------------------------------
 
-await check("permission popup suppressed when YOLO is enabled, delivered when off", async () => {
+await check("permission popup suppressed for filesystem kinds when YOLO is on, decision kinds still notify", async () => {
   const root = mkdtempSync(join(tmpdir(), "notify-yolo-"))
   const prev = process.env.XDG_CONFIG_HOME
   try {
@@ -344,7 +344,7 @@ await check("permission popup suppressed when YOLO is enabled, delivered when of
     const cfg = join(cfgDir, "opencode.jsonc")
     writeFileSync(cfg, '{\n  "plugin": [["@lawaty/lacode", {}]]\n}\n')
 
-    const run = async (yolo) => {
+    const run = async (yolo, permission = "bash", id = "p1") => {
       process.env.XDG_CONFIG_HOME = root
       const sent = []
       const hooks = await Notify(
@@ -352,18 +352,26 @@ await check("permission popup suppressed when YOLO is enabled, delivered when of
         { yolo },
         { deliver: async (title, message, urgency, sound, requestID) => { sent.push({ title, message, urgency, sound, requestID }); return { ok: true } } },
       )
-      await hooks.event({ event: { type: "permission.asked", properties: { id: "p1", sessionID: "y", permission: "bash", patterns: ["*"], metadata: { command: "ls" } } } })
+      await hooks.event({ event: { type: "permission.asked", properties: { id, sessionID: "y", permission, patterns: ["*"], metadata: { command: "ls" } } } })
       await new Promise((resolve) => setTimeout(resolve, 500))
       return sent
     }
 
-    const off = await run(false)
+    const off = await run(false, "read", "p-off")
     assert(off.length === 1, `yolo off should notify once, got ${off.length}: ${JSON.stringify(off)}`)
     assert(off[0].urgency === "normal", `permission should be normal urgency: ${JSON.stringify(off[0])}`)
 
     resetNotificationState()
-    const on = await run(true)
-    assert(on.length === 0, `yolo on must not emit permission popup, got ${JSON.stringify(on)}`)
+    const onFs = await run(true, "read", "p-fs")
+    assert(onFs.length === 0, `yolo on must suppress filesystem permission popup, got ${JSON.stringify(onFs)}`)
+
+    resetNotificationState()
+    const onEdit = await run(true, "edit", "p-edit")
+    assert(onEdit.length === 0, `yolo on must suppress edit permission popup, got ${JSON.stringify(onEdit)}`)
+
+    resetNotificationState()
+    const onBash = await run(true, "bash", "p-bash")
+    assert(onBash.length === 1, `yolo on must still notify for decision kind bash, got ${JSON.stringify(onBash)}`)
   } finally {
     if (prev === undefined) delete process.env.XDG_CONFIG_HOME
     else process.env.XDG_CONFIG_HOME = prev

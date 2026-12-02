@@ -17,10 +17,11 @@ The `review` primary agent organises a feature-by-feature review of a large chan
 The agent may edit ordinary files when you explicitly ask it to fix findings.
 
 - **Edit** allows ordinary files (source, tests, docs) and denies the context map (`.opencode/context/**` and `*/.opencode/context/**`) and `AGENTS.md` (both spellings), with those narrow denies declared LAST.
-- **Bash** uses a last-match allowlist. Read-only git and text commands needed by the flow are allowed; `git add -- <paths>` asks; everything else is denied, including commit/push/reset/checkout/stash/clean, redirection/output forms, difftool/`--ext-diff`, and `git add -- .`, `-A`, or `-u`.
-- **Task** denies all subagents, including `explore`, because its bash is allowed and therefore writable.
+- **Bash** is a last-match table. The read-only git/text commands (`git status/diff/log/show/ls-files`, `sort`, `uniq`, `comm`, `wc`, `printf`) run without a prompt. `git add -- <paths>` **asks**, and every other command **asks** — including commit/push/reset/checkout/stash/clean, redirection/output forms, difftool/`--ext-diff`, and `git add -- .`, `-A`, `-u`. The dangerous forms (`>`, backtick, `$(`, `--output`, `--ext-diff`, `git difftool`, `git add -- .`/`-A`/`-u`) are declared last so they always prompt even when an earlier allow matches.
+- **Web**: `webfetch` and `websearch` **ask**. **Filesystem**: `external_directory` **ask**.
+- **Task** asks for every subagent spawn, including `explore`, because explore's bash is `allow` and a spawn is therefore a write path.
 - The agent has no model, no `tools` field, and no CLI or persisted review state.
 
 ## Residual risk
 
-The bash table is a permission filter, not a sandbox. Git can run repo/config-controlled helpers such as `diff.external`, textconv, or `difftool`, which execute code. The obvious redirect/output/`--ext-diff`/difftool forms are denied, but treat untrusted repos as untrusted and review them in a sandboxed checkout. The agent cannot run tests, commit, push, reset, checkout, stash, or clean; it gives commands instead.
+The bash table is a permission prompt, not a sandbox. Git can run repo/config-controlled helpers such as `diff.external`, textconv, or `difftool`, which execute code. The obvious redirect/output/`--ext-diff`/difftool forms always prompt, but treat untrusted repos as untrusted and review them in a sandboxed checkout. The agent runs nothing outside the read-only allowlist without your explicit approval — tests, commits, pushes, resets, checkouts, stashes and cleans each require your approval.

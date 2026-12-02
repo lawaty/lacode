@@ -213,3 +213,42 @@ test("uses SDK part.update when available (primary path) and avoids fetch PATCH"
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("patches an explicit unexpected failure when no cause is ever recorded", async () => {
+  const { hooks, calls, toasts, cleanup } = await setup()
+  try {
+    await spawn(hooks)
+    await bindChild(hooks)
+    await emitCancelledPart(hooks)
+    await new Promise((r) => setTimeout(r, 2000))
+    const patches = calls.filter((call) => call.method === "PATCH")
+    assert.equal(patches.length, 1, `expected exactly one PATCH, got ${patches.length}`)
+    const body = JSON.parse(patches[0].body)
+    assert.equal(body.state.status, "error")
+    assert.ok(
+      body.state.error.startsWith("Task Cancelled by LaCode: "),
+      `rewritten error must name the cause, got ${body.state.error}`,
+    )
+    assert.match(body.state.error, /unexpected failure/)
+    assert.match(body.state.error, /failures\.jsonl/)
+    assert.ok(body.state.error.includes("call-1"), `error must contain the call id, got ${body.state.error}`)
+    assert.equal(toasts.length, 0, `must not raise a toast, got ${JSON.stringify(toasts)}`)
+  } finally {
+    await cleanup()
+  }
+})
+
+test("after-hook replaces a bare cancelled result when no cause was recorded", async () => {
+  const { hooks, cleanup } = await setup()
+  try {
+    await spawn(hooks)
+    const out = { output: "Task cancelled" }
+    await hooks["tool.execute.after"]({ tool: "task", sessionID: "parent", callID: "call-1", args: {} }, out)
+    assert.ok(out.output.startsWith("Task Cancelled by LaCode: "), `got ${out.output}`)
+    assert.match(out.output, /unexpected failure/)
+    assert.match(out.output, /failures\.jsonl/)
+    assert.ok(!out.output.split("\n").includes("Task cancelled"), `must not contain a bare Task cancelled line, got ${out.output}`)
+  } finally {
+    await cleanup()
+  }
+})

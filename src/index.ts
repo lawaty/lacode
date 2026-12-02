@@ -118,7 +118,6 @@ export type LacodeOptions = {
   feedbackHint?: boolean
   promptCritique?: boolean
   yolo?: boolean
-  ykb?: boolean
   imagePaste?: ImagePasteOptions
   timeline?: { enabled?: boolean; intervalMs?: number; maxEntries?: number; retryMs?: number; maxBackoffMs?: number } | false
   contextAutoUpdate?: boolean

@@ -11,7 +11,7 @@ export function globalOpencodeConfigPath(): string {
 
 export type JsonObject = Record<string, unknown>
 
-export type ModeOptions = { yolo?: boolean; ykb?: boolean }
+export type ModeOptions = { yolo?: boolean }
 
 export class OpenCodeConfigError extends Error {
   constructor(message: string) {
@@ -72,8 +72,7 @@ export function readModeOptions(config = readOpencodeConfig()): ModeOptions {
   const entry = findLacodePlugin(config)
   const options = entry?.options
   const yolo = typeof options?.yolo === "boolean" ? options.yolo : undefined
-  const ykb = typeof options?.ykb === "boolean" ? options.ykb : undefined
-  return { yolo, ykb }
+  return { yolo }
 }
 
 export function writeModeOptions(patch: ModeOptions, path = globalOpencodeConfigPath()): void {
@@ -101,17 +100,15 @@ export function writeModeOptions(patch: ModeOptions, path = globalOpencodeConfig
   if (typeof pluginEntry === "string") {
     const obj: JsonObject = {}
     if (patch.yolo !== undefined) obj.yolo = patch.yolo
-    if (patch.ykb !== undefined) obj.ykb = patch.ykb
     const edits = modify(text, ["plugin", entry.index], [entry.name, obj], { formattingOptions })
     text = applyEdits(text, edits)
   } else if (Array.isArray(pluginEntry) && !isPlainObject(pluginEntry[1])) {
     const obj: JsonObject = {}
     if (patch.yolo !== undefined) obj.yolo = patch.yolo
-    if (patch.ykb !== undefined) obj.ykb = patch.ykb
     const edits = modify(text, ["plugin", entry.index, 1], obj, { formattingOptions })
     text = applyEdits(text, edits)
   } else {
-    const keys: (keyof ModeOptions)[] = ["yolo", "ykb"]
+    const keys: (keyof ModeOptions)[] = ["yolo"]
     for (const key of keys) {
       const value = patch[key]
       if (value === undefined) continue

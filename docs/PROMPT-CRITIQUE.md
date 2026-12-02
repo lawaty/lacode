@@ -15,7 +15,7 @@ Prompt critique makes the primary and planner agents weigh your request against 
 }
 ```
 
-The option is a plugin option on the LaCode entry, alongside `yolo` and `ykb`.
+The option is a plugin option on the LaCode entry, alongside `yolo`.
 The default is `false`.
 
 ## Which agents it reaches

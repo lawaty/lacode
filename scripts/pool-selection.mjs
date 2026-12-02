@@ -17,7 +17,8 @@ export const STATED_COOLDOWN_MAX_MS = 6 * 60 * 60 * 1000
 // A transient failure with no stated reset gets a bounded retry instead of
 // vanishing from the pool until the next full scan. 45 minutes is long enough
 // for a gateway hiccup or a short provider outage to clear, short enough that a
-// recovered model is back well before the 6-hour timer.
+// recovered model is back well before the 12-hour timer. The refresh scheduler
+// caps the actual recheck at its degraded cadence (15 minutes).
 export const SYNTHETIC_RETRY_MS = 45 * 60 * 1000
 // A model that fails transiently scan after scan is not having a bad moment; it
 // is a bad slot. Keep it (benched in place) for this many consecutive scans, then
@@ -602,4 +603,22 @@ export function selectPool({
       : undefined
 
   return { selection, fallback: fallbackSelection, warnings, retry }
+}
+
+/**
+ * Gateway aliases (`console-openrouter`, `cloudflare-ai-gateway`) mirror the same
+ * upstream catalogue as `openrouter`. Scanning all of them is duplicate spend, so
+ * only their current pool members are probed; a provider with no member is dropped
+ * from the scan. `openrouter` itself keeps the full catalogue scan.
+ */
+export const MEMBER_ONLY_ALIAS_PROVIDERS = new Set(["console-openrouter", "cloudflare-ai-gateway"])
+
+export function restrictAliasCatalogues(scanned, currentSlotModels, aliases = MEMBER_ONLY_ALIAS_PROVIDERS) {
+  const members = currentSlotModels instanceof Set ? currentSlotModels : new Set(currentSlotModels ?? [])
+  return (Array.isArray(scanned) ? scanned : []).flatMap((entry) => {
+    if (!entry || !aliases.has(entry.provider)) return [entry]
+    const models = (entry.models ?? []).filter((candidate) => members.has(candidate.model))
+    if (models.length === 0) return []
+    return [{ ...entry, models }]
+  })
 }

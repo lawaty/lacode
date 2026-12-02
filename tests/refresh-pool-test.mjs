@@ -9,7 +9,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
-import { applyScanBench, buildPool, computeScanBench, degradedRetryDelay, FALLBACK_MARKER, poolSlotCount, renderTimerUnits, scheduleRetry, scheduleRetrySoon, shouldKeepPool } from "../scripts/refresh-pool.mjs"
+import { applyScanBench, buildPool, computeScanBench, coolingPoolMembers, degradedRetryDelay, degradedRetryPlan, FALLBACK_MARKER, poolSlotCount, renderTimerUnits, scanBenchFile, scheduleRetry, scheduleRetrySoon, shouldKeepPool } from "../scripts/refresh-pool.mjs"
 
 const NOW = new Date("2026-11-06T12:00:00.000Z")
 const GENERATED = "2026-11-06T03:41:14.089Z"
@@ -259,7 +259,7 @@ test("scheduleRetry reports an exec failure", () => {
   assert.deepEqual(result, { scheduled: false, reason: "unit already exists" })
 })
 
-test("renderTimerUnits returns user systemd service and a 6-hourly timer", () => {
+test("renderTimerUnits returns user systemd service and a 12-hourly timer", () => {
   const units = renderTimerUnits({
     nodePath: "/usr/bin/node",
     scriptPath: "/repo/scripts/refresh-pool.mjs",
@@ -278,9 +278,9 @@ test("renderTimerUnits returns user systemd service and a 6-hourly timer", () =>
   assert.match(units.service, /Environment=PATH=\/home\/tester\/\.opencode\/bin:\/usr\/local\/bin:\/usr\/bin:\/bin/)
   assert.match(units.service, /Nice=10/)
 
-  assert.match(units.timer, /Description=LaCode model pool refresh every 6 hours/)
-  assert.match(units.timer, /OnCalendar=\*-\*-\* 00\/6:00:00/)
-  assert.match(units.timer, /OnStartupSec=5min/)
+  assert.match(units.timer, /Description=LaCode model pool refresh every 12 hours/)
+  assert.match(units.timer, /OnCalendar=\*-\*-\* 00\/12:00:00/)
+  assert.ok(!units.timer.includes("OnStartupSec"), "no boot scan: a cold network timed out into benches")
   assert.ok(!units.timer.includes("RandomizedDelaySec"))
   assert.match(units.timer, /Persistent=true/)
   assert.match(units.timer, /Unit=lacode-refresh-pool\.service/)
@@ -318,7 +318,7 @@ test("--install-timer --stable copies every module and points ExecStart at the s
   const service = readFileSync(join(home, ".config", "systemd", "user", "lacode-refresh-pool.service"), "utf8")
   assert.ok(service.includes(`ExecStart=${process.execPath} ${stable}`), service)
   const timer = readFileSync(join(home, ".config", "systemd", "user", "lacode-refresh-pool.timer"), "utf8")
-  assert.match(timer, /OnCalendar=\*-\*-\* 00\/6:00:00/)
+  assert.match(timer, /OnCalendar=\*-\*-\* 00\/12:00:00/)
 
   // Regression guard: the copied scorer must resolve its own imports when run
   // from the stable directory (score-models.mjs imports ./probe-result.mjs).
@@ -475,35 +475,36 @@ test("shouldKeepPool applies go rules when go is removed or introduced", () => {
   assert.match(introduced.reason, /breaks the pool structure|keep threshold|refusing to shrink/)
 })
 
-test("computeScanBench benches transient failures and clears answered members", () => {
+test("computeScanBench benches only a scan-confirmed quota limit", () => {
   const now = 1_000_000
   const providers = [
     {
       provider: "opencode-go",
       rows: [
         { model: "opencode-go/a", ok: false, reason: "timeout after 12000ms", kind: "timeout", retryAfter: now + 300_000 },
+        { model: "opencode-go/limited", ok: false, reason: "rate limit", kind: "rate-limited", retryAfter: now + 900_000 },
         { model: "opencode-go/b", ok: true, score: 90 },
       ],
     },
     { provider: "groq", rows: [{ model: "groq/a", ok: false, reason: "not served: 404", kind: "not-served" }] },
   ]
-  const { bench, clear } = computeScanBench({ selectionModels: ["opencode-go/a", "opencode-go/b", "groq/a", "unscanned/x"], providers, now })
+  const { bench, clear } = computeScanBench({ selectionModels: ["opencode-go/a", "opencode-go/limited", "opencode-go/b", "groq/a", "unscanned/x"], providers, now })
   assert.deepEqual(
     bench,
-    [{ model: "opencode-go/a", until: now + 300_000, kind: "timeout" }],
-    "only the transiently failed member is benched, at its stated reset",
+    [{ model: "opencode-go/limited", until: now + 900_000, kind: "rate-limited" }],
+    "a scan timeout is left routable; only the quota limit is benched, at its stated reset",
   )
   assert.deepEqual(clear, ["opencode-go/b"], "an answered member has its stale bench cleared")
 })
 
-test("computeScanBench falls back to the next-refresh window without a stated reset", () => {
+test("computeScanBench falls back to a short window for a rate limit without a stated reset", () => {
   const now = 1_000_000
-  const providers = [{ provider: "mistral", rows: [{ model: "mistral/a", ok: false, reason: "socket hang up", kind: "network" }] }]
+  const providers = [{ provider: "mistral", rows: [{ model: "mistral/a", ok: false, reason: "rate limit", kind: "rate-limited" }] }]
   const { bench } = computeScanBench({ selectionModels: ["mistral/a"], providers, now })
-  assert.equal(bench[0].until, now + 6 * 60 * 60 * 1000)
+  assert.equal(bench[0].until, now + 15 * 60 * 1000)
 })
 
-test("a retained member on a degraded provider is benched instead of left routable", () => {
+test("a retained member on a degraded provider is left routable", () => {
   const now = 1_000_000
   const { bench, clear } = computeScanBench({
     selectionModels: ["empty/a"],
@@ -512,10 +513,7 @@ test("a retained member on a degraded provider is benched instead of left routab
     degradedProviders: new Set(["empty"]),
     now,
   })
-  assert.equal(bench.length, 1)
-  assert.equal(bench[0].model, "empty/a")
-  assert.equal(bench[0].kind, "unscanned")
-  assert.ok(bench[0].until > now)
+  assert.deepEqual(bench, [], "an unscanned/degraded provider must not bench a member")
   assert.deepEqual(clear, [])
 })
 
@@ -587,20 +585,54 @@ test("shouldKeepPool allows recovery from a previously clobbered pool", () => {
   assert.equal(shouldKeepPool({ currentPoolText: thin, newSlots: [...full.slice(0, 7), full[9]] }).keep, false)
 })
 
-test("degradedRetryDelay rechecks within 5 minutes while degraded", () => {
+test("degradedRetryDelay keeps a bounded cadence and honours a sooner reset", () => {
   const now = Date.parse("2026-11-10T12:00:00.000Z")
   assert.equal(
     degradedRetryDelay({ after: "2026-11-10T18:00:00.000Z", models: [] }, now),
-    300,
-    "a reset hours out must not stop the 5-minute rechecks",
+    15 * 60,
+    "a reset hours out rechecks on the cadence, not a hard wait",
   )
   assert.equal(
     degradedRetryDelay({ after: "2026-11-10T12:02:00.000Z", models: [] }, now),
     120,
-    "an earlier provider reset is honoured",
+    "a sooner provider reset is honoured",
   )
-  assert.equal(degradedRetryDelay({ after: "2026-11-10T11:00:00.000Z", models: [] }, now), 300)
-  assert.equal(degradedRetryDelay(undefined, now), 300)
+  assert.equal(
+    degradedRetryDelay({ after: "2026-11-10T11:00:00.000Z", models: [] }, now),
+    15 * 60,
+    "a passed reset still rechecks so early recovery is caught",
+  )
+  assert.equal(degradedRetryDelay(undefined, now), 15 * 60, "no reset time falls back to the cadence")
+  assert.equal(degradedRetryDelay(undefined, now, 1800), 1800, "the cadence is configurable")
+})
+
+test("degradedRetryPlan stops on a healthy canary but keeps the bounded cadence", () => {
+  const now = Date.parse("2026-11-10T12:00:00.000Z")
+  const future = { after: "2026-11-10T18:00:00.000Z", models: ["openrouter/x:free"] }
+  assert.deepEqual(
+    degradedRetryPlan({ canary: true, canaryStands: true, retry: future, now }),
+    { schedule: false, reason: "canary healthy; back to the 12-hour cadence" },
+  )
+  assert.deepEqual(
+    degradedRetryPlan({ canary: true, canaryStands: false, retry: future, now }),
+    { schedule: true, seconds: 15 * 60 },
+  )
+  assert.deepEqual(
+    degradedRetryPlan({ retry: { after: "2026-11-10T11:00:00.000Z", models: [] }, now }),
+    { schedule: true, seconds: 15 * 60 },
+    "a passed reset still rechecks on the cadence",
+  )
+  assert.deepEqual(degradedRetryPlan({ retry: undefined, now }), { schedule: false, reason: "no retry" })
+  assert.equal(degradedRetryPlan({ retry: future, now, noRetry: true }).schedule, false)
+  assert.equal(degradedRetryPlan({ retry: future, now, printOnly: true }).schedule, false)
+})
+
+test("coolingPoolMembers returns only pool members with a cooling record", () => {
+  const dir = mkdtempSync(join(tmpdir(), "refresh-pool-cooling-"))
+  const pool = "opencode-go/a  4\nopencode-go/b  4\nopencode/zen  2  b:opencode\n"
+  writeFileSync(join(dir, scanBenchFile("opencode-go/b")), JSON.stringify({ model: "opencode-go/b", until: Date.now() + 1000, reason: "rate-limited" }))
+  assert.deepEqual(coolingPoolMembers(pool, dir), ["opencode-go/b"])
+  rmSync(dir, { recursive: true, force: true })
 })
 
 test("scheduleRetrySoon schedules a recheck on the degraded cadence", () => {
@@ -617,13 +649,14 @@ test("scheduleRetrySoon schedules a recheck on the degraded cadence", () => {
   assert.ok(calls[0].includes("--on-active=300"))
 })
 
-test("--retry-interval 1800 schedules degraded retry with --on-active=1800", () => {
+test("--retry-interval 1800 sets the bounded recheck cadence", () => {
   const home = mkdtempSync(join(tmpdir(), "refresh-pool-retry-interval-"))
   const conf = join(home, ".config", "lacode")
   mkdirSync(conf, { recursive: true })
   const scoresPath = join(conf, "model-scores.json")
   const poolPath = join(conf, "pool.txt")
-  writeFileSync(scoresPath, JSON.stringify({ generatedAt: GENERATED, providers: [], selection: SELECTION, warnings: [], retry: { after: "2026-11-06T13:00:00.000Z", models: ["openrouter/limited:free"] } }))
+  const until = new Date(Date.now() + 7200_000).toISOString()
+  writeFileSync(scoresPath, JSON.stringify({ generatedAt: GENERATED, providers: [], selection: SELECTION, warnings: [], retry: { after: until, models: ["openrouter/limited:free"] } }))
   writeFileSync(poolPath, CURRENT_POOL)
   const stubDir = join(home, "stub-bin")
   mkdirSync(stubDir, { recursive: true })
@@ -635,17 +668,22 @@ test("--retry-interval 1800 schedules degraded retry with --on-active=1800", () 
   })
   assert.equal(result.status, 0, result.stderr)
   const args = readFileSync(join(home, "args.txt"), "utf8")
-  assert.ok(args.includes("--on-active=1800"), `expected --on-active=1800 in args:\n${args}`)
+  const match = /--on-active=(\d+)/.exec(args)
+  assert.ok(match, `expected a scheduled retry in args:\n${args}`)
+  const seconds = Number(match[1])
+  assert.ok(seconds >= 1700 && seconds <= 1800, `expected the 1800s cadence, got ${seconds}`)
+  assert.ok(args.includes("--canary"), "the retry is still a canary")
   rmSync(home, { recursive: true, force: true })
 })
 
-test("--retry-jitter 0 keeps --on-active=300 exactly (deterministic default)", () => {
+test("--retry-jitter 0 schedules the reset delta exactly (deterministic default)", () => {
   const home = mkdtempSync(join(tmpdir(), "refresh-pool-retry-jitter0-"))
   const conf = join(home, ".config", "lacode")
   mkdirSync(conf, { recursive: true })
   const scoresPath = join(conf, "model-scores.json")
   const poolPath = join(conf, "pool.txt")
-  writeFileSync(scoresPath, JSON.stringify({ generatedAt: GENERATED, providers: [], selection: SELECTION, warnings: [], retry: { after: "2026-11-06T12:00:05.000Z", models: ["openrouter/limited:free"] } }))
+  const until = new Date(Date.now() + 300_000).toISOString()
+  writeFileSync(scoresPath, JSON.stringify({ generatedAt: GENERATED, providers: [], selection: SELECTION, warnings: [], retry: { after: until, models: ["openrouter/limited:free"] } }))
   writeFileSync(poolPath, CURRENT_POOL)
   const stubDir = join(home, "stub-bin")
   mkdirSync(stubDir, { recursive: true })
@@ -657,7 +695,34 @@ test("--retry-jitter 0 keeps --on-active=300 exactly (deterministic default)", (
   })
   assert.equal(result.status, 0, result.stderr)
   const args = readFileSync(join(home, "args.txt"), "utf8")
-  assert.ok(args.includes("--on-active=300"), `expected --on-active=300 in args:\n${args}`)
+  const match = /--on-active=(\d+)/.exec(args)
+  assert.ok(match, `expected a scheduled retry in args:\n${args}`)
+  const seconds = Number(match[1])
+  assert.ok(seconds >= 280 && seconds <= 300, `expected the ~300s reset delta, got ${seconds}`)
+  rmSync(home, { recursive: true, force: true })
+})
+
+test("a passed reset still rechecks on the bounded cadence (early recovery)", () => {
+  const home = mkdtempSync(join(tmpdir(), "refresh-pool-past-reset-"))
+  const conf = join(home, ".config", "lacode")
+  mkdirSync(conf, { recursive: true })
+  const scoresPath = join(conf, "model-scores.json")
+  const poolPath = join(conf, "pool.txt")
+  const past = new Date(Date.now() - 60_000).toISOString()
+  writeFileSync(scoresPath, JSON.stringify({ generatedAt: GENERATED, providers: [], selection: SELECTION, warnings: [], retry: { after: past, models: ["openrouter/limited:free"] } }))
+  writeFileSync(poolPath, CURRENT_POOL)
+  const stubDir = join(home, "stub-bin")
+  mkdirSync(stubDir, { recursive: true })
+  writeFileSync(join(stubDir, "systemd-run"), "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"" + join(home, "args.txt") + "\"\nexit 0\n", { mode: 0o755 })
+  const script = fileURLToPath(new URL("../scripts/refresh-pool.mjs", import.meta.url))
+  const result = spawnSync(process.execPath, [script, "--from-scores", "--scores", scoresPath, "--pool", poolPath], {
+    env: { ...process.env, HOME: home, PATH: `${stubDir}:${process.env.PATH}` },
+    encoding: "utf8",
+  })
+  assert.equal(result.status, 0, result.stderr)
+  const args = readFileSync(join(home, "args.txt"), "utf8")
+  assert.ok(args.includes("--on-active=900"), `expected the 15-minute cadence, got:\n${args}`)
+  assert.ok(args.includes("--canary"), "a passed reset still schedules a canary")
   rmSync(home, { recursive: true, force: true })
 })
 

@@ -3,15 +3,16 @@ import { join } from "node:path"
 import { tool, type Hooks, type PluginInput, type PluginOptions } from "@opencode-ai/plugin"
 import * as pool from "../lib/pool.ts"
 import {
-  appendEntries,
-  appendEntriesAt,
+  appendTimelineEntries,
+  appendTimelineEntriesAt,
   buildExcerpt,
   isInternalTitle,
   mentionsSideMaintenance,
   isSideMaintenanceTask,
   isSideTool,
   listTimelineStates,
-  parseBullets,
+  openPrimariesFrom,
+  parseTimelineOutput,
   readEntries,
   readEntriesAt,
   readTimelineState,
@@ -22,8 +23,10 @@ import {
   timelineFile,
   TIMELINE_STATE_VERSION,
   writeTimelineState,
+  type OpenPrimary,
   type TimelineCursor,
   type TimelineEntry,
+  type TimelineInputEntry,
   type TimelineMessage,
 } from "../lib/timeline.ts"
 // Per-session timeline summarizer.
@@ -56,10 +59,19 @@ Rules:
 - Ignore self-maintenance: the context map/cartographer, timeline rebuilding, model pool status, plugin/config updates, formatting/lint/dependency churn, and build output.
 - If the slice contains no project work, output exactly NO_PROJECT_CHANGES.
 
+Threads:
+- Group your entries by thread of work. First name the thread with a line: PRIMARY <2-6 word thread name>.
+- Put that thread's entries directly below its PRIMARY line. Every "- " line belongs to the PRIMARY line above it.
+- Use one PRIMARY line per thread in your response.
+- To continue a thread from the "Open primaries" list, repeat its label exactly as written there; do not paraphrase or reword it.
+- Start a new PRIMARY line only for work that belongs to none of the open primaries.
+
 Example:
+PRIMARY money precision
 - Unified all money precision to milli across the codebase.
 - Milli units cannot fold into minor units without precision loss.
 - Dropped the milli suffix where the type already carries the unit.
+PRIMARY pricing view
 - Reworked the product pricing view into a confirmed sell-price layer.
 
 Not this:
@@ -67,8 +79,10 @@ Not this:
 - Fix a bug or usability issue.
 - ProductPricingSection: per-tier markup table with an edit modal.
 - Chose Redesign the layout, or Simplify the view.
+- PRIMARY the authentication and authorization token handling flow (thread label over 6 words)
+- authentication flow (thread label missing the PRIMARY prefix)
 
-Output only the bullet lines, or exactly NO_PROJECT_CHANGES.`
+Output only PRIMARY lines and bullet lines, or exactly NO_PROJECT_CHANGES.`
 
 type TimelineConfig = {
   enabled?: boolean
@@ -97,7 +111,7 @@ type SummarizerResult = {
   }
 }
 
-type SummarizeResult = { ok: boolean; bullets: string[]; error?: string }
+type SummarizeResult = { ok: boolean; entries: TimelineInputEntry[]; error?: string }
 
 function errorText(value: unknown): string {
   if (value instanceof Error) return value.message
@@ -217,7 +231,7 @@ export function timelineHooks(input: PluginInput, options?: PluginOptions): Hook
   const log = (level: "debug" | "info" | "warn" | "error", message: string, extra?: Record<string, unknown>) =>
     client.app.log({ body: { service: SERVICE, level, message, extra } }).catch(() => {})
   const debug = (...args: unknown[]) => {
-    if (process.env.LACODE_TIMELINE_DEBUG === "1") console.error("[timeline]", ...args)
+    if (process.env.LACODE_TIMELINE_DEBUG === "1") log("debug", args.map((arg) => String(arg)).join(" "))
   }
 
   const rawInterval = Number(process.env.LACODE_TIMELINE_INTERVAL_MS ?? config?.intervalMs ?? DEFAULT_INTERVAL_MS)
@@ -352,9 +366,10 @@ export function timelineHooks(input: PluginInput, options?: PluginOptions): Hook
     title: string,
     excerptText: string,
     prior: TimelineEntry[],
+    open: OpenPrimary[],
     abort?: AbortSignal,
   ): Promise<SummarizeResult> {
-    if (abort?.aborted) return { ok: false, bullets: [], error: "aborted" }
+    if (abort?.aborted) return { ok: false, entries: [], error: "aborted" }
 
     let slot: any
     try {
@@ -363,17 +378,17 @@ export function timelineHooks(input: PluginInput, options?: PluginOptions): Hook
       slot = pool.pickSlot(poolState, snap)
       if (!slot) {
         log("warn", "timeline: no routable pool slot")
-        return { ok: false, bullets: [], error: "no routable pool slot" }
+        return { ok: false, entries: [], error: "no routable pool slot" }
       }
     } catch (error) {
       log("warn", String(error))
-      return { ok: false, bullets: [], error: String(error) }
+      return { ok: false, entries: [], error: String(error) }
     }
 
     const model = promptModel(slot?.model)
     if (!model) {
       log("warn", "timeline: slot model cannot be split into provider/model", { model: slot?.model })
-      return { ok: false, bullets: [], error: "slot model cannot be split into provider/model" }
+      return { ok: false, entries: [], error: "slot model cannot be split into provider/model" }
     }
 
     const created = await client.session.create({
@@ -382,7 +397,7 @@ export function timelineHooks(input: PluginInput, options?: PluginOptions): Hook
     })
     const target = created?.data?.id
     if (!target) {
-      return { ok: false, bullets: [], error: "session create returned no id" }
+      return { ok: false, entries: [], error: "session create returned no id" }
     }
 
     const claimKey = pool.claimKey(target, "timeline")
@@ -395,6 +410,12 @@ export function timelineHooks(input: PluginInput, options?: PluginOptions): Hook
 
       const prompt = [
         `Session: ${title}`,
+        ...(open.length > 0
+          ? [
+              "Open primaries (to continue one, repeat its label exactly on a PRIMARY line):",
+              ...open.slice(0, 8).map((primary) => `- ${primary.label}`),
+            ]
+          : []),
         ...(prior.length > 0
           ? ["Existing timeline (do not repeat):", ...prior.map((entry) => `- ${entry.text}`)]
           : []),
@@ -443,15 +464,15 @@ export function timelineHooks(input: PluginInput, options?: PluginOptions): Hook
       }
 
       if (abort?.aborted) {
-        return { ok: false, bullets: [], error: "aborted" }
+        return { ok: false, entries: [], error: "aborted" }
       }
 
       const failure = result?.error ?? result?.data?.info?.error
       if (timedOut || failure !== undefined) {
-        return { ok: false, bullets: [], error: timedOut ? "timed out" : errorText(failure) }
+        return { ok: false, entries: [], error: timedOut ? "timed out" : errorText(failure) }
       }
       if (!result?.data) {
-        return { ok: false, bullets: [], error: "no response" }
+        return { ok: false, entries: [], error: "no response" }
       }
       const parts = result.data.parts ?? []
       const textParts = parts
@@ -467,24 +488,30 @@ export function timelineHooks(input: PluginInput, options?: PluginOptions): Hook
       const text = textParts || reasoningParts
       const trimmed = text.trim()
       if (trimmed === "NO_PROJECT_CHANGES") {
-        return { ok: true, bullets: [] }
+        return { ok: true, entries: [] }
       }
       if (trimmed === "") {
-        return { ok: false, bullets: [], error: "empty summarizer output" }
+        return { ok: false, entries: [], error: "empty summarizer output" }
       }
-      const bullets = parseBullets(text, maxEntries)
-      if (bullets.length > 0) {
-        return { ok: true, bullets }
+      const parsed = parseTimelineOutput(text, maxEntries, open)
+      if (parsed.entries.length > 0) {
+        return { ok: true, entries: parsed.entries }
+      }
+      if (parsed.sawPrimary) {
+        if (process.env.LACODE_TIMELINE_DEBUG === "1") {
+          log("debug", "timeline: primary-only output", { sessionID: id, text: text.slice(0, 300) })
+        }
+        return { ok: false, entries: [], error: "primary-only output" }
       }
       const salvaged = salvageBullets(text, maxEntries)
       if (salvaged.length > 0) {
         log("warn", "timeline: salvaged non-bulleted output", { sessionID: id, text: text.slice(0, 300) })
-        return { ok: true, bullets: salvaged }
+        return { ok: true, entries: salvaged.map((line) => ({ text: line })) }
       }
       if (process.env.LACODE_TIMELINE_DEBUG === "1") {
         log("debug", "timeline: no bullet lines", { sessionID: id, text: text.slice(0, 300) })
       }
-      return { ok: false, bullets: [], error: "no bullet lines" }
+      return { ok: false, entries: [], error: "no bullet lines" }
     } finally {
       if (abort && abortListener) abort.removeEventListener("abort", abortListener)
       if (claimed && claimKey) pool.release(poolState, claimKey)
@@ -532,9 +559,12 @@ export function timelineHooks(input: PluginInput, options?: PluginOptions): Hook
         return
       }
 
-      const result = await summarize(id, state.title ?? info?.title ?? "untitled", excerpt.text, readEntries(id, 4))
+      const all = readEntries(id, 1_000_000)
+      const prior = all.slice(-4)
+      const open = openPrimariesFrom(all)
+      const result = await summarize(id, state.title ?? info?.title ?? "untitled", excerpt.text, prior, open)
       if (result.ok) {
-        if (result.bullets.length) appendEntries(id, result.bullets, Date.now(), excerpt.next)
+        if (result.entries.length) appendTimelineEntries(id, result.entries, Date.now(), excerpt.next)
         state.cursor = excerpt.next
         state.failures = 0
         state.pending = false
@@ -597,15 +627,17 @@ export function timelineHooks(input: PluginInput, options?: PluginOptions): Hook
         messages = await expandTaskSessions(client, messages, directory, owned, debug, cursor?.messageID)
         const excerpt = buildExcerpt(messages, cursor)
         if (!excerpt.text) break
-        const prior = readEntriesAt(temp, 4)
-        const result = await summarize(rootId, info.title ?? "untitled", excerpt.text, prior, abort)
+        const all = readEntriesAt(temp, 1_000_000)
+        const prior = all.slice(-4)
+        const open = openPrimariesFrom(all)
+        const result = await summarize(rootId, info.title ?? "untitled", excerpt.text, prior, open, abort)
         calls++
         if (!result.ok) {
           try { rmSync(temp, { force: true }) } catch {}
           return `Stopped after ${calls} summarizer calls: ${result.error}. Previous timeline kept.`
         }
-        if (result.bullets.length) {
-          entries += appendEntriesAt(temp, result.bullets, Date.now(), excerpt.next)
+        if (result.entries.length) {
+          entries += appendTimelineEntriesAt(temp, result.entries, Date.now(), excerpt.next)
         }
         cursor = excerpt.next
       }

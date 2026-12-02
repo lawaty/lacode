@@ -9,9 +9,14 @@ import { readEntries, readTimelineState, timelineFile } from "../src/lib/timelin
 import { PRESET } from "./stories/_harness.mjs"
 
 const dir = mkdtempSync(join(tmpdir(), "lacode-timeline-reprocess-"))
+const previousTimelineDir = process.env.LACODE_TIMELINE_DIR
 process.env.LACODE_TIMELINE_DIR = dir
 
 after(() => rmSync(dir, { recursive: true, force: true }))
+after(() => {
+  if (previousTimelineDir === undefined) delete process.env.LACODE_TIMELINE_DIR
+  else process.env.LACODE_TIMELINE_DIR = previousTimelineDir
+})
 
 let summarizers = 0
 const POOL = { id: "reprocess-test", dir: join(dir, "pool"), modelsFile: PRESET }
@@ -298,4 +303,91 @@ test("an empty summarizer response keeps the previous timeline in reprocess", as
   assert.equal(out.output, "Stopped after 1 summarizer calls: empty summarizer output. Previous timeline kept.")
   assert.equal(s.calls.prompt.length, 1)
   assert.deepEqual(readEntries("empty-response-1").map((e) => e.text), ["previous entry"])
+})
+
+test("a primary-only summarizer response keeps the previous timeline in reprocess", async () => {
+  writeFileSync(timelineFile("primary-only-1"), JSON.stringify({ ts: 1, text: "previous entry" }) + "\n")
+  const s = stub({
+    sessions: { "primary-only-1": { id: "primary-only-1", title: "Primary only" } },
+    sessionMessages: { "primary-only-1": [user("u1", "question", 1), assistant("a1", "answer", 2)] },
+  })
+  s.client.session.prompt = async (input) => {
+    s.calls.prompt.push(input)
+    return { data: { parts: [{ type: "text", text: "PRIMARY money precision" }] } }
+  }
+  const out = await run(boot(s), "primary-only-1")
+  assert.equal(out.output, "Stopped after 1 summarizer calls: primary-only output. Previous timeline kept.")
+  assert.equal(s.calls.prompt.length, 1)
+  assert.deepEqual(readEntries("primary-only-1").map((e) => e.text), ["previous entry"])
+})
+
+test("cross-chunk grouping reuses one primary id from the temp file", async () => {
+  const long = "a".repeat(1900)
+  const messages = [
+    user("m1", long, 1),
+    user("m2", long, 2),
+    user("m3", long, 3),
+    user("m4", long, 4),
+    user("m5", long, 5),
+    user("m6", long, 6),
+  ]
+  const s = stub({
+    sessions: { "cross-1": { id: "cross-1", title: "Cross" } },
+    sessionMessages: { "cross-1": messages },
+  })
+  let n = 0
+  s.client.session.prompt = async (input) => {
+    s.calls.prompt.push(input)
+    n++
+    if (n === 1) {
+      return { data: { parts: [{ type: "text", text: "PRIMARY money precision\n- Unified money precision to milli." }] } }
+    }
+    return { data: { parts: [{ type: "text", text: "PRIMARY money precision\n- Milli cannot fold into minor units." }] } }
+  }
+  const out = await run(boot(s), "cross-1")
+  assert.match(out.output, /^Rebuilt 6 messages into 3 entries with 2 summarizer calls\./)
+  assert.equal(s.calls.prompt.length, 2)
+
+  const entries = readEntries("cross-1")
+  const primaries = entries.filter((e) => !e.parent && e.text === "money precision")
+  assert.equal(primaries.length, 1)
+  const primary = primaries[0]
+  assert.equal(primary.id, "p1")
+
+  const details = entries.filter((e) => e.parent)
+  assert.deepEqual(details.map((e) => e.text), ["Unified money precision to milli.", "Milli cannot fold into minor units."])
+  assert.deepEqual(details.map((e) => e.parent), [primary.id, primary.id])
+
+  const secondPrompt = s.calls.prompt[1].body.parts[0].text
+  assert.match(secondPrompt, /Open primaries[\s\S]*- money precision/)
+})
+
+test("reprocessing the same session twice is idempotent", async () => {
+  const s = stub({
+    sessions: { "idempotent-1": { id: "idempotent-1", title: "Idempotent" } },
+    sessionMessages: { "idempotent-1": [user("u1", "question", 1), assistant("a1", "answer", 2)] },
+  })
+  s.client.session.prompt = async (input) => {
+    s.calls.prompt.push(input)
+    return { data: { parts: [{ type: "text", text: "PRIMARY money precision\n- Unified money precision to milli.\n- Milli cannot fold into minor units." }] } }
+  }
+  const hooks = boot(s)
+  const first = await run(hooks, "idempotent-1")
+  assert.match(first.output, /^Rebuilt 2 messages into 3 entries/)
+  const firstEntries = readEntries("idempotent-1").map(({ id, parent, text }) => ({ id, parent, text }))
+
+  const second = await run(hooks, "idempotent-1")
+  assert.match(second.output, /^Rebuilt 2 messages into 3 entries/)
+  const secondEntries = readEntries("idempotent-1").map(({ id, parent, text }) => ({ id, parent, text }))
+
+  assert.equal(secondEntries.length, firstEntries.length)
+
+  const firstPrimaries = firstEntries.filter((e) => !e.parent && e.id)
+  const secondPrimaries = secondEntries.filter((e) => !e.parent && e.id)
+  assert.equal(secondPrimaries.length, firstPrimaries.length)
+  assert.deepEqual(secondPrimaries.map((e) => e.id), firstPrimaries.map((e) => e.id))
+
+  assert.deepEqual(secondEntries.map((e) => e.id), firstEntries.map((e) => e.id))
+  assert.deepEqual(secondEntries.map((e) => e.parent), firstEntries.map((e) => e.parent))
+  assert.deepEqual(secondEntries.map((e) => e.text), firstEntries.map((e) => e.text))
 })
