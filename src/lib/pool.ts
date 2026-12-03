@@ -246,7 +246,7 @@ export const AUTH_FAILURE_COOLDOWN_MS = QUOTA_COOLDOWN_MAX_MS
 // "Model not found: provider/model. Did you mean: ...". Deliberately textual --
 // a bare 404 can be a gateway route, and benching a healthy model for it would
 // take a slot out over a missing endpoint.
-const MODEL_MISSING_PATTERN = /model\s+(?:not\s+found|does\s+not\s+exist|is\s+not\s+available)|(?:unknown|no\s+such)\s+model/i
+const MODEL_MISSING_PATTERN = /(?:unknown|no\s+such)\s+model|model\s+(?:not\s+found|does\s+not\s+exist)|model\s+[^\n]{0,200}?\bis\s+not\s+available\b|not\s+available\s+on\s+the\s+[^\n]{0,80}plan|["']?code["']?\s*:\s*5035/i
 export const isModelMissingText = (text: string) => MODEL_MISSING_PATTERN.test(text)
 
 const AUTH_FAILURE_PATTERN =

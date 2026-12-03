@@ -252,3 +252,222 @@ test("after-hook replaces a bare cancelled result when no cause was recorded", a
     await cleanup()
   }
 })
+
+// --- restored _client.patch path ---
+
+test("uses authenticated low-level _client.patch when part.update is absent", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cancelled-part-low-"))
+  const calls = []
+  const toasts = []
+  const logs = []
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (url, init = {}) => {
+    const method = init.method ?? "GET"
+    calls.push({ url: String(url), method, body: typeof init.body === "string" ? init.body : undefined })
+    if (method === "PATCH") {
+      return new Response("{}", { status: 200, headers: { "content-type": "application/json" } })
+    }
+    return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  const patchCalls = []
+  const client = {
+    app: { log: async ({ body }) => logs.push(`${body.level} ${body.message}`) },
+    session: {
+      abort: async () => ({ data: true, response: { ok: true, status: 200 }, error: undefined, request: undefined }),
+    },
+    tui: { showToast: async (toast) => toasts.push(toast) },
+    _client: {
+      patch: async (options) => {
+        patchCalls.push(options)
+        return { response: { ok: true } }
+      },
+    },
+  }
+  const hooks = await AgentPool(
+    { client, serverUrl: new URL("http://127.0.0.1:59999") },
+    { id: "cancelled-part", dir, modelsFile: PRESET },
+  )
+  await hooks.config(shippedConfig())
+  try {
+    const slot = await spawn(hooks)
+    await bindChild(hooks)
+    await triggerFailover(hooks, slot)
+    await emitCancelledPart(hooks)
+    assert.equal(patchCalls.length, 1, `expected one _client.patch call, got ${patchCalls.length}`)
+    const captured = patchCalls[0]
+    assert.equal(captured.url, "/session/{sessionID}/message/{messageID}/part/{partID}")
+    assert.deepEqual(captured.path, { sessionID: "parent", messageID: "msg-1", partID: "part-1" })
+    assert.ok(captured.body && captured.body.state && typeof captured.body.state.error === "string")
+    assert.ok(
+      captured.body.state.error.includes("Task Cancelled by LaCode:"),
+      `body.state.error must contain the prefix, got ${captured.body.state.error}`,
+    )
+    assert.ok(!captured.body.state.error.includes("Task cancelled"), `must not be bare Task cancelled, got ${captured.body.state.error}`)
+    assert.equal(toasts.length, 0, `no toast on success, got ${JSON.stringify(toasts)}`)
+  } finally {
+    globalThis.fetch = realFetch
+    try {
+      await hooks.dispose()
+    } catch {
+      /* best-effort teardown */
+    }
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("falls back to toast when _client.patch returns ok false and raw fetch fails", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cancelled-part-low-fail-"))
+  const calls = []
+  const toasts = []
+  const logs = []
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (url, init = {}) => {
+    const method = init.method ?? "GET"
+    calls.push({ url: String(url), method, body: typeof init.body === "string" ? init.body : undefined })
+    if (method === "PATCH") {
+      return new Response("boom", { status: 500, headers: { "content-type": "text/plain" } })
+    }
+    return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  const patchCalls = []
+  const client = {
+    app: { log: async ({ body }) => logs.push(`${body.level} ${body.message}`) },
+    session: {
+      abort: async () => ({ data: true, response: { ok: true, status: 200 }, error: undefined, request: undefined }),
+    },
+    tui: { showToast: async (toast) => toasts.push(toast) },
+    _client: {
+      patch: async (options) => {
+        patchCalls.push(options)
+        return { response: { ok: false }, error: "boom" }
+      },
+    },
+  }
+  const hooks = await AgentPool(
+    { client, serverUrl: new URL("http://127.0.0.1:59999") },
+    { id: "cancelled-part", dir, modelsFile: PRESET },
+  )
+  await hooks.config(shippedConfig())
+  try {
+    const slot = await spawn(hooks)
+    await bindChild(hooks)
+    await triggerFailover(hooks, slot)
+    await emitCancelledPart(hooks)
+    assert.ok(toasts.length > 0, `expected a toast, got ${toasts.length}`)
+  } finally {
+    globalThis.fetch = realFetch
+    try {
+      await hooks.dispose()
+    } catch {
+      /* best-effort teardown */
+    }
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("falls back to toast when _client.patch throws and raw fetch fails", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cancelled-part-low-throw-"))
+  const calls = []
+  const toasts = []
+  const logs = []
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (url, init = {}) => {
+    const method = init.method ?? "GET"
+    calls.push({ url: String(url), method, body: typeof init.body === "string" ? init.body : undefined })
+    if (method === "PATCH") {
+      return new Response("boom", { status: 500, headers: { "content-type": "text/plain" } })
+    }
+    return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  const patchCalls = []
+  const client = {
+    app: { log: async ({ body }) => logs.push(`${body.level} ${body.message}`) },
+    session: {
+      abort: async () => ({ data: true, response: { ok: true, status: 200 }, error: undefined, request: undefined }),
+    },
+    tui: { showToast: async (toast) => toasts.push(toast) },
+    _client: {
+      patch: async (options) => {
+        patchCalls.push(options)
+        throw new Error("boom")
+      },
+    },
+  }
+  const hooks = await AgentPool(
+    { client, serverUrl: new URL("http://127.0.0.1:59999") },
+    { id: "cancelled-part", dir, modelsFile: PRESET },
+  )
+  await hooks.config(shippedConfig())
+  try {
+    const slot = await spawn(hooks)
+    await bindChild(hooks)
+    await triggerFailover(hooks, slot)
+    await emitCancelledPart(hooks)
+    assert.ok(toasts.length > 0, `expected a toast, got ${toasts.length}`)
+  } finally {
+    globalThis.fetch = realFetch
+    try {
+      await hooks.dispose()
+    } catch {
+      /* best-effort teardown */
+    }
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a successful _client.patch marks the card patched and does not toast again", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cancelled-part-low-ok-"))
+  const calls = []
+  const toasts = []
+  const logs = []
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (url, init = {}) => {
+    const method = init.method ?? "GET"
+    calls.push({ url: String(url), method, body: typeof init.body === "string" ? init.body : undefined })
+    if (method === "PATCH") {
+      return new Response("{}", { status: 200, headers: { "content-type": "application/json" } })
+    }
+    return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  const patchCalls = []
+  const client = {
+    app: { log: async ({ body }) => logs.push(`${body.level} ${body.message}`) },
+    session: {
+      abort: async () => ({ data: true, response: { ok: true, status: 200 }, error: undefined, request: undefined }),
+    },
+    tui: { showToast: async (toast) => toasts.push(toast) },
+    _client: {
+      patch: async (options) => {
+        patchCalls.push(options)
+        return { response: { ok: true } }
+      },
+    },
+  }
+  const hooks = await AgentPool(
+    { client, serverUrl: new URL("http://127.0.0.1:59999") },
+    { id: "cancelled-part", dir, modelsFile: PRESET },
+  )
+  await hooks.config(shippedConfig())
+  try {
+    const slot = await spawn(hooks)
+    await bindChild(hooks)
+    await triggerFailover(hooks, slot)
+    await emitCancelledPart(hooks)
+    assert.equal(patchCalls.length, 1, `expected one _client.patch call, got ${patchCalls.length}`)
+    assert.equal(toasts.length, 0, `no toast on success, got ${JSON.stringify(toasts)}`)
+    // Re-emit the cancelled part: the card is already patched, so no second patch
+    // and no toast should follow (fallback timer must be a no-op).
+    await emitCancelledPart(hooks)
+    await new Promise((r) => setTimeout(r, 2000))
+    assert.equal(patchCalls.length, 1, `expected still one _client.patch call, got ${patchCalls.length}`)
+    assert.equal(toasts.length, 0, `no toast again, got ${JSON.stringify(toasts)}`)
+  } finally {
+    globalThis.fetch = realFetch
+    try {
+      await hooks.dispose()
+    } catch {
+      /* best-effort teardown */
+    }
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

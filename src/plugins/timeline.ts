@@ -111,7 +111,7 @@ type SummarizerResult = {
   }
 }
 
-type SummarizeResult = { ok: boolean; entries: TimelineInputEntry[]; error?: string }
+type SummarizeResult = { ok: boolean; entries: TimelineInputEntry[]; error?: string; terminal?: boolean }
 
 function errorText(value: unknown): string {
   if (value instanceof Error) return value.message
@@ -469,7 +469,22 @@ export function timelineHooks(input: PluginInput, options?: PluginOptions): Hook
 
       const failure = result?.error ?? result?.data?.info?.error
       if (timedOut || failure !== undefined) {
-        return { ok: false, entries: [], error: timedOut ? "timed out" : errorText(failure) }
+        const isTerminalFailure = (value: unknown): boolean => {
+          if (value && typeof value === "object") {
+            const obj = value as { statusCode?: unknown; status?: unknown; isRetryable?: unknown }
+            const status = obj.statusCode ?? obj.status
+            if (status === 401 || status === 403 || status === 404) return true
+            if (obj.isRetryable === false) return true
+          }
+          return /not available on the .*plan|model\s+[^\n]{0,200}is\s+not\s+available|forbidden|\b5035\b|model\s+not\s+found|no\s+such\s+model/i.test(
+            errorText(value),
+          )
+        }
+        const message = timedOut ? "timed out" : errorText(failure)
+        if (!timedOut && isTerminalFailure(failure)) {
+          return { ok: false, entries: [], error: message, terminal: true }
+        }
+        return { ok: false, entries: [], error: message }
       }
       if (!result?.data) {
         return { ok: false, entries: [], error: "no response" }
@@ -570,6 +585,13 @@ export function timelineHooks(input: PluginInput, options?: PluginOptions): Hook
         state.pending = false
         state.nextAttemptAt = undefined
         persist(id, state)
+      } else if (result.terminal) {
+        state.failures = 0
+        state.pending = false
+        state.nextAttemptAt = undefined
+        persist(id, state)
+        log("warn", "timeline: stopped after terminal error", { sessionID: id, error: result.error })
+        return
       } else {
         state.failures++
         state.pending = true

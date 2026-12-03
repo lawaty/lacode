@@ -5,6 +5,7 @@ import { tool, type Hooks, type PluginOptions } from "@opencode-ai/plugin"
 import * as pool from "../lib/pool.ts"
 import * as probe from "../lib/probe.ts"
 import { claimDesktopNotice, notifyDesktop } from "../lib/desktop-notify.ts"
+import { requestQuickRefresh } from "../lib/quick-refresh.ts"
 import type { Claim } from "../lib/pool.ts"
 
 /**
@@ -568,6 +569,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
   const fallbackTimers = new Map<string, ReturnType<typeof setTimeout>>()
   const clearFallbackTimer = (key: string) => { const t = fallbackTimers.get(key); if (t) { clearTimeout(t); fallbackTimers.delete(key) } }
   const noCauseRecorded = new Set<string>()
+  const terminalAborted = new Set<string>()
   const cancelledPrefix = "Task Cancelled by LaCode:"
   const isCancelledText = (text: string): boolean => /task\s+(?:cancel+ed|aborted)\b/i.test(text)
   const recordNoCause = (
@@ -664,6 +666,26 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         if (!result?.response?.ok) throw new Error(`server answered HTTP ${result?.response?.status ?? "?"}`)
         abortReports.delete(key)
         return
+      }
+      const low = (client as { _client?: { patch?: (options: unknown) => Promise<unknown> } })._client
+      if (typeof low?.patch === "function") {
+        try {
+          const result = (await low.patch({
+            url: "/session/{sessionID}/message/{messageID}/part/{partID}",
+            path: { sessionID: part.sessionID, messageID: part.messageID, partID: part.id },
+            body: { ...part, state: { ...part.state, error } },
+            headers: { "Content-Type": "application/json" },
+            query: directory ? { directory } : undefined,
+            signal: AbortSignal.timeout(5000),
+          })) as { error?: unknown; response?: { ok?: boolean } }
+          if (result && !result.error && result.response?.ok === true) {
+            abortReports.delete(key)
+            return
+          }
+          throw new Error(`low-level patch did not report success: ${String((result as { error?: unknown })?.error ?? "unknown")}`)
+        } catch (cause) {
+          await log("warn", "agent-pool: authenticated part patch failed", { error: String(cause) })
+        }
       }
       const url = new URL(
         `/session/${encodeURIComponent(part.sessionID)}/message/${encodeURIComponent(part.messageID)}/part/${encodeURIComponent(part.id)}`,
@@ -1590,6 +1612,15 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
                 session: sessionID,
               })
             }
+            const refresh = requestQuickRefresh({ dir: s.dir })
+            if (refresh.spawned) void log("info", "spawned quick pool refresh after model-missing")
+            else void log("debug", "quick pool refresh skipped", { reason: refresh.reason })
+            if (sessionID && !terminalAborted.has(sessionID)) {
+              terminalAborted.add(sessionID)
+              const kill = await abortSession(sessionID)
+              if (kill.ok) void log("warn", `aborted in-flight session ${sessionID} stuck on a model the provider does not serve`)
+              else void log("warn", `could not abort session ${sessionID} stuck on a missing model: ${kill.why}`)
+            }
             return
           }
           if (transientUpstream) {
@@ -2006,6 +2037,15 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
               slot: ownMsgMissing.claim.k,
               session: info.sessionID,
             })
+          }
+          const refresh = requestQuickRefresh({ dir: s.dir })
+          if (refresh.spawned) void log("info", "spawned quick pool refresh after model-missing")
+          else void log("debug", "quick pool refresh skipped", { reason: refresh.reason })
+          if (info.sessionID && !terminalAborted.has(info.sessionID)) {
+            terminalAborted.add(info.sessionID)
+            const kill = await abortSession(info.sessionID)
+            if (kill.ok) void log("warn", `aborted in-flight session ${info.sessionID} stuck on a model the provider does not serve`)
+            else void log("warn", `could not abort session ${info.sessionID} stuck on a missing model: ${kill.why}`)
           }
           return
         }

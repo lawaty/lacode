@@ -7,6 +7,19 @@ All notable changes to LaCode are recorded here. The format follows
 Versions come from git release commits; the npm version is bumped in the same
 commit as the changelog entry it describes.
 
+## [2.8.0-beta.1] — terminal errors, pool refresh, and cancellation reasons
+
+### Fixed
+
+- Terminal model errors (plan-gated 403 / code 5035, 401/403/404, `isRetryable:false`) no longer retried by the timeline summarizer.
+- Model-missing errors now abort the in-flight session once and spawn a bounded quick pool refresh (`refresh-pool.mjs --max 20 --no-retry`) to re-score and update the pool with available slots.
+- Cancelled-task cards now show the custom `Task Cancelled by LaCode: …` cause (authenticated part rewrite) instead of bare `Task cancelled`.
+- `MODEL_MISSING_PATTERN` now recognizes `Model <id> is not available on the … plan` and code 5035.
+
+### Changed
+
+- `LACODE_NO_AUTO_REFRESH=1` disables the automatic quick refresh.
+
 ## [2.8.0-beta.0] — filesystem-only YOLO, ykb agent, and timeline threads
 
 ### Added
@@ -1484,7 +1497,9 @@ experimental; `latest` remains 0.4.2.
 
 - First published release: pooled subagents over a shared set of models.
 
-[Unreleased]: https://github.com/lawaty/lacode/compare/v2.7.0-beta.0...HEAD
+[Unreleased]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.1...HEAD
+[2.8.0-beta.1]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.0...v2.8.0-beta.1
+[2.8.0-beta.0]: https://github.com/lawaty/lacode/compare/v2.7.0-beta.0...v2.8.0-beta.0
 [2.7.0-beta.0]: https://github.com/lawaty/lacode/compare/1372e1f...v2.7.0-beta.0
 [2.6.0-beta.1]: https://github.com/lawaty/lacode/compare/v2.6.0-beta.0...v2.6.0-beta.1
 [2.6.0-beta.0]: https://github.com/lawaty/lacode/compare/v2.5.0-beta.0...v2.6.0-beta.0

@@ -404,6 +404,49 @@ test("a failed summary retries on its own with backoff", async () => {
   }
 })
 
+test("a terminal summary error stops without retrying", async () => {
+  const session = { id: "root-terminal-error", title: "Terminal error" }
+  let prompts = 0
+  const { hooks } = await boot({
+    session,
+    messages: transcript(session.id),
+    timeline: { intervalMs: 10_000, retryMs: 10, maxBackoffMs: 20 },
+    prompt: async () => {
+      prompts++
+      return {
+        data: {
+          info: {
+            error: {
+              statusCode: 403,
+              isRetryable: false,
+              message: "Model x is not available on the Workers Free plan",
+            },
+          },
+        },
+      }
+    },
+  })
+
+  try {
+    await hooks.event({
+      event: { type: "message.updated", properties: { info: { sessionID: session.id, role: "assistant" } } },
+    })
+    await hooks.event({ event: { type: "session.idle", properties: { sessionID: session.id } } })
+
+    const settled = await waitFor(
+      () => readTimelineState(session.id)?.pending === false && prompts >= 1,
+    )
+    assert.ok(settled, `expected terminal error to settle, prompts=${prompts}`)
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    assert.equal(prompts, 1, "terminal error must not schedule a retry")
+    const state = readTimelineState(session.id)
+    assert.equal(state?.pending, false)
+  } finally {
+    await hooks.dispose()
+    cleanupSession(session.id)
+  }
+})
+
 test("a pending timeline resumes after a restart", async () => {
   const session = { id: "root-resume-restart", title: "Resume restart" }
   const first = await boot({

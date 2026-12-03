@@ -632,6 +632,19 @@ const dirB = scratch()
   )
 }
 
+// 22b. model-missing detection must recognize plan-gated provider errors,
+//      while still not misclassifying plain transient unavailability.
+{
+  const cloudflare = `Forbidden: {"errors":[{"message":"AiError: Model @cf/deepseek-ai/deepseek-v4.1-flash-1017 is not available on the Workers Free plan: ..."}],...}`
+  assert(pool.isModelMissingText(cloudflare) === true, "must detect exact Cloudflare plan-gated model error")
+  assert(
+    pool.isModelMissingText("Model foo is not available on the Workers Free plan ... code 5035") === true,
+    "must detect plan-gated model error with code 5035",
+  )
+  assert(pool.isModelMissingText("service unavailable") === false, "plain service unavailable must not be model-missing")
+  assert(pool.isModelMissingText("model temporarily overloaded") === false, "temporarily overloaded must not be model-missing")
+}
+
 // 23. the `reasoning_display` 400 is an UPSTREAM FLAKE, not a capability
 //     mismatch: measured against the live gateway the same request succeeds on
 //     retry and no client field changes the rate. It must take the short flat
