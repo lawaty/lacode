@@ -188,11 +188,16 @@ const tui: TuiPlugin = async (api) => {
             {Array.from({ length: ENTRY_LINES }, (_, index) => (
               <box
                 width={"100%"}
-                height={1}
-                onMouseDown={(e) => onRowDown(index, e)}
-                onMouseUp={(e) => onRowUp(index, e)}
+                ref={(node: any) => {
+                  if (!node) return
+                  node.onMouseDown = (e: any) => onRowDown(index, e)
+                  node.onMouseUp = (e: any) => onRowUp(index, e)
+                }}
               >
                 <text
+                  wrapMode="word"
+                  width={"100%"}
+                  flexShrink={0}
                   fg={index === 0 ? muted : undefined}
                   ref={(node: TimelineLine | undefined) => {
                     rows[index] = node
