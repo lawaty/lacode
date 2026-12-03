@@ -83,16 +83,16 @@ const hasAsk = (value) => {
 // US-37 — YOLO
 // ---------------------------------------------------------------------------
 
-test("[US-37] a filesystem ask becomes allow, a decision ask stays ask, and deny is left alone", async () => {
+test("[US-37] filesystem and bash asks become allow, a non-YOLO kind (task) stays ask, and deny is left alone", async () => {
   reset()
   const { hooks } = await boot({ yolo: true })
 
-  for (const kind of ["read", "edit", "external_directory"]) {
+  for (const kind of ["read", "edit", "external_directory", "bash"]) {
     const out = { status: "ask" }
     await hooks["permission.ask"]({ type: kind }, out)
     assert.equal(out.status, "allow", kind)
   }
-  for (const kind of ["bash", "task", "webfetch", "websearch", "question"]) {
+  for (const kind of ["task", "webfetch", "websearch", "question"]) {
     const out = { status: "ask" }
     await hooks["permission.ask"]({ type: kind }, out)
     assert.equal(out.status, "ask", kind)
@@ -128,7 +128,7 @@ test("[US-37] a live toggle changes the next decision without a restart", async 
   await hooks["permission.ask"]({ type: "read" }, after)
   assert.equal(after.status, "allow")
   const decision = { status: "ask" }
-  await hooks["permission.ask"]({ type: "bash" }, decision)
+  await hooks["permission.ask"]({ type: "task" }, decision)
   assert.equal(decision.status, "ask")
 
   toggleMode("yolo")
@@ -160,7 +160,7 @@ test("[US-37] toggling edits the lacode plugin options in the global config", ()
   assert.deepEqual(config.plugin[0], [LACODE, { yolo: true }])
 })
 
-test("[US-37] applyYoloPermissions upgrades only filesystem keys and leaves top-level scalar ask unchanged", () => {
+test("[US-37] applyYoloPermissions upgrades filesystem and bash keys and leaves top-level scalar ask unchanged", () => {
   const cfg = {
     permission: "ask",
     agent: {
@@ -179,11 +179,11 @@ test("[US-37] applyYoloPermissions upgrades only filesystem keys and leaves top-
   assert.equal(cfg.permission, "ask")
   assert.equal(cfg.agent.build.permission.read, "allow")
   assert.deepEqual(cfg.agent.build.permission.edit, { "*": "allow", "secret.txt": "deny" })
-  assert.equal(cfg.agent.build.permission.bash, "ask")
+  assert.equal(cfg.agent.build.permission.bash, "allow")
   assert.equal(cfg.agent.build.permission.question, "ask")
 })
 
-test("[US-37] a permission event is answered once only for filesystem kinds while YOLO is on, and malformed events are ignored", async () => {
+test("[US-37] a permission event is answered once only for filesystem and bash kinds while YOLO is on, and malformed events are ignored", async () => {
   reset()
   const { hooks, replies } = await boot({ yolo: true })
 
@@ -205,11 +205,20 @@ test("[US-37] a permission event is answered once only for filesystem kinds whil
     patterns: ["*"],
     metadata: {},
   })
-  assert.equal(replies.permissions.length, 1)
+  assert.equal(replies.permissions.length, 2)
+
+  await emit(hooks, "permission.asked", {
+    id: "p-task",
+    sessionID: "s1",
+    permission: "task",
+    patterns: ["*"],
+    metadata: {},
+  })
+  assert.equal(replies.permissions.length, 2)
 
   await emit(hooks, "permission.asked", { sessionID: "s1", permission: "read" })
   await emit(hooks, "permission.asked", { id: "p3", permission: "read" })
-  assert.equal(replies.permissions.length, 1)
+  assert.equal(replies.permissions.length, 2)
 
   await stop(hooks)
 })
@@ -240,7 +249,7 @@ test("[US-37] the TUI registers /yolo and drains pending permissions; docs name 
   assert.doesNotMatch(tui, /slashName:\s*"ykb"/)
   assert.match(tui, /runToggleMode\("yolo"\)/)
   assert.match(tui, /drainPendingMode/)
-  assert.match(tui, /isFilesystemPermission/)
+  assert.match(tui, /isYoloPermission/)
 
   const text = docs()
   assert.match(text, /\/yolo/)

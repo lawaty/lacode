@@ -66,7 +66,11 @@ test("YOLO turns an ask into allow and never overrides deny", async () => {
 
   const bash = { status: "ask" }
   await hooks["permission.ask"]({ type: "bash" }, bash)
-  assert.equal(bash.status, "ask")
+  assert.equal(bash.status, "allow")
+
+  const task = { status: "ask" }
+  await hooks["permission.ask"]({ type: "task" }, task)
+  assert.equal(task.status, "ask")
 
   const deny = { status: "deny" }
   await hooks["permission.ask"]({ type: "read" }, deny)
@@ -102,7 +106,16 @@ test("YOLO replies once to a permission request that still reaches the event bus
     },
   })
 
-  assert.equal(calls.permissions.length, 1)
+  assert.equal(calls.permissions.length, 2)
+
+  await hooks.event({
+    event: {
+      type: "permission.asked",
+      properties: { id: "p3", sessionID: "s1", permission: "task", patterns: ["*"], metadata: {} },
+    },
+  })
+
+  assert.equal(calls.permissions.length, 2)
 })
 
 test("plugin options apply only when the live config omits a key", () => {

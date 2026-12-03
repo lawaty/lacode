@@ -17,7 +17,7 @@ import { createVoiceClient } from "../voice/transport.ts"
 import { VOICE_PROTOCOL_VERSION } from "../voice/protocol.ts"
 import timelineMod from "./timeline.tsx"
 import { readModes, toggleMode, type ModeName } from "../lib/modes.ts"
-import { isFilesystemPermission } from "../lib/permission-kinds.ts"
+import { isYoloPermission } from "../lib/permission-kinds.ts"
 
 export type VoiceOptions = {
   enabled?: boolean
@@ -634,7 +634,7 @@ const tui: TuiPlugin = async (api, options) => {
     try {
       const pending = await fetchPending(api)
       for (const item of pending) {
-        if (item.kind === "permission" && isFilesystemPermission(item.request.permission)) {
+        if (item.kind === "permission" && isYoloPermission(item.request.permission)) {
           await api.client.permission.reply({ requestID: item.request.id, reply: "once" })
         }
       }

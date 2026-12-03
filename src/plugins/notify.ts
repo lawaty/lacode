@@ -27,7 +27,7 @@ import {
   type PermissionRequest,
   type SessionInfo,
 } from "../lib/notify.ts"
-import { isFilesystemPermission } from "../lib/permission-kinds.ts"
+import { isYoloPermission } from "../lib/permission-kinds.ts"
 
 // Desktop notification when a session needs you: a finished turn, or a question
 // it cannot proceed without.
@@ -775,9 +775,9 @@ export const notifyHooks = (async ({ client, directory }, options?: unknown, dep
       // A wait that was superseded never raises anything.
       if (pendingPermissionPopups.get(sessionID) !== timer) return
       pendingPermissionPopups.delete(sessionID)
-      // No YOLO check here: the caller already drops filesystem kinds before
+      // No YOLO check here: the caller already drops YOLO kinds before
       // they are tracked when YOLO is on, so a batch that reaches this timer
-      // holds only decision-making requests (bash, task, webfetch, websearch,
+      // holds only decision-making requests (task, webfetch, websearch,
       // question) that must still be announced. The pending set carries request
       // ids, not kinds, so re-checking the kind here would be a guess; the
       // caller is the authority.
@@ -1097,11 +1097,11 @@ export const notifyHooks = (async ({ client, directory }, options?: unknown, dep
           // suppressed by the never-went-busy rule -- and if it was never seen
           // busy, treat it as busy.
           rememberActive(sessionID)
-          // YOLO auto-approves filesystem kinds only, so those are the popups
-          // it makes redundant. Decision-making kinds (bash, task, webfetch,
-          // websearch, question) still block on the user and fall through to
-          // tracking and the popup below.
-          if (yoloOn() && isFilesystemPermission(permissionKind(properties))) return
+          // YOLO auto-approves filesystem kinds and bash, so those are the popups
+          // it makes redundant. Decision-making kinds (task, webfetch, websearch,
+          // question) still block on the user and fall through to tracking and the
+          // popup below.
+          if (yoloOn() && isYoloPermission(permissionKind(properties))) return
           const outstanding = permissions.get(sessionID) ?? new Set<string>()
           // The first request of this session: nothing was outstanding before.
           const first = outstanding.size === 0

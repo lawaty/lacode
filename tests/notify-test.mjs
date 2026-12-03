@@ -332,10 +332,10 @@ await check("an unanswered question suppresses the redundant 'finished'", () => 
 })
 
 // ---------------------------------------------------------------------------
-// YOLO: permission popups suppressed for filesystem kinds while YOLO is on
+// YOLO: permission popups suppressed for filesystem and bash kinds while YOLO is on
 // ---------------------------------------------------------------------------
 
-await check("permission popup suppressed for filesystem kinds when YOLO is on, decision kinds still notify", async () => {
+await check("permission popup suppressed for filesystem kinds and bash when YOLO is on, other decision kinds still notify", async () => {
   const root = mkdtempSync(join(tmpdir(), "notify-yolo-"))
   const prev = process.env.XDG_CONFIG_HOME
   try {
@@ -371,7 +371,11 @@ await check("permission popup suppressed for filesystem kinds when YOLO is on, d
 
     resetNotificationState()
     const onBash = await run(true, "bash", "p-bash")
-    assert(onBash.length === 1, `yolo on must still notify for decision kind bash, got ${JSON.stringify(onBash)}`)
+    assert(onBash.length === 0, `yolo on must suppress bash permission popup, got ${JSON.stringify(onBash)}`)
+
+    resetNotificationState()
+    const onTask = await run(true, "task", "p-task")
+    assert(onTask.length === 1, `yolo on must still notify for decision kind task, got ${JSON.stringify(onTask)}`)
   } finally {
     if (prev === undefined) delete process.env.XDG_CONFIG_HOME
     else process.env.XDG_CONFIG_HOME = prev

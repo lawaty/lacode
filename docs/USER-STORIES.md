@@ -603,17 +603,18 @@ A failed summarization used to clear the pending flag and never reschedule, so o
 
 ## Epic K — Autonomy (YOLO and the ykb agent)
 
-### US-37: YOLO auto-approves filesystem access only
-**As a** user running a long autonomous task, **I want** YOLO to auto-approve only filesystem and directory access prompts, **so that** the agent keeps working through routine file access while commits, pushes, network access, task spawns and questions still ask me, and an explicit `deny` still protects me.
+### US-37: YOLO auto-approves filesystem and bash access
+**As a** user running a long autonomous task, **I want** YOLO to auto-approve filesystem/directory access and mechanical `bash` commands (including git), **so that** the agent keeps working through routine file and shell access while task spawns, network access and questions still ask me, and an explicit `deny` still protects me.
 
-Permission prompts are the main thing that breaks a long autonomous run, but not every prompt is routine file access. YOLO flips filesystem permission decisions from `ask` to `allow` and answers filesystem permission events that still reach the bus, while decision-making kinds keep asking. The state lives in the `yolo` option on the lacode plugin entry in the global `opencode.jsonc`; the TUI writes it and the server reads it on the next decision.
+Permission prompts are the main thing that breaks a long autonomous run, but not every prompt is routine file or shell access. YOLO flips filesystem and bash permission decisions from `ask` to `allow` and answers permission events for those kinds that still reach the bus, while `task`/`webfetch`/`websearch`/`question` keep asking. The state lives in the `yolo` option on the lacode plugin entry in the global `opencode.jsonc`; the TUI writes it and the server reads it on the next decision.
 
 **Story ID(s) for tests:** US-37
 **Acceptance criteria:**
 - [ ] Given YOLO is on, When a filesystem permission decision is `ask`, Then it becomes `allow` without a prompt, while `deny` and `allow` are unchanged.
-- [ ] Given YOLO is on, When a `bash`/`task`/`webfetch`/`websearch`/`question` permission would ask, Then it still asks the user.
-- [ ] Given `applyYoloPermissions` runs, Then it upgrades only filesystem keys at config load and leaves a top-level scalar `permission: "ask"` unchanged.
-- [ ] Given a permission event still reaches the bus, Then it is answered `once` only when its kind is filesystem.
+- [ ] Given YOLO is on, When a `bash` permission decision is `ask`, Then it becomes `allow` (config and runtime) without a prompt, while `deny` is preserved.
+- [ ] Given YOLO is on, When a `task`/`webfetch`/`websearch`/`question` permission would ask, Then it still asks the user.
+- [ ] Given `applyYoloPermissions` runs, Then it upgrades only YOLO keys (filesystem + bash) at config load and leaves a top-level scalar `permission: "ask"` unchanged.
+- [ ] Given a permission event still reaches the bus, Then it is answered `once` only when its kind is filesystem or bash.
 - [ ] Given the TUI, Then `/yolo` toggles it and `/modes` reports only YOLO; docs name `/yolo`.
 - [ ] Given `/ykb`, Then it no longer exists (that is US-38).
 

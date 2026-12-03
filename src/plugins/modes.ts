@@ -1,6 +1,6 @@
 import type { Hooks, PluginInput, PluginOptions } from "@opencode-ai/plugin"
 import { readModes, type ModeDefaults } from "../lib/modes.ts"
-import { isFilesystemPermission } from "../lib/permission-kinds.ts"
+import { isYoloPermission } from "../lib/permission-kinds.ts"
 
 type ModesOptions = { yolo?: boolean }
 
@@ -17,7 +17,7 @@ export async function modesHooks(input: PluginInput, options?: PluginOptions): P
   return {
     "permission.ask": async (permission, output) => {
       if (!state().yolo) return
-      if (!isFilesystemPermission(permission?.type)) return
+      if (!isYoloPermission(permission?.type)) return
       if (output.status === "ask") output.status = "allow"
     },
 
@@ -25,7 +25,7 @@ export async function modesHooks(input: PluginInput, options?: PluginOptions): P
       if (event.type !== "permission.asked") return
       if (!state().yolo) return
       const properties = event.properties as { id?: unknown; sessionID?: unknown; permission?: unknown }
-      if (!isFilesystemPermission(properties?.permission)) return
+      if (!isYoloPermission(properties?.permission)) return
       const requestID = typeof properties?.id === "string" ? properties.id : ""
       const sessionID = typeof properties?.sessionID === "string" ? properties.sessionID : ""
       if (!requestID || !sessionID) return

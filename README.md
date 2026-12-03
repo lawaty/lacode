@@ -33,7 +33,7 @@ is also on disk at `node_modules/@lawaty/lacode/CHANGELOG.md`.
 | Desktop notifications | With several sessions open you cannot see which one finished, or which is blocked on a question. |
 | Permission answers on the popup | An approval blocks a background session, and finding that session just to click Allow is the interruption. |
 | YOLO mode | A long task stalls on filesystem permission prompts you would have approved the same way. |
-| Unattended `ykb` agent | A long run stalls on questions you would have answered the same way, but YOLO should not blanket-approve bash or the network. |
+| Unattended `ykb` agent | A long run stalls on questions you would have answered the same way, but YOLO still prompts for task spawns, network access and questions. |
 | Timeline threads | A flat summary hides which updates belong to the same piece of work. |
 | Browser automation gate | An agent could reach for a browser without being asked. |
 | Distinct notification sounds | A popup says something happened, but not at a glance whether it is a finish, a question or a block. |
@@ -172,7 +172,7 @@ option is optional:
 | `omniroute` | — | Optional [OmniRoute](docs/OMNIROUTE.md) gateway integration. Absent or `{ enabled: false }` changes nothing. |
 | `contextAutoUpdate` | `true` | Automatic context-map refresh when a session that edited files goes idle. `false` turns the automatic update off; the `/context-init` and `/context-update` commands still work. |
 | `timeline` | enabled | Per-session timeline summary. `false` disables it (`LACODE_TIMELINE=0` does the same); an object sets `intervalMs`, `maxEntries`, `retryMs` and `maxBackoffMs`. |
-| `yolo` | `false` | YOLO mode: filesystem/file-directory permission requests that would `ask` (`read`, `glob`, `grep`, `list`, `edit`, `write`, `apply_patch`, `external_directory`) are auto-approved. `bash`, `task`, `webfetch`, `websearch`, and `question` still prompt. An explicit `deny` still wins. The TUI writes this option when you run `/yolo`. |
+| `yolo` | `false` | YOLO mode: filesystem/file-directory permission requests (`read`, `glob`, `grep`, `list`, `edit`, `write`, `apply_patch`, `external_directory`) and `bash` requests (including git) that would `ask` are auto-approved. `task`, `webfetch`, `websearch`, and `question` still prompt. An explicit `deny` still wins. The TUI writes this option when you run `/yolo`. |
 | `watchMs` | `1000` | How often the pool files are checked for changes. `0` disables live reload. |
 | `watchDebounceMs` | `250` | Collapse a burst of editor writes into one reload. |
 | `imagePaste` | — | Image attachments: `maxBytes` (4 MiB), `maxImages` (10) and `dir`. |
@@ -185,7 +185,7 @@ One autonomy mode lives on the lacode plugin entry and can be toggled from the T
 
 | Command | Effect |
 | --- | --- |
-| `/yolo` | Toggle YOLO. Filesystem/file-directory permission requests that would `ask` (`read`, `glob`, `grep`, `list`, `edit`, `write`, `apply_patch`, `external_directory`) are approved automatically; `bash`, `task`, `webfetch`, `websearch`, and `question` still prompt. An explicit `deny` still wins. |
+| `/yolo` | Toggle YOLO. Filesystem/file-directory permission requests (`read`, `glob`, `grep`, `list`, `edit`, `write`, `apply_patch`, `external_directory`) and `bash` requests (including git) that would `ask` are approved automatically; `task`, `webfetch`, `websearch`, and `question` still prompt. An explicit `deny` still wins. |
 | `/modes` | Show the switch. |
 
 ```jsonc

@@ -7,6 +7,16 @@ All notable changes to LaCode are recorded here. The format follows
 Versions come from git release commits; the npm version is bumped in the same
 commit as the changelog entry it describes.
 
+## [2.8.0-beta.2] — YOLO auto-approves bash and timeline row fixes
+
+### Changed
+
+- YOLO now auto-approves `bash` commands (all commands, including git) in addition to filesystem permissions; `task`, `webfetch`, `websearch`, and `question` still prompt, and an explicit `deny` still wins.
+
+### Fixed
+
+- Timeline rows attach their mouse handlers via refs and wrap long row text.
+
 ## [2.8.0-beta.1] — terminal errors, pool refresh, and cancellation reasons
 
 ### Fixed
@@ -1497,7 +1507,8 @@ experimental; `latest` remains 0.4.2.
 
 - First published release: pooled subagents over a shared set of models.
 
-[Unreleased]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.1...HEAD
+[Unreleased]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.2...HEAD
+[2.8.0-beta.2]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.1...v2.8.0-beta.2
 [2.8.0-beta.1]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.0...v2.8.0-beta.1
 [2.8.0-beta.0]: https://github.com/lawaty/lacode/compare/v2.7.0-beta.0...v2.8.0-beta.0
 [2.7.0-beta.0]: https://github.com/lawaty/lacode/compare/1372e1f...v2.7.0-beta.0

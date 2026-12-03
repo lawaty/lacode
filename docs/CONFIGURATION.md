@@ -95,7 +95,7 @@ One runtime mode lives on the lacode plugin entry and can be toggled from the TU
 
 | Command | Effect |
 | --- | --- |
-| `/yolo` | Toggle YOLO. Filesystem/file-directory permission requests that would `ask` (`read`, `glob`, `grep`, `list`, `edit`, `write`, `apply_patch`, `external_directory`) are approved automatically; `bash`, `task`, `webfetch`, `websearch`, and `question` still prompt. An explicit `deny` still wins. |
+| `/yolo` | Toggle YOLO. Filesystem/file-directory permission requests that would `ask` (`read`, `glob`, `grep`, `list`, `edit`, `write`, `apply_patch`, `external_directory`) and `bash` requests (including git) that would `ask` are approved automatically; `task`, `webfetch`, `websearch`, and `question` still prompt. An explicit `deny` still wins. |
 | `/modes` | Show the switch. |
 
 ```jsonc

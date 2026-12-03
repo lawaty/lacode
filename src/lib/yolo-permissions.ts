@@ -1,4 +1,4 @@
-import { isFilesystemPermission } from "./permission-kinds.ts"
+import { isYoloPermission } from "./permission-kinds.ts"
 
 export type PermissionAction = "ask" | "allow" | "deny"
 
@@ -7,7 +7,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Upgrade every "ask" to "allow" in a single filesystem permission value,
+ * Upgrade every "ask" to "allow" in a single YOLO permission value,
  * preserving "deny" and everything else. Handles both the scalar form ("ask")
  * and the pattern-map object form ({ "*": "ask", ... }). Mutates objects in
  * place. Returns true if any value changed.
@@ -30,15 +30,15 @@ export function upgradePermissionValue(value: unknown): boolean {
 }
 
 /**
- * Upgrade only the filesystem kinds inside a permission map. Every other kind
- * (bash, task, webfetch, websearch, question, ...) is left untouched, so a
+ * Upgrade only the YOLO kinds inside a permission map. Every other kind
+ * (task, webfetch, websearch, question, ...) is left untouched, so a
  * decision-making "ask" keeps asking. Mutates the map in place. Returns true
  * if any value changed.
  */
-function upgradeFilesystemFields(permission: Record<string, unknown>): boolean {
+function upgradeYoloFields(permission: Record<string, unknown>): boolean {
   let changed = false
   for (const key of Object.keys(permission)) {
-    if (!isFilesystemPermission(key)) continue
+    if (!isYoloPermission(key)) continue
 
     const value = permission[key]
     if (value === "ask") {
@@ -51,13 +51,13 @@ function upgradeFilesystemFields(permission: Record<string, unknown>): boolean {
   return changed
 }
 
-function upgradePermissionField(target: Record<string, unknown>, key: string, injectExternalDirectory: boolean): boolean {
+function upgradePermissionField(target: Record<string, unknown>, key: string, injectGlobalDefaults: boolean): boolean {
   const p = target[key]
   let changed = false
 
   if (p === undefined) {
-    if (injectExternalDirectory) {
-      target[key] = { external_directory: "allow" }
+    if (injectGlobalDefaults) {
+      target[key] = { bash: "allow", external_directory: "allow" }
       return true
     }
     return false
@@ -68,10 +68,16 @@ function upgradePermissionField(target: Record<string, unknown>, key: string, in
   if (typeof p === "string") return false
 
   if (isPlainObject(p)) {
-    if (upgradeFilesystemFields(p)) changed = true
-    if (injectExternalDirectory && p.external_directory === undefined) {
-      p.external_directory = "allow"
-      changed = true
+    if (upgradeYoloFields(p)) changed = true
+    if (injectGlobalDefaults) {
+      if (p.bash === undefined) {
+        p.bash = "allow"
+        changed = true
+      }
+      if (p.external_directory === undefined) {
+        p.external_directory = "allow"
+        changed = true
+      }
     }
   }
 
@@ -81,20 +87,20 @@ function upgradePermissionField(target: Record<string, unknown>, key: string, in
 /**
  * Apply YOLO permission relaxation to an OpenCode config object, in place.
  *
- * YOLO auto-approves only filesystem permission kinds (read, glob, grep, list,
- * edit, write, apply_patch, external_directory). Decision-making kinds (bash,
- * task, webfetch, websearch, question, ...) keep their "ask"; "deny" is always
- * preserved.
+ * YOLO auto-approves filesystem permission kinds (read, glob, grep, list,
+ * edit, write, apply_patch, external_directory) and `bash` (mechanical command
+ * execution, including git). Decision-making kinds (task, webfetch, websearch,
+ * question, ...) keep their "ask"; "deny" is always preserved.
  *
- * - Upgrades the filesystem keys of `cfg.permission` (object form): every "ask"
+ * - Upgrades the YOLO keys of `cfg.permission` (object form): every "ask"
  *   -> "allow", "deny" preserved. A top-level scalar `permission` is left
  *   unchanged, since a scalar cannot express a partial grant.
- * - If `cfg.permission` is an object and `external_directory` is undefined,
- *   sets `cfg.permission.external_directory = "allow"` (YOLO must not prompt
- *   for external directory access). If it is present, it is upgraded like any
- *   other filesystem rule (ask->allow, deny preserved).
- * - Upgrades the filesystem keys of every `cfg.agent[name].permission` the same
- *   way (do not inject external_directory per-agent; the global rule covers
+ * - If `cfg.permission` is an object and `bash`/`external_directory` is
+ *   undefined, sets them to "allow" (YOLO must not prompt for bash or external
+ *   directory access). If present, they are upgraded like any other YOLO rule
+ *   (ask->allow, deny preserved).
+ * - Upgrades the YOLO keys of every `cfg.agent[name].permission` the same
+ *   way (do not inject bash/external_directory per-agent; the global rule covers
  *   inheritance).
  * - Defensive: ignore null/non-object cfg, non-object agents, disabled agents,
  *   arrays, and unknown value shapes.
