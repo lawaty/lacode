@@ -1,6 +1,11 @@
 export type TimelineViewEntry = { ts: number; text: string; id?: string; parent?: string }
 export type PrimaryNode = { id?: string; text: string; children: { text: string }[] }
 export type VisibleRow = { node?: PrimaryNode; text: string }
+export type PaintedSlot = { real: boolean; primaryIndex: number; id?: string; expandable: boolean }
+export type ClickAction =
+  | { type: "ignore" }
+  | { type: "move"; primaryIndex: number }
+  | { type: "toggle"; primaryIndex: number; id: string }
 
 export function buildTree(entries: TimelineViewEntry[]): PrimaryNode[] {
   const newestFirst = entries.slice().reverse()
@@ -49,6 +54,27 @@ export function clampCursor(cursor: number, primaryCount: number): number {
   return Math.max(0, Math.min(cursor, primaryCount - 1))
 }
 
+export function primaryIndexAt(visible: VisibleRow[], visibleIndex: number): number | undefined {
+  if (visibleIndex < 0 || visibleIndex >= visible.length) return undefined
+  let headerIndex = -1
+  if (visible[visibleIndex].node) {
+    headerIndex = visibleIndex
+  } else {
+    for (let i = visibleIndex - 1; i >= 0; i--) {
+      if (visible[i].node) {
+        headerIndex = i
+        break
+      }
+    }
+  }
+  if (headerIndex === -1) return undefined
+  let primaryIndex = 0
+  for (let i = 0; i < headerIndex; i++) {
+    if (visible[i].node) primaryIndex++
+  }
+  return primaryIndex
+}
+
 export function cursorRowIndex(visible: VisibleRow[], cursor: number): number {
   let cursorRow = 0
   let seen = 0
@@ -92,4 +118,32 @@ export function renderRows(visible: VisibleRow[], expanded: Set<string>, windowS
     }
   }
   return next
+}
+
+export function paintedSlotsFrom(visible: VisibleRow[], windowStart: number, rowCount: number): PaintedSlot[] {
+  const slots: PaintedSlot[] = []
+  for (let i = 0; i < rowCount; i++) {
+    const vi = windowStart + i
+    if (vi < 0 || vi >= visible.length) {
+      slots.push({ real: false, primaryIndex: -1, expandable: false })
+      continue
+    }
+    const row = visible[vi]
+    const primaryIndex = primaryIndexAt(visible, vi) ?? -1
+    const id = row.node?.id
+    const expandable = !!(row.node && row.node.id !== undefined && row.node.children.length > 0)
+    slots.push({ real: true, primaryIndex, id, expandable })
+  }
+  return slots
+}
+
+export function clickActionFromSlot(slots: PaintedSlot[], slot: number): ClickAction {
+  if (slot < 0 || slot >= slots.length) return { type: "ignore" }
+  const s = slots[slot]
+  if (!s.real) return { type: "ignore" }
+  if (s.primaryIndex < 0) return { type: "ignore" }
+  if (s.expandable === true && s.id !== undefined) {
+    return { type: "toggle", primaryIndex: s.primaryIndex, id: s.id }
+  }
+  return { type: "move", primaryIndex: s.primaryIndex }
 }

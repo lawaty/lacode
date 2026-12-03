@@ -78,6 +78,32 @@ test("cursorRowIndex: primary 0 expanded with 2 children, cursor 1 -> 3", () => 
   assert.equal(view.cursorRowIndex(visible, 1), 3)
 })
 
+test("primaryIndexAt maps header and child rows to owning primary", () => {
+  const p0 = { text: "p0", children: [] }
+  const p1 = { text: "p1", children: [] }
+  const visible = [
+    { node: p0, text: "p0" },
+    { text: "child1" },
+    { text: "child2" },
+    { node: p1, text: "p1" },
+  ]
+  assert.equal(view.primaryIndexAt(visible, 0), 0)
+  assert.equal(view.primaryIndexAt(visible, 1), 0)
+  assert.equal(view.primaryIndexAt(visible, 2), 0)
+  assert.equal(view.primaryIndexAt(visible, 3), 1)
+  assert.equal(view.primaryIndexAt(visible, -1), undefined)
+  assert.equal(view.primaryIndexAt(visible, 4), undefined)
+})
+
+test("primaryIndexAt empty -> undefined", () => {
+  assert.equal(view.primaryIndexAt([], 0), undefined)
+})
+
+test("primaryIndexAt leading child with no preceding header -> undefined", () => {
+  const visible = [{ text: "orphan child" }, { node: { text: "p0", children: [] }, text: "p0" }]
+  assert.equal(view.primaryIndexAt(visible, 0), undefined)
+})
+
 test("clampCursor", () => {
   assert.equal(view.clampCursor(-5, 3), 0)
   assert.equal(view.clampCursor(7, 3), 2)
@@ -137,4 +163,91 @@ test("shrink clamp", () => {
   const cursorRow = view.cursorRowIndex(visible, cursor)
   const ws = view.adjustWindowStart(0, cursorRow, visible.length, 14)
   assert.equal(ws, 0)
+})
+
+test("paintedSlotsFrom: empty visible -> all-padding array of requested length", () => {
+  const slots = view.paintedSlotsFrom([], 0, 3)
+  assert.equal(slots.length, 3)
+  for (const slot of slots) {
+    assert.deepEqual(slot, { real: false, primaryIndex: -1, expandable: false })
+  }
+})
+
+test("paintedSlotsFrom: windowStart offset child row maps to owning header", () => {
+  const visible = [
+    { node: { id: "p0", text: "p0", children: [{ text: "child" }] }, text: "p0" },
+    { text: "child" },
+  ]
+  const slots = view.paintedSlotsFrom(visible, 1, 1)
+  assert.deepEqual(slots[0], { real: true, primaryIndex: 0, id: undefined, expandable: false })
+})
+
+test("paintedSlotsFrom: slot beyond visible.length -> padding", () => {
+  const visible = [{ node: { text: "p0", children: [] }, text: "p0" }]
+  const slots = view.paintedSlotsFrom(visible, 0, 2)
+  assert.equal(slots[0].real, true)
+  assert.deepEqual(slots[1], { real: false, primaryIndex: -1, expandable: false })
+})
+
+test("paintedSlotsFrom: leading orphan/child with no preceding header -> primaryIndex -1", () => {
+  const visible = [
+    { text: "orphan child" },
+    { node: { id: "p0", text: "p0", children: [] }, text: "p0" },
+  ]
+  const slots = view.paintedSlotsFrom(visible, 0, 1)
+  assert.deepEqual(slots[0], { real: true, primaryIndex: -1, id: undefined, expandable: false })
+})
+
+test("paintedSlotsFrom: primary with id and children -> expandable true, id set", () => {
+  const visible = [{ node: { id: "p1", text: "money", children: [{ text: "c" }] }, text: "money" }]
+  const slots = view.paintedSlotsFrom(visible, 0, 1)
+  assert.deepEqual(slots[0], { real: true, primaryIndex: 0, id: "p1", expandable: true })
+})
+
+test("paintedSlotsFrom: primary without id -> expandable false, id undefined", () => {
+  const visible = [{ node: { text: "solo", children: [{ text: "c" }] }, text: "solo" }]
+  const slots = view.paintedSlotsFrom(visible, 0, 1)
+  assert.deepEqual(slots[0], { real: true, primaryIndex: 0, id: undefined, expandable: false })
+})
+
+test("paintedSlotsFrom: primary with id but no children -> expandable false", () => {
+  const visible = [{ node: { id: "p1", text: "solo", children: [] }, text: "solo" }]
+  const slots = view.paintedSlotsFrom(visible, 0, 1)
+  assert.deepEqual(slots[0], { real: true, primaryIndex: 0, id: "p1", expandable: false })
+})
+
+test("clickActionFromSlot: -1 and >= length -> ignore", () => {
+  const slots = [{ real: true, primaryIndex: 0, expandable: false }]
+  assert.deepEqual(view.clickActionFromSlot(slots, -1), { type: "ignore" })
+  assert.deepEqual(view.clickActionFromSlot(slots, 1), { type: "ignore" })
+})
+
+test("clickActionFromSlot: padding slot -> ignore", () => {
+  const slots = [{ real: false, primaryIndex: -1, expandable: false }]
+  assert.deepEqual(view.clickActionFromSlot(slots, 0), { type: "ignore" })
+})
+
+test("clickActionFromSlot: primaryIndex -1 -> ignore", () => {
+  const slots = [{ real: true, primaryIndex: -1, id: undefined, expandable: false }]
+  assert.deepEqual(view.clickActionFromSlot(slots, 0), { type: "ignore" })
+})
+
+test("clickActionFromSlot: child (expandable false) -> move with parent primaryIndex", () => {
+  const slots = [{ real: true, primaryIndex: 2, id: undefined, expandable: false }]
+  assert.deepEqual(view.clickActionFromSlot(slots, 0), { type: "move", primaryIndex: 2 })
+})
+
+test("clickActionFromSlot: childless header -> move", () => {
+  const slots = [{ real: true, primaryIndex: 1, id: "p1", expandable: false }]
+  assert.deepEqual(view.clickActionFromSlot(slots, 0), { type: "move", primaryIndex: 1 })
+})
+
+test("clickActionFromSlot: header with children + id -> toggle with that id", () => {
+  const slots = [{ real: true, primaryIndex: 0, id: "p0", expandable: true }]
+  assert.deepEqual(view.clickActionFromSlot(slots, 0), { type: "toggle", primaryIndex: 0, id: "p0" })
+})
+
+test("clickActionFromSlot: header with children but no id -> move", () => {
+  const slots = [{ real: true, primaryIndex: 0, id: undefined, expandable: true }]
+  assert.deepEqual(view.clickActionFromSlot(slots, 0), { type: "move", primaryIndex: 0 })
 })

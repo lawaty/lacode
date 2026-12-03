@@ -3,7 +3,7 @@ import type { TuiPlugin, TuiPluginModule } from "@opencode-ai/plugin/tui"
 import { closeSync, openSync, readSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
-import { adjustWindowStart, buildTree, clampCursor, cursorRowIndex, renderRows, visibleRows } from "../lib/timeline-view.ts"
+import { adjustWindowStart, buildTree, clampCursor, clickActionFromSlot, cursorRowIndex, paintedSlotsFrom, renderRows, visibleRows, type PaintedSlot } from "../lib/timeline-view.ts"
 
 let registered = false
 
@@ -102,17 +102,23 @@ const tui: TuiPlugin = async (api) => {
           expandedLoaded: api.kv.ready,
         }
         if (!uiStates.has(sessionId)) uiStates.set(sessionId, state)
+        let paintedSlots: PaintedSlot[] = []
 
-        const paint = () => {
+        const ensureExpandedLoaded = () => {
           if (!state.expandedLoaded && api.kv.ready) {
             state.expanded = new Set(api.kv.get<string[]>("lacode.timeline.expanded." + sessionId, []))
             state.expandedLoaded = true
           }
+        }
+
+        const paint = () => {
+          ensureExpandedLoaded()
           const tree = buildTree(readEntries(sessionId, cache))
           state.cursor = clampCursor(state.cursor, tree.length)
           const visible = visibleRows(tree, state.expanded)
           const cursorRow = cursorRowIndex(visible, state.cursor)
           state.windowStart = adjustWindowStart(state.windowStart, cursorRow, visible.length, ENTRY_LINES)
+          paintedSlots = paintedSlotsFrom(visible, state.windowStart, ENTRY_LINES)
           const next = renderRows(visible, state.expanded, state.windowStart, cursorRow, ENTRY_LINES, "No timeline yet")
 
           if (
@@ -130,6 +136,43 @@ const tui: TuiPlugin = async (api) => {
           cache.rendered = next
         }
 
+        let lastDown: { slot: number; x?: number; y?: number } | undefined
+
+        const onRowDown = (slot: number, event?: { button?: number; x?: number; y?: number }) => {
+          try {
+            if (event && typeof event.button === "number" && event.button !== 0) return
+            lastDown = { slot }
+            if (typeof event?.x === "number") lastDown.x = event.x
+            if (typeof event?.y === "number") lastDown.y = event.y
+          } catch {
+            // Untyped host event surface: a malformed event must never break the UI.
+          }
+        }
+
+        const onRowUp = (slot: number, event?: { button?: number; isDragging?: boolean; x?: number; y?: number }) => {
+          try {
+            if (event?.isDragging === true) return
+            if (event && typeof event.button === "number" && event.button !== 0) return
+            const down = lastDown
+            lastDown = undefined
+            if (!down || down.slot !== slot) return
+            if (typeof down.x === "number" && typeof event?.x === "number" && Math.abs(down.x - event.x) > 3) return
+            if (typeof down.y === "number" && typeof event?.y === "number" && Math.abs(down.y - event.y) > 3) return
+            const action = clickActionFromSlot(paintedSlots, slot)
+            if (action.type === "ignore") return
+            state.cursor = action.primaryIndex
+            if (action.type === "toggle") {
+              ensureExpandedLoaded()
+              if (state.expanded.has(action.id)) state.expanded.delete(action.id)
+              else state.expanded.add(action.id)
+              if (api.kv.ready) api.kv.set("lacode.timeline.expanded." + sessionId, Array.from(state.expanded))
+            }
+            paint()
+          } catch {
+            // Untyped host event surface: a malformed event must never break the UI.
+          }
+        }
+
         const timer = setInterval(paint, 1000)
         timer.unref?.()
         api.lifecycle.onDispose(() => {
@@ -143,17 +186,24 @@ const tui: TuiPlugin = async (api) => {
           <box flexDirection="column">
             <text fg={muted}>Timeline</text>
             {Array.from({ length: ENTRY_LINES }, (_, index) => (
-              <text
-                fg={index === 0 ? muted : undefined}
-                ref={(node: TimelineLine | undefined) => {
-                  rows[index] = node
-                  // The last row mounts after every earlier one, so paint once
-                  // the whole column exists rather than showing a blank frame.
-                  if (index === ENTRY_LINES - 1) paint()
-                }}
+              <box
+                width={"100%"}
+                height={1}
+                onMouseDown={(e) => onRowDown(index, e)}
+                onMouseUp={(e) => onRowUp(index, e)}
               >
-                {""}
-              </text>
+                <text
+                  fg={index === 0 ? muted : undefined}
+                  ref={(node: TimelineLine | undefined) => {
+                    rows[index] = node
+                    // The last row mounts after every earlier one, so paint once
+                    // the whole column exists rather than showing a blank frame.
+                    if (index === ENTRY_LINES - 1) paint()
+                  }}
+                >
+                  {""}
+                </text>
+              </box>
             ))}
           </box>
         )
@@ -170,12 +220,17 @@ const tui: TuiPlugin = async (api) => {
 
   const toggleCursor = () => {
     if (!active) return
+    const st = active.state
+    if (!st.expandedLoaded && api.kv.ready) {
+      st.expanded = new Set(api.kv.get<string[]>("lacode.timeline.expanded." + active.sessionId, []))
+      st.expandedLoaded = true
+    }
     const tree = buildTree(readEntries(active.sessionId, active.cache))
-    const node = tree[active.state.cursor]
+    const node = tree[st.cursor]
     if (!node || node.id === undefined || node.children.length === 0) return
-    if (active.state.expanded.has(node.id)) active.state.expanded.delete(node.id)
-    else active.state.expanded.add(node.id)
-    if (api.kv.ready) api.kv.set("lacode.timeline.expanded." + active.sessionId, Array.from(active.state.expanded))
+    if (st.expanded.has(node.id)) st.expanded.delete(node.id)
+    else st.expanded.add(node.id)
+    if (api.kv.ready) api.kv.set("lacode.timeline.expanded." + active.sessionId, Array.from(st.expanded))
     active.paint()
   }
 
