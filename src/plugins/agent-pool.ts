@@ -1432,7 +1432,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           event.type === "session.created" ||
           event.type === "message.updated" ||
           event.type === "message.part.updated"
-        if (isSessionTraffic && typeof wakeSession === "string" && !pool.isProbe(s, wakeSession) && pool.shouldWakeProbe(idleGateMs, lastUserActivity())) {
+        if (isSessionTraffic && typeof wakeSession === "string" && !pool.isProbe(s, wakeSession) && pool.shouldWakeProbe(idleGateMs, lastUserActivity(), Date.now(), probeMs)) {
           void runProbe()
         }
 

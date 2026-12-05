@@ -7,6 +7,17 @@ All notable changes to LaCode are recorded here. The format follows
 Versions come from git release commits; the npm version is bumped in the same
 commit as the changelog entry it describes.
 
+## [2.8.0-beta.3] — timeline backoff and cooldown probe healing (2026-12-05)
+
+### Fixed
+
+- Timeline summarization no longer resumes stale pending summaries on process start; new message activity resets the summary backoff; failure backoff is now 5-60 minutes; and a degraded pool postpones summaries while preserving the pending-message watermark (`pendingMessageID`).
+- Pool refresh canary skips models whose cooldown has not expired and backs off 15/30/60/120 minutes after a failed canary; a healthy canary or a full scan resets that backoff.
+
+### Changed
+
+- `probeMs` now gates the wake-on-activity probe; `probeMs: 0` fully disables probes; the shipped default config heals at 15 minutes.
+
 ## [2.8.0-beta.2] — YOLO auto-approves bash and timeline row fixes
 
 ### Changed
@@ -1507,7 +1518,8 @@ experimental; `latest` remains 0.4.2.
 
 - First published release: pooled subagents over a shared set of models.
 
-[Unreleased]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.2...HEAD
+[Unreleased]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.3...HEAD
+[2.8.0-beta.3]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.2...v2.8.0-beta.3
 [2.8.0-beta.2]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.1...v2.8.0-beta.2
 [2.8.0-beta.1]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.0...v2.8.0-beta.1
 [2.8.0-beta.0]: https://github.com/lawaty/lacode/compare/v2.7.0-beta.0...v2.8.0-beta.0

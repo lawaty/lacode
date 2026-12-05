@@ -19,6 +19,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { timelineHooks } from "../src/plugins/timeline.ts"
+import * as pool from "../src/lib/pool.ts"
 import {
   TIMELINE_STATE_VERSION,
   appendTimelineEntries,
@@ -45,7 +46,7 @@ const LOG_LEVELS = ["debug", "info", "warn", "error"]
  * event hook should see, `messages` its transcript, and `prompt` the
  * summarizer's answer.
  */
-const boot = async ({ session, messages = [], prompt, timeline, childSessions = {}, childMessages = {}, throwSessionGetFor = [], directory = "/tmp/timeline-plugin" } = {}) => {
+const boot = async ({ session, messages = [], prompt, timeline, childSessions = {}, childMessages = {}, throwSessionGetFor = [], directory = "/tmp/timeline-plugin", poolDir, models } = {}) => {
   const logs = []
   const created = []
   const getCalls = []
@@ -97,8 +98,8 @@ const boot = async ({ session, messages = [], prompt, timeline, childSessions = 
       worktree: ROOT,
     },
     {
-      dir: join(ROOT, `claims-${created.length}-${Date.now()}-${Math.random().toString(36).slice(2)}`),
-      models: { slots: [{ model: "fake/model", weight: 1 }] },
+      dir: poolDir ?? join(ROOT, `claims-${created.length}-${Date.now()}-${Math.random().toString(36).slice(2)}`),
+      models: models ?? { slots: [{ model: "fake/model", weight: 1 }] },
       ...(timeline ? { timeline } : {}),
     },
   )
@@ -404,6 +405,111 @@ test("a failed summary retries on its own with backoff", async () => {
   }
 })
 
+test("a failed summarize with the default config waits 5 min before the next attempt", async () => {
+  const session = { id: "root-default-retry-5min", title: "Default retry 5min" }
+  const { hooks } = await boot({
+    session,
+    messages: transcript(session.id),
+    prompt: async () => ({ data: { info: { error: "boom" } } }),
+  })
+
+  try {
+    await hooks.event({
+      event: { type: "message.updated", properties: { info: { sessionID: session.id, role: "assistant" } } },
+    })
+    await hooks.event({ event: { type: "session.idle", properties: { sessionID: session.id } } })
+
+    const failed = await waitFor(
+      () => readTimelineState(session.id)?.pending === true && typeof readTimelineState(session.id)?.nextAttemptAt === "number",
+    )
+    assert.ok(failed, `expected a failed tick, got ${JSON.stringify(readTimelineState(session.id))}`)
+    const state = readTimelineState(session.id)
+    const delay = (state?.nextAttemptAt ?? 0) - Date.now()
+    assert.ok(delay >= 4 * 60 * 1000, `expected ~5 min delay, got ${delay}ms`)
+    assert.ok(delay <= 6 * 60 * 1000, `expected ~5 min delay, got ${delay}ms`)
+  } finally {
+    await hooks.dispose()
+    cleanupSession(session.id)
+  }
+})
+
+test("the health gate postpones when all pool slots are cooling and does not call the summarizer", async () => {
+  const session = { id: "root-pool-all-cooling", title: "Pool all cooling" }
+  const poolDir = mkdtempSync(join(tmpdir(), "lacode-timeline-allcool-"))
+  let prompts = 0
+  const { hooks, logs } = await boot({
+    session,
+    messages: transcript(session.id),
+    poolDir,
+    prompt: async () => {
+      prompts++
+      return { data: { info: {}, parts: [{ type: "text", text: "- Built the thing\n- Ran the tests" }] } }
+    },
+  })
+
+  const ps = pool.state({ dir: poolDir, models: { slots: [{ model: "fake/model", weight: 1 }] } })
+  pool.init(ps, () => {})
+  pool.coolUnavailable(ps, "fake/model", 60_000)
+
+  try {
+    await hooks.event({
+      event: { type: "message.updated", properties: { info: { sessionID: session.id, role: "assistant" } } },
+    })
+    await hooks.event({ event: { type: "session.idle", properties: { sessionID: session.id } } })
+
+    const postponed = await waitFor(() => logs.some((line) => /timeline: pool degraded \(\d+\/\d+ usable\), postponing summary/.test(line.message)))
+    assert.ok(postponed, `expected postponement log, got ${JSON.stringify(logs)}`)
+    assert.equal(prompts, 0, "summarizer must not be called when pool is degraded")
+    const state = readTimelineState(session.id)
+    assert.equal(state?.pending, true)
+    assert.ok((state?.failures ?? 0) >= 1, `expected failures incremented, got ${JSON.stringify(state)}`)
+    assert.equal(typeof state?.nextAttemptAt, "number")
+  } finally {
+    await hooks.dispose()
+    cleanupSession(session.id)
+    rmSync(poolDir, { recursive: true, force: true })
+  }
+})
+
+test("the health gate postpones when the pool is partially cooling below 80% usable", async () => {
+  const session = { id: "root-pool-partial-cooling", title: "Pool partial cooling" }
+  const poolDir = mkdtempSync(join(tmpdir(), "lacode-timeline-partcool-"))
+  const slots = [{ model: "fake/model-a", weight: 1 }, { model: "fake/model-b", weight: 1 }]
+  let prompts = 0
+  const { hooks, logs } = await boot({
+    session,
+    messages: transcript(session.id),
+    poolDir,
+    models: { slots },
+    prompt: async () => {
+      prompts++
+      return { data: { info: {}, parts: [{ type: "text", text: "- Built the thing\n- Ran the tests" }] } }
+    },
+  })
+
+  const ps = pool.state({ dir: poolDir, models: { slots } })
+  pool.init(ps, () => {})
+  pool.coolUnavailable(ps, "fake/model-a", 60_000)
+
+  try {
+    await hooks.event({
+      event: { type: "message.updated", properties: { info: { sessionID: session.id, role: "assistant" } } },
+    })
+    await hooks.event({ event: { type: "session.idle", properties: { sessionID: session.id } } })
+
+    const postponed = await waitFor(() => logs.some((line) => /timeline: pool degraded \(1\/2 usable\), postponing summary/.test(line.message)))
+    assert.ok(postponed, `expected postponement log, got ${JSON.stringify(logs)}`)
+    assert.equal(prompts, 0, "summarizer must not be called when pool is partially degraded")
+    const state = readTimelineState(session.id)
+    assert.equal(state?.pending, true)
+    assert.ok((state?.failures ?? 0) >= 1, `expected failures incremented, got ${JSON.stringify(state)}`)
+  } finally {
+    await hooks.dispose()
+    cleanupSession(session.id)
+    rmSync(poolDir, { recursive: true, force: true })
+  }
+})
+
 test("a terminal summary error stops without retrying", async () => {
   const session = { id: "root-terminal-error", title: "Terminal error" }
   let prompts = 0
@@ -443,6 +549,148 @@ test("a terminal summary error stops without retrying", async () => {
     assert.equal(state?.pending, false)
   } finally {
     await hooks.dispose()
+    cleanupSession(session.id)
+  }
+})
+
+test("note with no messageID clears pendingMessageID so resume does not skip", async () => {
+  const session = { id: "root-watermark-clear", title: "Watermark clear" }
+  const first = await boot({
+    session,
+    messages: transcript(session.id),
+    timeline: { intervalMs: 10_000, retryMs: 60_000, maxBackoffMs: 60_000 },
+    prompt: async () => ({ data: { info: { error: "boom" } } }),
+  })
+  try {
+    await first.hooks.event({
+      event: { type: "message.updated", properties: { info: { sessionID: session.id, role: "assistant", id: "m2" } } },
+    })
+    await first.hooks.event({ event: { type: "session.idle", properties: { sessionID: session.id } } })
+    const failed = await waitFor(() => readTimelineState(session.id)?.pendingMessageID === "m2")
+    assert.ok(failed, `expected pendingMessageID to persist, got ${JSON.stringify(readTimelineState(session.id))}`)
+    // note again without messageID -> should clear watermark
+    await first.hooks.event({
+      event: { type: "message.updated", properties: { info: { sessionID: session.id, role: "assistant" } } },
+    })
+    const cleared = await waitFor(() => readTimelineState(session.id)?.pendingMessageID === undefined && readTimelineState(session.id)?.pending === true)
+    assert.ok(cleared, `expected pendingMessageID cleared, got ${JSON.stringify(readTimelineState(session.id))}`)
+  } finally {
+    await first.hooks.dispose()
+  }
+
+  // Simulate restart and resume with a cursor that would have matched the old watermark.
+  // Since watermark was cleared, resume must schedule (not skip).
+  const shared = globalThis[Symbol.for("lacode:timeline:state")]
+  shared.sessions.clear()
+  shared.owned.clear()
+  shared.reprocessing.clear()
+  const messages = [
+    ...transcript(session.id),
+    { info: { id: "m3", role: "assistant", time: { created: 3 } }, parts: [{ type: "text", text: "new work" }] },
+  ]
+  // Seed a cursor so that if an old watermark remained it could compare.
+  writeTimelineState(session.id, {
+    ...readTimelineState(session.id),
+    cursor: { messageID: "m2", time: 2 },
+    pending: true,
+    failures: 1,
+    nextAttemptAt: Date.now() - 1,
+    pendingMessageID: undefined,
+    updatedAt: Date.now(),
+  })
+
+  let prompts = 0
+  const second = await boot({
+    session,
+    messages,
+    timeline: { intervalMs: 10, retryMs: 10, maxBackoffMs: 20 },
+    prompt: async () => { prompts++; return { data: { info: {}, parts: [{ type: "text", text: "- Resumed work" }] } } },
+  })
+  try {
+    const built = await waitFor(() => prompts >= 1, 4000)
+    assert.ok(built, "expected resume to schedule work when pendingMessageID is missing")
+  } finally {
+    await second.hooks.dispose()
+    cleanupSession(session.id)
+  }
+})
+
+test("note with an older messageID does not overwrite a newer pendingMessageID", async () => {
+  const session = { id: "root-watermark-monotonic", title: "Watermark monotonic" }
+  const { hooks } = await boot({
+    session,
+    messages: transcript(session.id),
+    timeline: { intervalMs: 10_000, retryMs: 60_000, maxBackoffMs: 60_000 },
+  })
+  try {
+    await hooks.event({
+      event: { type: "message.updated", properties: { info: { sessionID: session.id, role: "assistant", id: "m2" } } },
+    })
+    await hooks.event({
+      event: { type: "message.part.updated", properties: { part: { sessionID: session.id, type: "text", messageID: "m1" } } },
+    })
+    const state = readTimelineState(session.id)
+    assert.equal(state?.pendingMessageID, "m2", `expected newer watermark preserved, got ${JSON.stringify(state)}`)
+  } finally {
+    await hooks.dispose()
+    cleanupSession(session.id)
+  }
+})
+
+test("message.updated and message.part.updated persist pendingMessageID and resume skips when cursor covers it", async () => {
+  const session = { id: "root-watermark-events-skip", title: "Watermark events skip" }
+  const messages = transcript(session.id)
+  const first = await boot({
+    session,
+    messages,
+    timeline: { intervalMs: 10_000, retryMs: 60_000, maxBackoffMs: 60_000 },
+    prompt: async () => ({ data: { info: { error: "boom" } } }),
+  })
+  try {
+    await first.hooks.event({
+      event: { type: "message.updated", properties: { info: { sessionID: session.id, role: "assistant", id: "m2" } } },
+    })
+    await first.hooks.event({
+      event: { type: "message.part.updated", properties: { part: { sessionID: session.id, type: "text", messageID: "m2" } } },
+    })
+    await first.hooks.event({ event: { type: "session.idle", properties: { sessionID: session.id } } })
+    const failed = await waitFor(() => (readTimelineState(session.id)?.failures ?? 0) >= 1)
+    assert.ok(failed, "expected failed attempt to record state")
+    const state = readTimelineState(session.id)
+    assert.equal(state?.pendingMessageID, "m2")
+    assert.equal(state?.pending, true)
+  } finally {
+    await first.hooks.dispose()
+  }
+
+  // Mark cursor as having covered m2, then resume should skip.
+  const shared = globalThis[Symbol.for("lacode:timeline:state")]
+  shared.sessions.clear()
+  shared.owned.clear()
+  shared.reprocessing.clear()
+  const prev = readTimelineState(session.id)
+  writeTimelineState(session.id, {
+    ...prev,
+    cursor: { messageID: "m2", time: 2 },
+    pending: true,
+    pendingMessageID: "m2",
+    updatedAt: Date.now(),
+  })
+
+  let prompts = 0
+  const second = await boot({
+    session,
+    messages,
+    timeline: { intervalMs: 10_000, retryMs: 10, maxBackoffMs: 20 },
+    prompt: async () => { prompts++; return { data: { info: {}, parts: [{ type: "text", text: "- Should not run" }] } } },
+  })
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    assert.equal(prompts, 0, "resume must skip when cursor covers pendingMessageID")
+    const state = readTimelineState(session.id)
+    assert.equal(state?.pending, false)
+  } finally {
+    await second.hooks.dispose()
     cleanupSession(session.id)
   }
 })

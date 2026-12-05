@@ -1964,7 +1964,8 @@ export function probeGateAllows(idleGateMs: number, lastActivity: number, now = 
 }
 
 /** The first activity after the gate ran out earns exactly one probe on return. */
-export function shouldWakeProbe(idleGateMs: number, previousActivity: number, now = Date.now()): boolean {
+export function shouldWakeProbe(idleGateMs: number, previousActivity: number, now = Date.now(), probeMs = 1): boolean {
+  if (probeMs <= 0) return false
   if (idleGateMs <= 0) return false
   return previousActivity === 0 || now - previousActivity > idleGateMs
 }

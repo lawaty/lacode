@@ -100,6 +100,7 @@ type TimelineState = {
   cursor?: TimelineCursor
   failures: number
   nextAttemptAt?: number
+  pendingMessageID?: string
   title?: string
 }
 
@@ -240,10 +241,10 @@ export function timelineHooks(input: PluginInput, options?: PluginOptions): Hook
   const maxEntries = Number.isFinite(rawMaxEntries)
     ? Math.min(MAX_ENTRIES, Math.max(1, Math.trunc(rawMaxEntries)))
     : DEFAULT_MAX_ENTRIES
-  const rawRetryMs = Number(config?.retryMs ?? 30_000)
-  const retryMs = Number.isFinite(rawRetryMs) ? Math.max(1, rawRetryMs) : 30_000
-  const rawMaxBackoffMs = Number(config?.maxBackoffMs ?? 30 * 60_000)
-  const maxBackoffMs = Math.max(retryMs, Number.isFinite(rawMaxBackoffMs) ? Math.max(1, rawMaxBackoffMs) : 30 * 60_000)
+  const rawRetryMs = Number(config?.retryMs ?? 5 * 60_000)
+  const retryMs = Number.isFinite(rawRetryMs) ? Math.max(1, rawRetryMs) : 5 * 60_000
+  const rawMaxBackoffMs = Number(config?.maxBackoffMs ?? 60 * 60_000)
+  const maxBackoffMs = Math.max(retryMs, Number.isFinite(rawMaxBackoffMs) ? Math.max(1, rawMaxBackoffMs) : 60 * 60_000)
   const retryDelay = (failures: number) =>
     Math.min(retryMs * 2 ** Math.min(Math.max(failures - 1, 0), 20), maxBackoffMs)
 
@@ -272,6 +273,7 @@ export function timelineHooks(input: PluginInput, options?: PluginOptions): Hook
         failures: state.failures,
         pending: state.pending,
         nextAttemptAt: state.nextAttemptAt,
+        pendingMessageID: state.pendingMessageID,
         updatedAt: Date.now(),
       })
     } catch (error) {
@@ -289,6 +291,7 @@ export function timelineHooks(input: PluginInput, options?: PluginOptions): Hook
         failures: persisted?.failures ?? 0,
         cursor: persisted?.cursor ?? readEntries(id, 1)[0]?.through,
         nextAttemptAt: persisted?.nextAttemptAt,
+        pendingMessageID: persisted?.pendingMessageID,
       }
       sessions.set(id, state)
       while (sessions.size > 500) {
@@ -307,13 +310,28 @@ export function timelineHooks(input: PluginInput, options?: PluginOptions): Hook
     return state
   }
 
-  const note = (id: string) => {
+  const note = (id: string, messageID?: string) => {
     if (disabled || disposed) return
     const state = stateFor(id)
     if (state.root === false) return
     const wasPending = state.pending
+    const prevFailures = state.failures
+    const prevNextAttemptAt = state.nextAttemptAt
+    const prevPendingMessageID = state.pendingMessageID
     state.pending = true
-    if (!wasPending) persist(id, state)
+    if (typeof messageID === "string" && messageID.length > 0) {
+      if (!state.pendingMessageID || messageID > state.pendingMessageID) state.pendingMessageID = messageID
+    } else {
+      state.pendingMessageID = undefined
+    }
+    state.failures = 0
+    state.nextAttemptAt = undefined
+    const changed =
+      !wasPending ||
+      prevFailures !== state.failures ||
+      prevNextAttemptAt !== state.nextAttemptAt ||
+      prevPendingMessageID !== state.pendingMessageID
+    if (changed) persist(id, state)
     if (state.timer || state.running) return
     schedule(id, state)
   }
@@ -375,6 +393,13 @@ export function timelineHooks(input: PluginInput, options?: PluginOptions): Hook
     try {
       pool.init(poolState, (m) => log("warn", m))
       const snap = pool.snapshot(poolState)
+      const slots = pool.ensureSlots(poolState)
+      const usable = slots.filter((slot) => pool.isAvailable(poolState, slot.model, snap.cooling)).length
+      const total = slots.length
+      if (usable === 0 || (total > 0 && usable / total < 0.8)) {
+        log("warn", `timeline: pool degraded (${usable}/${total} usable), postponing summary`)
+        return { ok: false, entries: [], error: "pool degraded" }
+      }
       slot = pool.pickSlot(poolState, snap)
       if (!slot) {
         log("warn", "timeline: no routable pool slot")
@@ -568,6 +593,7 @@ export function timelineHooks(input: PluginInput, options?: PluginOptions): Hook
       const excerpt = buildExcerpt(expanded, state.cursor)
       if (!excerpt.text) {
         state.pending = false
+        state.pendingMessageID = undefined
         state.failures = 0
         state.nextAttemptAt = undefined
         persist(id, state)
@@ -583,11 +609,13 @@ export function timelineHooks(input: PluginInput, options?: PluginOptions): Hook
         state.cursor = excerpt.next
         state.failures = 0
         state.pending = false
+        state.pendingMessageID = undefined
         state.nextAttemptAt = undefined
         persist(id, state)
       } else if (result.terminal) {
         state.failures = 0
         state.pending = false
+        state.pendingMessageID = undefined
         state.nextAttemptAt = undefined
         persist(id, state)
         log("warn", "timeline: stopped after terminal error", { sessionID: id, error: result.error })
@@ -677,6 +705,7 @@ export function timelineHooks(input: PluginInput, options?: PluginOptions): Hook
         state.cursor = cursor
         state.failures = 0
         state.pending = false
+        state.pendingMessageID = undefined
         state.nextAttemptAt = undefined
       }
       persist(rootId, {
@@ -684,6 +713,7 @@ export function timelineHooks(input: PluginInput, options?: PluginOptions): Hook
         pending: false,
         failures: 0,
         cursor,
+        pendingMessageID: undefined,
         nextAttemptAt: undefined,
       })
       return `Rebuilt ${messages.length} messages into ${entries} entries with ${calls} summarizer calls.`
@@ -712,6 +742,20 @@ export function timelineHooks(input: PluginInput, options?: PluginOptions): Hook
       if (scheduled >= 50) continue
       const loaded = stateFor(sessionID)
       if (loaded.root === false) continue
+      if (
+        typeof loaded.pendingMessageID === "string" &&
+        loaded.pendingMessageID.length > 0 &&
+        typeof loaded.cursor?.messageID === "string" &&
+        loaded.cursor.messageID.length > 0 &&
+        loaded.pendingMessageID <= loaded.cursor.messageID
+      ) {
+        loaded.pending = false
+        loaded.pendingMessageID = undefined
+        loaded.failures = 0
+        loaded.nextAttemptAt = undefined
+        persist(sessionID, loaded)
+        continue
+      }
       schedule(sessionID, loaded)
       scheduled++
     }
@@ -742,7 +786,7 @@ export function timelineHooks(input: PluginInput, options?: PluginOptions): Hook
             if (!id) return
             if (owned.has(id)) return
             const role = event.properties.info?.role
-            if (role === "user" || role === "assistant") note(id)
+            if (role === "user" || role === "assistant") note(id, event.properties.info?.id)
             return
           }
           case "message.part.updated": {
@@ -750,7 +794,7 @@ export function timelineHooks(input: PluginInput, options?: PluginOptions): Hook
             if (!id) return
             if (owned.has(id)) return
             const type = event.properties.part?.type
-            if (type === "text" || type === "tool") note(id)
+            if (type === "text" || type === "tool") note(id, event.properties.part?.messageID)
             return
           }
            case "session.created": {

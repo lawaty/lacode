@@ -9,7 +9,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
-import { applyScanBench, buildPool, computeScanBench, coolingPoolMembers, degradedRetryDelay, degradedRetryPlan, FALLBACK_MARKER, poolSlotCount, renderTimerUnits, scanBenchFile, scheduleRetry, scheduleRetrySoon, shouldKeepPool } from "../scripts/refresh-pool.mjs"
+import { applyScanBench, buildPool, bumpCanaryAttempts, canaryBackoffSeconds, canaryRetryFile, computeScanBench, coolingPoolMembers, degradedRetryDelay, degradedRetryPlan, FALLBACK_MARKER, poolSlotCount, readCanaryAttempts, renderTimerUnits, resetCanaryAttempts, scanBenchFile, scheduleRetry, scheduleRetrySoon, shouldKeepPool, updateCanaryAttempts } from "../scripts/refresh-pool.mjs"
 
 const NOW = new Date("2026-11-06T12:00:00.000Z")
 const GENERATED = "2026-11-06T03:41:14.089Z"
@@ -627,11 +627,148 @@ test("degradedRetryPlan stops on a healthy canary but keeps the bounded cadence"
   assert.equal(degradedRetryPlan({ retry: future, now, printOnly: true }).schedule, false)
 })
 
-test("coolingPoolMembers returns only pool members with a cooling record", () => {
+test("canaryBackoffSeconds backs off 15 -> 30 -> 60 -> 120 minutes and never exceeds the cap", () => {
+  assert.equal(canaryBackoffSeconds(1), 15 * 60, "first failure: 15 minutes")
+  assert.equal(canaryBackoffSeconds(2), 30 * 60, "second failure: 30 minutes")
+  assert.equal(canaryBackoffSeconds(3), 60 * 60, "third failure: 60 minutes")
+  assert.equal(canaryBackoffSeconds(4), 120 * 60, "fourth failure: 120 minutes")
+  assert.equal(canaryBackoffSeconds(5), 120 * 60, "attempts beyond 4 stay at the cap")
+  assert.equal(canaryBackoffSeconds(100), 120 * 60, "the cap is never exceeded")
+  assert.equal(canaryBackoffSeconds(0), 15 * 60, "non-positive attempts are treated as 1")
+  assert.equal(canaryBackoffSeconds(1, 900, 1800), 900, "a lower cap is honoured")
+})
+
+test("degradedRetryPlan applies the canary backoff for attempts 1..4 with jitter 0", () => {
+  const now = Date.parse("2026-11-10T12:00:00.000Z")
+  // A reset far in the future falls back to the cadence (900s), so the backoff
+  // dominates for every attempt >= 1.
+  const retry = { after: "2026-11-10T18:00:00.000Z", models: ["openrouter/x:free"] }
+  assert.deepEqual(
+    degradedRetryPlan({ canary: true, canaryStands: false, retry, now, jitter: 0, attempts: 1 }),
+    { schedule: true, seconds: 15 * 60 },
+  )
+  assert.deepEqual(
+    degradedRetryPlan({ canary: true, canaryStands: false, retry, now, jitter: 0, attempts: 2 }),
+    { schedule: true, seconds: 30 * 60 },
+  )
+  assert.deepEqual(
+    degradedRetryPlan({ canary: true, canaryStands: false, retry, now, jitter: 0, attempts: 3 }),
+    { schedule: true, seconds: 60 * 60 },
+  )
+  assert.deepEqual(
+    degradedRetryPlan({ canary: true, canaryStands: false, retry, now, jitter: 0, attempts: 4 }),
+    { schedule: true, seconds: 120 * 60 },
+  )
+  assert.deepEqual(
+    degradedRetryPlan({ canary: true, canaryStands: false, retry, now, jitter: 0, attempts: 5 }),
+    { schedule: true, seconds: 120 * 60 },
+    "attempts beyond 4 stay at the cap",
+  )
+  // A non-canary run honours the reset / cadence directly (no backoff).
+  assert.deepEqual(
+    degradedRetryPlan({ canary: false, canaryStands: false, retry, now, jitter: 0, attempts: 4 }),
+    { schedule: true, seconds: 15 * 60 },
+  )
+})
+
+test("read/bump/resetCanaryAttempts round-trip in a temp directory", () => {
+  const dir = mkdtempSync(join(tmpdir(), "refresh-pool-canary-attempts-"))
+  try {
+    // Missing file -> 0.
+    assert.equal(readCanaryAttempts(dir), 0)
+    assert.equal(!existsSync(canaryRetryFile(dir)), true)
+
+    // Invalid JSON -> 0.
+    writeFileSync(canaryRetryFile(dir), "not json")
+    assert.equal(readCanaryAttempts(dir), 0)
+
+    // Invalid shape (attempts not a number) -> 0.
+    writeFileSync(canaryRetryFile(dir), JSON.stringify({ attempts: "nope" }))
+    assert.equal(readCanaryAttempts(dir), 0)
+
+    // Negative attempts -> 0.
+    writeFileSync(canaryRetryFile(dir), JSON.stringify({ attempts: -3 }))
+    assert.equal(readCanaryAttempts(dir), 0)
+
+    // Bump from missing -> 1, then 2, then 3.
+    assert.equal(bumpCanaryAttempts(dir), 1)
+    assert.equal(bumpCanaryAttempts(dir), 2)
+    assert.equal(bumpCanaryAttempts(dir), 3)
+    const record = JSON.parse(readFileSync(canaryRetryFile(dir), "utf8"))
+    assert.deepEqual(record.attempts, 3)
+    assert.equal(Number.isFinite(record.updatedAt), true, "updatedAt is a timestamp")
+
+    // Reading back reports the current count.
+    assert.equal(readCanaryAttempts(dir), 3)
+
+    // Reset removes the file and subsequent reads return 0.
+    resetCanaryAttempts(dir)
+    assert.equal(!existsSync(canaryRetryFile(dir)), true, "reset removes the file")
+    assert.equal(readCanaryAttempts(dir), 0, "after reset reads as 0")
+
+    // Bump after reset starts again at 1.
+    assert.equal(bumpCanaryAttempts(dir), 1)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("updateCanaryAttempts resets stale healthy state and bumps only real failed canaries", () => {
+  const dir = mkdtempSync(join(tmpdir(), "refresh-pool-canary-state-"))
+  try {
+    // Healthy canary resets stale over-backoff even when scores.retry is absent.
+    writeFileSync(canaryRetryFile(dir), JSON.stringify({ attempts: 4, updatedAt: 1 }))
+    assert.equal(updateCanaryAttempts({ canary: true, canaryStands: true, hasRetry: false }, dir), 0)
+    assert.equal(readCanaryAttempts(dir), 0, "healthy canary clears stale attempts")
+
+    // Failed canary with a real retry bumps 1 -> 2.
+    assert.equal(updateCanaryAttempts({ canary: true, canaryStands: false, hasRetry: true }, dir), 1)
+    assert.equal(updateCanaryAttempts({ canary: true, canaryStands: false, hasRetry: true }, dir), 2)
+
+    // --no-retry failed canary does not bump.
+    assert.equal(updateCanaryAttempts({ canary: true, canaryStands: false, hasRetry: true, noRetry: true }, dir), 2)
+
+    // Healthy full scan (canary=false, hasRetry=false) resets stale state.
+    writeFileSync(canaryRetryFile(dir), JSON.stringify({ attempts: 4, updatedAt: 1 }))
+    assert.equal(updateCanaryAttempts({ canary: false, hasRetry: false }, dir), 0)
+    assert.equal(readCanaryAttempts(dir), 0, "healthy full scan clears stale attempts")
+
+    // --print-only never changes state.
+    writeFileSync(canaryRetryFile(dir), JSON.stringify({ attempts: 3, updatedAt: 1 }))
+    assert.equal(updateCanaryAttempts({ canary: true, canaryStands: true, hasRetry: false, printOnly: true }, dir), 3)
+    assert.equal(readCanaryAttempts(dir), 3, "print-only leaves attempts unchanged")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("coolingPoolMembers returns only pool members with a cooling record ready to recheck", () => {
   const dir = mkdtempSync(join(tmpdir(), "refresh-pool-cooling-"))
   const pool = "opencode-go/a  4\nopencode-go/b  4\nopencode/zen  2  b:opencode\n"
-  writeFileSync(join(dir, scanBenchFile("opencode-go/b")), JSON.stringify({ model: "opencode-go/b", until: Date.now() + 1000, reason: "rate-limited" }))
-  assert.deepEqual(coolingPoolMembers(pool, dir), ["opencode-go/b"])
+  const now = Date.parse("2026-11-06T12:00:00.000Z")
+  writeFileSync(
+    join(dir, scanBenchFile("opencode-go/b")),
+    JSON.stringify({ model: "opencode-go/b", until: "2026-11-06T11:00:00.000Z", reason: "rate-limited" }),
+  )
+  assert.deepEqual(coolingPoolMembers(pool, dir, now), ["opencode-go/b"])
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test("coolingPoolMembers skips future, keeps past/missing/invalid until, and ignores missing files", () => {
+  const dir = mkdtempSync(join(tmpdir(), "refresh-pool-cooling-until-"))
+  const pool = [
+    "opencode-go/future  4",
+    "opencode-go/past  4",
+    "opencode-go/missing  4",
+    "opencode-go/invalid  4",
+    "opencode-go/nofile  4",
+  ].join("\n")
+  const now = Date.parse("2026-11-06T12:00:00.000Z")
+  writeFileSync(join(dir, scanBenchFile("opencode-go/future")), JSON.stringify({ model: "opencode-go/future", until: "2026-11-06T12:00:01.000Z" }))
+  writeFileSync(join(dir, scanBenchFile("opencode-go/past")), JSON.stringify({ model: "opencode-go/past", until: "2026-11-06T11:59:59.000Z" }))
+  writeFileSync(join(dir, scanBenchFile("opencode-go/missing")), JSON.stringify({ model: "opencode-go/missing", reason: "rate-limited" }))
+  writeFileSync(join(dir, scanBenchFile("opencode-go/invalid")), JSON.stringify({ model: "opencode-go/invalid", until: "not-a-date" }))
+  assert.deepEqual(coolingPoolMembers(pool, dir, now), ["opencode-go/past", "opencode-go/missing", "opencode-go/invalid"])
   rmSync(dir, { recursive: true, force: true })
 })
 

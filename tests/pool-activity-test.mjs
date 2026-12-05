@@ -39,3 +39,10 @@ test("shouldWakeProbe fires once after the idle window", () => {
   assert.equal(shouldWakeProbe(GATE, NOW - 1, NOW), false)
   assert.equal(shouldWakeProbe(0, 0, NOW), false, "0 disables the gate")
 })
+
+test("shouldWakeProbe respects probeMs", () => {
+  assert.equal(shouldWakeProbe(GATE, 0, NOW, 0), false, "probeMs 0 disables even after cold start")
+  assert.equal(shouldWakeProbe(GATE, NOW - GATE - 1, NOW, 0), false, "probeMs 0 disables even after idle window")
+  assert.equal(shouldWakeProbe(GATE, NOW - GATE - 1, NOW, 1), true, "positive probeMs still fires once after idle window")
+  assert.equal(shouldWakeProbe(GATE, NOW - GATE, NOW, 1), false, "positive probeMs still respects idle window")
+})

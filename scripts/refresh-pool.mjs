@@ -306,11 +306,24 @@ export const scanBenchDir = (home = HOME) => join(home, ".local", "share", "open
 export const scanBenchFile = (model) => `limit.${String(model).replace(/[^a-zA-Z0-9._-]/g, "__")}.json`
 
 /** Pool members that currently carry a cooling record. A recheck probes only
- * these: probing a healthy member would spend a working model for nothing. */
-export function coolingPoolMembers(poolText, dir = scanBenchDir()) {
+ * these: probing a healthy member would spend a working model for nothing.
+ * A record whose `until` is still in the future is skipped (the model is still
+ * cooling on its own clock); missing/invalid/past `until` means recheck it. */
+export function coolingPoolMembers(poolText, dir = scanBenchDir(), now = Date.now()) {
   return parsePoolSlots(poolText)
     .map((slot) => slot.model)
-    .filter((model) => existsSync(join(dir, scanBenchFile(model))))
+    .filter((model) => {
+      const path = join(dir, scanBenchFile(model))
+      if (!existsSync(path)) return false
+      try {
+        const rec = JSON.parse(readFileSync(path, "utf8"))
+        const until = typeof rec?.until === "number" ? rec.until : Date.parse(rec?.until)
+        if (!Number.isFinite(until)) return true
+        return until <= now
+      } catch {
+        return true
+      }
+    })
 }
 
 /**
@@ -431,6 +444,62 @@ export function shouldKeepPool({ currentPoolText, newSlots }) {
 }
 
 /**
+ * Persistent canary attempt state. A failed canary backs off 15 -> 30 -> 60 ->
+ * 120 minutes across retries; a healthy canary (or no retry) resets it. The
+ * record lives in the scan bench dir so it survives between the 12-hourly
+ * refresh and its degraded retries.
+ */
+export const canaryRetryFile = (dir = scanBenchDir()) => join(dir, "canary-retry.json")
+
+export function readCanaryAttempts(dir = scanBenchDir()) {
+  try {
+    const rec = JSON.parse(readFileSync(canaryRetryFile(dir), "utf8"))
+    const attempts = Number(rec?.attempts)
+    return Number.isFinite(attempts) && attempts >= 0 ? Math.floor(attempts) : 0
+  } catch {
+    return 0
+  }
+}
+
+export function bumpCanaryAttempts(dir = scanBenchDir()) {
+  const attempts = readCanaryAttempts(dir) + 1
+  const record = { attempts, updatedAt: Date.now() }
+  try {
+    mkdirSync(dir, { recursive: true })
+  } catch {}
+  writeFileSync(canaryRetryFile(dir), JSON.stringify(record), "utf8")
+  return attempts
+}
+
+export function resetCanaryAttempts(dir = scanBenchDir()) {
+  rmSync(canaryRetryFile(dir), { force: true })
+}
+
+export function updateCanaryAttempts(
+  { canary = false, canaryStands = false, hasRetry = false, printOnly = false, noRetry = false } = {},
+  dir = scanBenchDir(),
+) {
+  if (printOnly) return readCanaryAttempts(dir)
+  if (canary) {
+    if (canaryStands) {
+      resetCanaryAttempts(dir)
+      return 0
+    }
+    if (!noRetry && hasRetry) return bumpCanaryAttempts(dir)
+    return readCanaryAttempts(dir)
+  }
+  if (!hasRetry) {
+    resetCanaryAttempts(dir)
+    return 0
+  }
+  return readCanaryAttempts(dir)
+}
+
+export function canaryBackoffSeconds(attempts, base = DEGRADED_RETRY_S, cap = 120 * 60) {
+  return Math.min(base * 2 ** Math.min(Math.max(attempts, 1) - 1, 3), cap)
+}
+
+/**
  * How long until the next degraded look. A sooner provider-stated reset is
  * honoured, but the wait is otherwise the degraded cadence: models sometimes
  * recover before their stated window, so we keep looking — just not every five
@@ -513,11 +582,18 @@ export function degradedRetryPlan({
   jitter = 0,
   printOnly = false,
   noRetry = false,
+  attempts = 1,
 } = {}) {
   if (printOnly || noRetry || !retry) return { schedule: false, reason: "no retry" }
   if (canary && canaryStands) return { schedule: false, reason: "canary healthy; back to the 12-hour cadence" }
   const extra = jitter > 0 ? Math.floor(Math.random() * (jitter + 1)) : 0
-  return { schedule: true, seconds: Math.min(degradedRetryDelay(retry, now, cadence) + extra, MAX_RETRY_DELAY_S) }
+  // The canary backoff (15 -> 30 -> 60 -> 120 minutes) only applies to canary
+  // rechecks; a plain refresh honours the provider reset / cadence directly.
+  const backoff = canary ? canaryBackoffSeconds(attempts) : 0
+  return {
+    schedule: true,
+    seconds: Math.min(Math.max(backoff, degradedRetryDelay(retry, now, cadence)) + extra, MAX_RETRY_DELAY_S),
+  }
 }
 
 export function renderTimerUnits(input = {}) {
@@ -673,6 +749,7 @@ async function main() {
   const currentPoolText = readTextFile(poolPath)
   const canary = argv.includes("--canary")
   let canaryStands = false
+  let canaryAttempts = 1
 
   // Live status is a hint, never a verdict. Gating services that report down
   // or degraded only reorder probes (sick providers last) so they cannot eat
@@ -809,6 +886,17 @@ async function main() {
     }
   }
 
+  // Canary backoff state: a healthy canary resets even when scores.retry is
+  // absent, a healthy full scan resets stale state, and a failed canary bumps
+  // only when a degraded retry is actually going to be scheduled.
+  canaryAttempts = updateCanaryAttempts({
+    canary,
+    canaryStands,
+    hasRetry: Boolean(scores.retry),
+    printOnly,
+    noRetry,
+  })
+
   const retryPlan = degradedRetryPlan({
     canary,
     canaryStands,
@@ -818,6 +906,7 @@ async function main() {
     jitter: retryJitter,
     printOnly,
     noRetry,
+    attempts: canaryAttempts,
   })
   if (retryPlan.schedule) {
     const scheduled = scheduleRetrySoon(retryPlan.seconds)

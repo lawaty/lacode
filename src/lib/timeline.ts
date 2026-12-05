@@ -14,6 +14,7 @@ export type TimelinePersistedState = {
   failures: number
   pending: boolean
   nextAttemptAt?: number
+  pendingMessageID?: string
   updatedAt: number
 }
 export type TimelinePart = {
@@ -228,6 +229,10 @@ function normalizePersistedState(raw: unknown): TimelinePersistedState {
     typeof obj.nextAttemptAt === "number" && Number.isFinite(obj.nextAttemptAt) && obj.nextAttemptAt > 0
       ? obj.nextAttemptAt
       : undefined
+  const pendingMessageID =
+    typeof obj.pendingMessageID === "string" && obj.pendingMessageID.length > 0
+      ? obj.pendingMessageID
+      : undefined
   const updatedAt =
     typeof obj.updatedAt === "number" && Number.isFinite(obj.updatedAt) ? obj.updatedAt : Date.now()
   const state: TimelinePersistedState = {
@@ -238,6 +243,7 @@ function normalizePersistedState(raw: unknown): TimelinePersistedState {
   }
   if (cursor) state.cursor = cursor
   if (nextAttemptAt !== undefined) state.nextAttemptAt = nextAttemptAt
+  if (pendingMessageID !== undefined) state.pendingMessageID = pendingMessageID
   return state
 }
 
