@@ -158,4 +158,47 @@ test("a completed run applies the lifecycle, validates, reports and never rewrit
   const prompt = stub.prompts[0].body.parts[0].text
   assert.ok(prompt.includes("[binding|provisional|disputed]"), prompt)
   assert.ok(prompt.includes("drift pass"), prompt)
+  assert.ok(prompt.includes("vocab.md"), prompt)
+  assert.ok(prompt.includes("ensure"), prompt)
+})
+
+test("bootstrap prompt includes vocab.md creation wording", async () => {
+  const root = scratch("map-plugin-proj-")
+  const stub = stubInput({ sessions: { root: { id: "root", title: "main" } }, directory: root })
+  const home = scratch("map-plugin-home-")
+  const hooks = await withHome(home, () => contextAutoUpdateHooks(stub.input, { modelsFile: PRESET }))
+
+  await hooks.event({ event: { type: "file.edited", properties: { file: "src/app.ts" } } })
+  await hooks.event({ event: { type: "session.idle", properties: { sessionID: "root" } } })
+  await settle(150)
+
+  assert.equal(stub.prompts.length, 1)
+  const prompt = stub.prompts[0].body.parts[0].text
+  assert.ok(prompt.includes("Bootstrap the repository context map"), prompt)
+  assert.ok(prompt.includes("five navigation files within their line budgets"), prompt)
+  assert.ok(prompt.includes("create `.opencode/context/vocab.md`"), prompt)
+  assert.ok(prompt.includes("at most 40 `- term` lines"), prompt)
+})
+
+test("update prompt includes vocab ensure/refresh wording", async () => {
+  const root = scratch("map-plugin-proj-")
+  const map = join(root, ".opencode", "context")
+  mkdirSync(map, { recursive: true })
+  for (const [name, text] of Object.entries(validMap())) writeFileSync(join(map, name), text)
+  const stub = stubInput({ sessions: { root: { id: "root", title: "main" } }, directory: root })
+  const home = scratch("map-plugin-home-")
+  const hooks = await withHome(home, () => contextAutoUpdateHooks(stub.input, { modelsFile: PRESET }))
+
+  await hooks.event({ event: { type: "file.edited", properties: { file: "src/app.ts" } } })
+  await hooks.event({ event: { type: "session.idle", properties: { sessionID: "root" } } })
+  await settle(150)
+
+  assert.equal(stub.prompts.length, 1)
+  const prompt = stub.prompts[0].body.parts[0].text
+  assert.ok(prompt.includes("Incremental context update"), prompt)
+  assert.ok(prompt.includes("Update a navigation context file only if"), prompt)
+  assert.ok(prompt.includes("ensure `.opencode/context/vocab.md` exists"), prompt)
+  assert.ok(prompt.includes("create it if missing"), prompt)
+  assert.ok(prompt.includes("refresh it only when project terminology or names changed"), prompt)
+  assert.ok(prompt.includes("vocab is already current"), prompt)
 })

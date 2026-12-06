@@ -25,7 +25,7 @@ is also on disk at `node_modules/@lawaty/lacode/CHANGELOG.md`.
 | --- | --- |
 | Weighted model pool | An expensive main model burns through its quota doing file listing. |
 | Per-model cooldowns and failover | A provider rate-limits mid-session and the whole thing hard-fails, while other providers sit idle. |
-| Secondary pool | Every primary slot is cooling, so work fails even though other providers still have quota. |
+| Ordered fallback slots | Earlier slots are cooling or full, so later slots in the same ordered list (plus an optional approval-gated paid last resort) absorb the work. |
 | Pool refresh resilience | A reboot, a scan timeout or a provider outage used to bench slots and shrink the pool, so a cold start began degraded. |
 | Idle-host probe gate | An idle machine kept re-probing cooling models and spending quota for nothing. |
 | Deduplicated gateway scans | Gateway aliases mirror the same catalogue, so a refresh paid to scan the same models several times. |
@@ -167,7 +167,7 @@ option is optional:
 | `idleGateMs` | `900000` | The periodic cooldown probe runs only while a real session was active this recently. `0` removes the gate. An idle host does not re-probe cooling models; the first activity after the window triggers one pass. |
 | `selfUpdate` | `true` | Check for a newer release at most once per ~6h and install it in the background; it applies on the next opencode start. `false` — or `LACODE_NO_SELFUPDATE=1` — turns the check off. |
 | `feedbackHint` | `true` | Show the one-time feedback note on the first interactive run. `false` — or `LACODE_NO_FEEDBACK_HINT=1` — turns it off. The flag lives in `~/.local/share/opencode/lacode/feedback.json`; nothing is sent anywhere. |
-| `promptCritique` | `false` | Opt-in (beta): prepend a critique instruction to primary and planner agent prompts (`build`, `plan`, and any user-defined `basic`/`expert`). Subagents and pooled variants are untouched. |
+| `promptCritique` | `false` | Opt-in (beta): prepend a critique instruction to primary, reviewer, and planner agent prompts (`build`, `plan`, `review`, and any user-defined `basic`/`expert`). Subagents and pooled variants are untouched. |
 | `sound` | `true` | Play a short tone with each notification, one per outcome, so you can tell a finished session from a question or a permission prompt without reading the popup. It is opt-out: `false` — or `LACODE_SOUND=0` (`false`, `off`, `no` work too, and beat the option) — turns the sound off, and anything else, a typo included, leaves it on. |
 | `omniroute` | — | Optional [OmniRoute](docs/OMNIROUTE.md) gateway integration. Absent or `{ enabled: false }` changes nothing. |
 | `contextAutoUpdate` | `true` | Automatic context-map refresh when a session that edited files goes idle. `false` turns the automatic update off; the `/context-init` and `/context-update` commands still work. |
@@ -261,9 +261,10 @@ is coerced to its base and routed by the pool, so naming one cannot pin a
 provider or skip ordered slot filling.
 
 Alongside them are two non-pooled primary agents. `review` is a process-only
-agent for large changes: it groups the unstaged files into features, walks them
-one at a time, cites the map's `[binding]` rules, and stages only on your
-explicit approval; there is no CLI, no log, and no persisted state. `ykb` is a
+agent for large changes: it groups the unapproved files into features, walks them
+one at a time, cites the map's `[binding]` rules, and never stages — you approve
+by staging, so a staged file is approved and anything else is not; there is no
+CLI, no log, and no persisted state. `ykb` is a
 visible `build` variant that asks nothing and is meant for unattended runs — it
 cannot ask questions (`question` denied), delegates exploration to the pool
 (direct `read`, `glob`, `grep` and `list` are denied), keeps `edit`, `bash`, web
@@ -286,19 +287,26 @@ window. `tpm:<tokens/min>` is a token-rate budget — effective capacity is the
 smaller of `c:` and `tpm:`, and a slot below the 20,000-token/minute minimum is
 dropped with a warning. `notify:on` / `notify:off` gates only the "slot
 re-admitted" desktop notice, not routing or status. In `pool.txt`, a header line
-`# exclude-provider: name[,name]` keeps a provider out of probing, the primary
-selection, the secondary pool and retention; it survives refresh until you
+`# exclude-provider: name[,name]` keeps a provider out of probing, selection and
+retention; it survives refresh until you
 delete the line. The surrounding detail is in
 [docs/CONFIGURATION.md](docs/CONFIGURATION.md#pool-preset-resolution) and
 [presets/README.md](presets/README.md).
 
-A pool file may also declare a **secondary (fallback) pool**: a line that is
-exactly `# --- fallback ---` (or `[fallback]`) followed by more slots in
-`pool.txt`, or a `fallbackSlots` array in JSON. Those slots are used only when
-every primary slot is unavailable — they are not overflow capacity. A secondary
-slot that shares a quota bucket or model with a primary slot is dropped with a
-warning, so one provider limit cannot bench both pools. `pool_status` tags them
-`[fallback]`.
+The pool is **one ordered list**: a later slot is the implicit fallback for the
+ones before it and is used only when every earlier usable slot is at its weight.
+A legacy `# --- fallback ---` (or `[fallback]`) marker in `pool.txt`, or a
+`fallbackSlots` array in JSON, is still accepted: the marker is ignored and its
+entries are folded onto the tail of the same ordered list.
+
+The refresh caps a **shared provider** (Google, Groq, Cloudflare, …) at two
+slots, because its free models spend one quota window; `opencode-go` and
+`openrouter` are treated as per-model and are not capped. Set `paidReserve: true`
+in the plugin options to add one weight-2 paid opencode-go last resort: the
+cheapest eligible model is chosen from the catalogue, auto-rewired when the
+cheapest changes, and used only when no free slot is routable and after the
+native approval dialog. It is off by default, so nothing is spent unless you
+enable it.
 
 A model that rate-limits or runs out of quota is benched until its window ends,
 so one sick provider does not take the pool with it.
@@ -318,7 +326,7 @@ nothing at all.
 
 The pool works with any opencode provider: put any `provider/model-id` slots in
 `pool.txt`/`pool.json`. The bundled preset is only an example; if it or the
-built-in fallback resolves and none of its providers is configured, LaCode logs
+built-in default resolves and none of its providers is configured, LaCode logs
 one warning (naming the configured providers and pointing at
 `~/.config/lacode/pool.txt` or the `models` option) instead of silently routing
 to models you did not choose.
@@ -408,9 +416,11 @@ the directory).
 ### `review`
 
 Select `review` as the primary agent for a large mixed change. It groups the
-unstaged files into features, walks them one at a time, may fix findings only
-when you explicitly ask it to, never edits the context map or `AGENTS.md`, and
-leaves fixes unstaged for approval. See [docs/REVIEW.md](docs/REVIEW.md).
+unapproved files into features, walks them one at a time, may fix findings only
+when you ask it to, never edits the context map or `AGENTS.md`, and never stages
+or runs `git add` — you approve by staging, so a staged file is approved and
+anything else is not. The agent keeps the session todo list updated automatically
+and ends each reply with a `Next step:` line. See [docs/REVIEW.md](docs/REVIEW.md).
 
 ## Vocabulary-aware dictation rewrite
 
@@ -521,7 +531,7 @@ only writer.
 ## Prompt critique (beta)
 
 Off by default, and the default changes nothing. Set `promptCritique: true` on the
-LaCode plugin entry and the primary and planner agents — `build`, `plan`, and any
+LaCode plugin entry and the primary, reviewer, and planner agents — `build`, `plan`, `review`, and any
 user-defined `basic` or `expert` — get a short instruction prepended to their
 prompts. It makes the agent weigh the request against broad software-engineering
 knowledge, name a materially better design, stack, tool, or decision in one or two

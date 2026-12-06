@@ -209,18 +209,17 @@ housekeeping by code, applied after a run and then audited.
 ## One writer
 
 Only `context` writes the map. Every other agent is told never to edit
-it, and to say in its final report if its work revealed something that belongs
-in there. The cartographer, in turn, is denied permission to write anything
-outside the map — not by convention, but by an `edit` rule that allows
-`.opencode/context/**` and nothing else.
+it, and that the cartographer updates it automatically after file changes, so
+it does not report map findings to the user. The cartographer, in turn, is
+denied permission to write anything outside the map — not by convention, but
+by an `edit` rule that allows `.opencode/context/**` and nothing else.
 
 The rule runs in both directions. The agents that *could* write anywhere else in
 the repository — the root `build` agent and both implement tiers — carry the
 mirror image of the cartographer's grant: `"*": "allow"` followed by a `deny` on
 `.opencode/context/**`, so they edit everything except the map. Enforcement is
 two mechanisms at once, and both are load-bearing: the injected instruction
-naming the one writer, and the permission rule — a permission denial tells an
-agent nothing about what it should have done instead.
+naming the one writer, and the permission rule.
 
 This exists because two writers produce a map that is neither current nor
 trustworthy. Concurrent sessions rewriting the same files produce

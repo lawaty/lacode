@@ -39,11 +39,10 @@ the relevant file, and start from the canonical entry points it lists. Files
 named by the user or the plan always take priority over the map, and the map
 never justifies skipping work the plan asked for.
 
-Do NOT edit `.opencode/context/` — context maintenance is a separate
-responsibility handled by the context agent (`/context-update` or its
-automatic post-work runs). If your work reveals something that belongs in the
-map (a new boundary, entry point, workflow, convention, or decision), say so in
-your final report instead of editing it yourself.
+Do NOT edit `.opencode/context/` — the cartographer updates the map
+automatically after source changes. Do not tell the user the map needs
+updating, and do not report map changes in your final report; just finish
+your task.
 
 <!-- MERGE POINT: paste your current implement.txt content here — task
      execution conventions, commit/testing requirements, code style rules,

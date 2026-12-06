@@ -7,6 +7,20 @@ All notable changes to LaCode are recorded here. The format follows
 Versions come from git release commits; the npm version is bumped in the same
 commit as the changelog entry it describes.
 
+## [2.8.0-beta.4] — one ordered pool list, paid last resort, vocab map (2026-12-06)
+
+### Added
+
+- `paidReserve` approval-gated paid last resort (cheapest paid opencode-go, contributors included, weight-2 `lastresort` slot, default off); `injectedSlotCount` guard (routing only startup-registered variants; growth needs a restart); `vocab.md` context-map support.
+
+### Changed
+
+- Pool is one ordered list (legacy fallback markers folded to the tail with a deprecation warning); provider caps keyed on window shape (opencode-go + openrouter per-model/uncapped; all other providers shared, max 2); 10-slot pool; 20k learned-TPM floor; review agent never stages changes; prompt-critique includes review.
+
+### Fixed
+
+- Canary no longer probes the paid reserve; `--probe-models` preserves the `paidReserve` block; `readPaidReserve` fails closed on malformed JSONC; status text says FULL = at ceiling; README no longer says "Secondary pool".
+
 ## [2.8.0-beta.3] — timeline backoff and cooldown probe healing (2026-12-05)
 
 ### Fixed
@@ -1518,7 +1532,8 @@ experimental; `latest` remains 0.4.2.
 
 - First published release: pooled subagents over a shared set of models.
 
-[Unreleased]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.3...HEAD
+[Unreleased]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.4...HEAD
+[2.8.0-beta.4]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.3...v2.8.0-beta.4
 [2.8.0-beta.3]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.2...v2.8.0-beta.3
 [2.8.0-beta.2]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.1...v2.8.0-beta.2
 [2.8.0-beta.1]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.0...v2.8.0-beta.1

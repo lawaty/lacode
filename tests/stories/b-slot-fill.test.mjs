@@ -41,7 +41,7 @@ const bootPool = async (slots, id, options = {}) => {
   return { stub, dir, hooks, cfg, models: slots.map((s) => s.model) }
 }
 
-/** Boot a pool with a primary table and a fallback section. */
+/** Boot a pool with a primary table plus trailing legacy fallback slots. */
 const bootPoolWithFallback = async (slots, fallbackSlots, id) => {
   const stub = stubInput()
   const dir = scratch()
@@ -227,24 +227,25 @@ test("[US-5] the flat slot format parses ceil: and rejects a ceiling below the w
   assert.equal(pool.slotCeiling(slots[1]), 4, "an ignored ceiling falls back to the weight")
 })
 
-test("[US-5] the fallback section is used only when every primary slot is unavailable", async () => {
+test("[US-5] a legacy fallback section is folded into the ordered tail", async () => {
   const primary = [{ model: "primary/a", weight: 1 }]
   const fallbackSlots = [{ model: "fallback/x", weight: 1 }]
   const { hooks } = await bootPoolWithFallback(primary, fallbackSlots, "slot-fill-fallback")
 
-  // Primary is usable: overflow stays in the primary, it never reaches the fallback.
+  // The whole list is ordered: the tail is used as soon as the earlier slot is
+  // at its weight, which is the implicit fallback.
   assert.equal(await spawnExplore(hooks, "fb-0"), "explore-1")
-  assert.equal(await spawnExplore(hooks, "fb-1"), "explore-1", "overflow must not use the fallback while the primary is usable")
+  assert.equal(await spawnExplore(hooks, "fb-1"), "explore-2", "the trailing slot is the implicit fallback once the head is at its weight")
 
-  // Cool the only primary slot: now the fallback is the only routable model.
+  // Cool the earlier slot: the trailing slot keeps routing.
   await emit(hooks, "message.updated", {
     info: { role: "assistant", providerID: "primary", modelID: "a", error: { message: "Endpoint is unavailable" } },
   })
-  assert.equal(await spawnExplore(hooks, "fb-2"), "explore-2", "the fallback must route when no primary slot is usable")
+  assert.equal(await spawnExplore(hooks, "fb-2"), "explore-2", "the trailing slot routes when the earlier slot is unusable")
   await hooks.dispose()
 })
 
-test("[US-5] a fallback slot sharing a limit window with the primary is dropped", () => {
+test("[US-5] legacy fallbackSlots are kept in order, not deduplicated by bucket", () => {
   const { slots, problems } = pool.parseSlots(
     {
       slots: [{ model: "opencode/a", weight: 1, bucket: "opencode" }],
@@ -255,17 +256,71 @@ test("[US-5] a fallback slot sharing a limit window with the primary is dropped"
     },
     "test",
   )
-  assert.deepEqual(slots.map((slot) => slot.model), ["opencode/a", "other/c"])
-  assert.equal(slots[1].fallback, true)
-  assert.ok(problems.some((problem) => /shares a limit window/.test(problem)), `expected a warning, got ${problems}`)
+  assert.deepEqual(slots.map((slot) => slot.model), ["opencode/a", "opencode/b", "other/c"])
+  assert.equal(slots.some((slot) => slot.fallback), false)
+  assert.ok(problems.some((problem) => /fallbackSlots.*deprecated/.test(problem)), `expected a deprecation warning, got ${problems}`)
 })
 
-test("[US-5] the flat pool file switches to fallback slots at the marker", () => {
-  const { slots } = pool.parseTextSlots("primary/a  1\n# --- fallback ---\nother/x  1  ceil:2\n", "test")
+test("[US-5] the flat pool file folds a legacy marker into one ordered list", () => {
+  const { slots, problems } = pool.parseTextSlots("primary/a  1\n# --- fallback ---\nother/x  1  ceil:2\n", "test")
   assert.deepEqual(slots.map((slot) => slot.model), ["primary/a", "other/x"])
   assert.equal(slots[0].fallback, undefined)
-  assert.equal(slots[1].fallback, true)
+  assert.equal(slots[1].fallback, undefined)
   assert.equal(slots[1].ceiling, 2)
+  assert.ok(problems.some((problem) => /fallback ---.*deprecated/i.test(problem)), `expected a deprecation warning, got ${problems}`)
+})
+
+// ---------------------------------------------------------------------------
+// US-5 — paid last resort (approval-gated)
+// ---------------------------------------------------------------------------
+
+const paidSlots = [
+  { model: "free/a", weight: 1 },
+  { model: "free/b", weight: 1 },
+  { model: "paid/x", weight: 2, lastResort: true },
+]
+
+const coolAll = async (hooks, pairs) => {
+  for (const [providerID, modelID] of pairs) {
+    await emit(hooks, "message.updated", {
+      info: { role: "assistant", providerID, modelID, error: { message: "Endpoint is unavailable" } },
+    })
+  }
+}
+
+test("[US-5] a paid last-resort slot is never used for normal routing or overflow", async () => {
+  const { hooks } = await bootPool(paidSlots, "paid-partition", { paidReserve: true })
+  assert.deepEqual(await burst(hooks, 2), ["explore-1", "explore-2"], "normal slots fill first")
+  assert.notEqual(await spawnExplore(hooks, "overflow"), "explore-paid", "overflow must stay in the free pool")
+  await hooks.dispose()
+})
+
+test("[US-5] a paid last-resort slot is used only when every free slot is unusable", async () => {
+  const { hooks, cfg } = await bootPool(paidSlots, "paid-only-when-empty", { paidReserve: true })
+  assert.equal(cfg.agent["explore-paid"].model, "paid/x", "the paid variant is bound to the reserve model")
+  // Permission "ask" is appended LAST so it wins in last-match-wins task tables (gates native approval dialog).
+  const taskPerm = cfg.agent["build"].permission.task
+  assert.equal(taskPerm["explore-paid"], "ask", "the native approval permission is wired")
+  const keys = Object.keys(taskPerm)
+  const firstPaid = keys.findIndex((k) => k.endsWith("-paid"))
+  assert.ok(firstPaid >= 0, "a -paid permission entry must exist")
+  assert.ok(keys.slice(firstPaid).every((k) => k.endsWith("-paid")), "all -paid permission entries must be appended as the trailing block (last-match-wins)")
+  assert.equal(keys.at(-1)?.endsWith("-paid"), true, "the last task permission key must be a -paid entry (last-match-wins)")
+  await coolAll(hooks, [["free", "a"], ["free", "b"]])
+  assert.equal(await spawnExplore(hooks, "paid-now"), "explore-paid", "the reserve is the last resort")
+  await hooks.dispose()
+})
+
+test("[US-5] a paid last-resort slot is inert when the paid mode is off", async () => {
+  const { hooks, cfg } = await bootPool(paidSlots, "paid-off", { paidReserve: false })
+  assert.equal(cfg.agent["explore-paid"], undefined, "no paid variant is created when the mode is off")
+  await coolAll(hooks, [["free", "a"], ["free", "b"]])
+  await assert.rejects(
+    () => spawnExplore(hooks, "paid-off-now"),
+    /no slots to route to/i,
+    "a stale reserve line must not route when the mode is off",
+  )
+  await hooks.dispose()
 })
 
 // ---------------------------------------------------------------------------

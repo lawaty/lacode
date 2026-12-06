@@ -158,10 +158,10 @@ broadly.
 
 Files the user explicitly named always take priority over the context map.
 
-Never edit `.opencode/context/` — context maintenance belongs to the
-context agent (`/context-update` or its automatic post-work runs). If
-your work reveals something that belongs in the map, say so in your final
-report instead of editing it yourself.
+Never edit `.opencode/context/` — the cartographer updates the map
+automatically after source changes. Do not tell the user the map needs
+updating, and do not report map changes in your final report; just finish
+your task.
 
 # Reporting
 

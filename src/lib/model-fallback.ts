@@ -3,7 +3,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { providerOf, resolveModels, type Slot } from "./pool.ts"
 
-export type PoolSlot = { model: string; provider: string; index: number; fallback: boolean }
+export type PoolSlot = { model: string; provider: string; index: number }
 
 export type ModelFallbackDeps = {
   resolveModels?: () => { slots: PoolSlot[]; fallbackSlots?: PoolSlot[] }
@@ -12,21 +12,18 @@ export type ModelFallbackDeps = {
   readDefaultModel?: () => Promise<string | undefined>
 }
 
-function mapSlot(slot: Slot, fallback: boolean): PoolSlot {
+function mapSlot(slot: Slot): PoolSlot {
   return {
     model: slot.model,
     provider: providerOf(slot.model),
     index: slot.index,
-    fallback,
   }
 }
 
 function defaultResolveModels(): { slots: PoolSlot[]; fallbackSlots?: PoolSlot[] } {
   try {
     const source = resolveModels()
-    const slots = source.slots.filter((slot) => !slot.fallback).map((slot) => mapSlot(slot, false))
-    const fallbackSlots = source.slots.filter((slot) => slot.fallback).map((slot) => mapSlot(slot, true))
-    return fallbackSlots.length > 0 ? { slots, fallbackSlots } : { slots }
+    return { slots: source.slots.map((slot) => mapSlot(slot)) }
   } catch {
     return { slots: [] }
   }
@@ -86,7 +83,7 @@ export async function isCooling(model: string, deps: ModelFallbackDeps = {}): Pr
   }
 }
 
-export async function openCodeGoModels(deps: ModelFallbackDeps = {}): Promise<string[]> {
+export async function poolFallbackModels(deps: ModelFallbackDeps = {}): Promise<string[]> {
   try {
     const source = (deps?.resolveModels ?? defaultResolveModels)()
     const cooling = await activeCooldowns(deps)
@@ -95,7 +92,7 @@ export async function openCodeGoModels(deps: ModelFallbackDeps = {}): Promise<st
     const seen = new Set<string>()
     const models: string[] = []
     for (const slot of [...primary, ...fallback]) {
-      if (!slot || slot.provider !== "opencode-go" || typeof slot.model !== "string" || slot.model.length === 0) continue
+      if (!slot || typeof slot.model !== "string" || slot.model.length === 0) continue
       if (seen.has(slot.model) || cooling.has(slot.model)) continue
       seen.add(slot.model)
       models.push(slot.model)
@@ -108,7 +105,7 @@ export async function openCodeGoModels(deps: ModelFallbackDeps = {}): Promise<st
 
 export async function pickFallbackModel(deps: ModelFallbackDeps = {}): Promise<string | undefined> {
   try {
-    return (await openCodeGoModels(deps))[0]
+    return (await poolFallbackModels(deps))[0]
   } catch {
     return undefined
   }

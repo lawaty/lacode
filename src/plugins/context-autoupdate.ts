@@ -82,6 +82,7 @@ const ENTRY_CONTRACT = [
   "`- [binding|provisional|disputed] <rule, at most three lines> — See `<path>`[ §Section] (verified YYYY-MM-DD)`.",
   "Stay inside each file's line budget. Point at the page or path that owns a fact; do not restate it.",
   "After writing, run the drift pass: report a contradiction, never overwrite the page or silently pick a side.",
+  "Also ensure `vocab.md` exists (`# Vocabulary` + at most 40 `- term` lines, no explanations).",
 ].join(" ")
 
 const toPosix = (value: string) => value.split(path.sep).join("/")
@@ -361,7 +362,7 @@ export const contextAutoUpdateHooks = (async (
           "",
           ENTRY_CONTRACT,
           "",
-          "Follow the bootstrap procedure in your system prompt: progressive exploration, then write the five context files within their line budgets. When the project already has architecture or decision documentation, link to it instead of duplicating it. Write conclusions, not inventories.",
+          "Follow the bootstrap procedure in your system prompt: progressive exploration, then write the five navigation files within their line budgets and create `.opencode/context/vocab.md` (`# Vocabulary` heading, at most 40 `- term` lines; empty is fine only if there are no stable terms). When the project already has architecture or decision documentation, link to it instead of duplicating it. Write conclusions, not inventories.",
         ].join("\n")
       : [
           "Incremental context update. Project root: " + directory,
@@ -373,7 +374,7 @@ export const contextAutoUpdateHooks = (async (
           "",
           ENTRY_CONTRACT,
           "",
-          'Follow the incremental-update procedure in your system prompt. Update a context file only if this work introduced or revealed information that will materially help future agents: a new boundary or module, a new or moved canonical entry point, a changed workflow, a new convention, an architectural decision, a new dependency between subsystems, a renamed or moved subsystem, or an invariant not yet recorded. Do not update documentation merely because source files changed. If nothing material changed, make no edits and report "no update needed".',
+          'Follow the incremental-update procedure in your system prompt. Update a navigation context file only if this work introduced or revealed information that will materially help future agents: a new boundary or module, a new or moved canonical entry point, a changed workflow, a new convention, an architectural decision, a new dependency between subsystems, a renamed or moved subsystem, or an invariant not yet recorded. Also ensure `.opencode/context/vocab.md` exists; create it if missing, and refresh it only when project terminology or names changed (keep it within the 40-term `- term` cap) — do not touch it for unrelated code edits. Do not update documentation merely because source files changed. If nothing material changed and vocab is already current, make no edits and report "no update needed".',
         ].join("\n")
 
   return {

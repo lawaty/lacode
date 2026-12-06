@@ -146,16 +146,33 @@ test("[US-49] the shipped agent set with the review agent still has no second wr
 
 test("[US-49] the review prompt carries the map and subagent-report rules", () => {
   const prompt = buildAgentSet().review.prompt
-  assert.match(prompt, /Never edit `\.opencode\/context\/`; report map findings instead\./)
+  assert.match(prompt, /Never edit `\.opencode\/context\/`; the cartographer updates it automatically, so do not report map findings to the user\./)
   assert.match(prompt, /Subagent reports are claims too\. Verify anything that matters with git before relying on it\./)
 })
 
 test("[US-49] the prompt permits fixes only on request and leaves them unstaged", () => {
   const prompt = buildAgentSet().review.prompt
   assert.match(prompt, /When I ask you to fix a finding/)
-  assert.match(prompt, /Leave the fix unstaged/)
+  assert.match(prompt, /The fix stays unstaged and unapproved until I stage it\./)
   assert.match(prompt, /never make a change I did not ask for/i)
-  assert.match(prompt, /Never edit `\.opencode\/context\/`; report map findings instead\./)
+  assert.match(prompt, /Never edit `\.opencode\/context\/`; the cartographer updates it automatically, so do not report map findings to the user\./)
+})
+
+test("[US-49] the prompt makes staging the approval signal and forbids git add", () => {
+  const prompt = buildAgentSet().review.prompt
+  assert.match(prompt, /a file is approved exactly when it is staged/i)
+  assert.match(prompt, /You never stage and never run `git add`/)
+  assert.match(prompt, /Never run `git add` or otherwise modify the git index/)
+  assert.match(prompt, /I approve by staging, never you/)
+  assert.doesNotMatch(prompt, /ask whether they count as already approved/)
+})
+
+test("[US-49] the prompt requires an auto-updated todo list and a Next step line", () => {
+  const prompt = buildAgentSet().review.prompt
+  assert.match(prompt, /Todo list and next step \(always\)/)
+  assert.match(prompt, /Maintain the session todo list with the todo tool \(`todowrite`\) automatically/)
+  assert.match(prompt, /End every response with exactly one line `Next step: <the single action I should take next>`/)
+  assert.match(prompt, /Keep the session todo list current automatically and end every response with a `Next step:` line/)
 })
 
 test("[US-49] a user-defined review agent is kept byte-identical while the rest are injected", async () => {
@@ -186,7 +203,7 @@ test("[US-49] with enabled:false no review agent is injected", async () => {
   await hooks.dispose()
 })
 
-test("[US-49] bash allows the listed read-only commands and asks for everything else", () => {
+test("[US-49] bash allows the listed read-only commands and denies staging", () => {
   const allowed = [
     "git status --porcelain",
     "git diff --name-status -M",
@@ -206,7 +223,7 @@ test("[US-49] bash allows the listed read-only commands and asks for everything 
   for (const cmd of allowed) {
     assert.equal(winningBash(cmd), "allow", `${cmd} must be allowed`)
   }
-  assert.equal(winningBash("git add -- src/a.ts"), "ask")
+  assert.equal(winningBash("git add -- src/a.ts"), "deny")
 })
 
 test("[US-49] bash asks for unlisted commands and every write path", () => {
@@ -225,9 +242,6 @@ test("[US-49] bash asks for unlisted commands and every write path", () => {
     "git difftool",
     "sort -o f",
     "uniq a b",
-    "git add -- .",
-    "git add -- -A",
-    "git add -- -u",
   ]
   for (const cmd of denied) {
     const action = winningBash(cmd)
@@ -241,6 +255,18 @@ test("[US-49] bash asks for unlisted commands and every write path", () => {
   assert.equal(winningBash("git status"), "allow")
   assert.equal(winningBash("git push"), "ask")
   assert.ok(parts.some((part) => winningBash(part) !== "allow"), "compound command must not be fully allowed")
+})
+
+test("[US-49] bash denies staging so approval stays the user's act", () => {
+  for (const cmd of [
+    "git add",
+    "git add -- src/a.ts",
+    "git add -- .",
+    "git add -- -A",
+    "git add -- -u",
+  ]) {
+    assert.equal(winningBash(cmd), "deny", `${cmd} must be denied`)
+  }
 })
 
 test("[US-49] the prompt's coverage check is neither denied nor asked", () => {

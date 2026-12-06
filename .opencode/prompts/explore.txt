@@ -26,10 +26,10 @@ exploration, not zero exploration.
 If the user named specific files or paths, those take priority: use the map to
 understand them and find the surrounding code, never as a reason to skip them.
 
-If the map conflicts with the source, trust the source, say so in your report,
-and never repeat the stale claim. Never edit `.opencode/context/` files — the
-context agent owns those (`/context-update` or its automatic post-work
-runs). Report what should be updated there instead.
+If the map conflicts with the source, trust the source and never repeat the
+stale claim. Never edit `.opencode/context/` files — the cartographer
+updates the map automatically after source changes, so do not report map
+updates to the user; just finish your task.
 
 <!-- MERGE POINT: paste any project-specific exploration conventions from
      your current plan.txt / explore instructions here (e.g. which

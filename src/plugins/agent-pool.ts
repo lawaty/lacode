@@ -259,6 +259,13 @@ export type AgentPoolOptions = {
   models?: unknown
   /** Per-slot reset-notification provider default: "all", "none", or provider ids. */
   notifyProviders?: string[] | "all" | "none"
+  /**
+   * Enable the approval-gated paid last-resort slot. Default false: when false
+   * the paid line is neither written nor routable. When true, a single cheapest
+   * paid opencode-go slot is offered ONLY when no free slot is routable, and
+   * opencode's native permission dialog must be accepted before it is used.
+   */
+  paidReserve?: boolean
   /** Desktop notice seam; tests inject their own. Defaults to the notification helper. */
   notify?: (title: string, message: string) => void
   /** How often to watch for cooldowns that simply expire; 15s default, 0 disables. */
@@ -332,6 +339,7 @@ const poolHealthLines = (slots: pool.Slot[], now: number, goContract: boolean): 
 
 export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?: PluginOptions): Promise<Hooks> => {
   const opts = (options ?? {}) as AgentPoolOptions
+  const paidReserveEnabled = opts.paidReserve === true
   const notify = opts.notify ?? ((title: string, message: string) => void notifyDesktop(title, message))
   const s = pool.state(opts)
   // Makes ~/.config/lacode/ exist so a user can drop a pool.json into it. Never
@@ -377,6 +385,10 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       // recordStrike, so the next pass sees it cooling and routes elsewhere.
       const slot = pool.pickSlot(s, snapshot, neededContext)
       if (!slot) return undefined
+      // Never probe the paid reserve before approval: a preflight request would
+      // spend money on a spawn the user has not agreed to. Let the caller's
+      // task-permission dialogue gate it instead.
+      if (slot.lastResort) return slot
       if (fresh(slot.model)) return slot
       // Defensive: a refusal that did not bench would otherwise loop on the same model.
       if (probed.has(slot.model)) break
@@ -1140,6 +1152,22 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       }
     }
     let report = EMPTY_REPORT
+    // The paid last resort is never probed automatically: a probe is a real
+    // (paid) request and the user has not approved its use. Explicit
+    // `pool_recheck <model>` still validates it.
+    if (!models) {
+      const reserve = new Set(s.slots.filter((slot) => slot.lastResort).map((slot) => slot.model))
+      if (reserve.size > 0) {
+        let cooling: string[] = []
+        try {
+          cooling = [...pool.readLimits(s).keys()].filter((model) => !reserve.has(model))
+        } catch {
+          cooling = []
+        }
+        if (cooling.length === 0) return EMPTY_REPORT
+        models = cooling
+      }
+    }
     try {
       report = await probe.probeCooling(client as probe.ProbeClient, { state: s, directory, models })
     } catch (error) {
@@ -1227,6 +1255,11 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
   // agents' models are written HERE, not read from `s.slots` at spawn time -- so
   // a slot-table reload must re-run this binding against the same object.
   let liveConfig: Parameters<NonNullable<Hooks["config"]>>[0] | undefined
+  // The variant count that existed when THIS process loaded its config. A slot
+  // added by a later pool-file reload cannot be registered with opencode's agent
+  // registry, so routing to it fails with "Agent not found". Cap routing to the
+  // registered variants and tell the operator a restart is required to grow.
+  let injectedSlotCount: number | undefined
 
   /**
    * Write the resolved slot table into the variant agents and provider
@@ -1264,7 +1297,25 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
     const known = new Set<string>()
     for (const [name, def] of Object.entries(cfg.agent ?? {})) if (def?.model) s.models.set(name, def.model)
 
-    for (const slot of slots) {
+    if (injectedSlotCount === undefined) {
+      let max = 0
+      for (const name of Object.keys(agents ?? {})) {
+        const match = /^(?:explore|implement|context)-(\d+)$/.exec(name)
+        if (match) max = Math.max(max, Number(match[1]))
+      }
+      injectedSlotCount = max
+    }
+    // A grown table is not routable this process: the agent variant does not
+    // exist in opencode's registry. Keep only the slots this process registered.
+    const routableSlots = injectedSlotCount > 0 ? slots.slice(0, injectedSlotCount) : slots
+    if (routableSlots.length < slots.length) {
+      await warnOnce(
+        `${slots.length - routableSlots.length} slot(s) were added after startup and are not routable until opencode restarts`,
+      )
+    }
+    s.slots = routableSlots
+
+    for (const slot of routableSlots) {
       // The variant agents carry no model of their own -- neither in the
       // injected agent set nor in the author's opencode.jsonc. It is written
       // here from the resolved preset, so the preset is the only place a pool
@@ -1333,9 +1384,44 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
     }
 
     s.known = known
+
+    // Paid last resort: only when explicitly enabled and a `lastresort` slot is
+    // present. A dedicated `<base>-paid` variant is bound to that slot, and the
+    // CALLER's task permission for it is "ask" (appended last, so it wins over
+    // the broad `explore*: allow`). The dialogue therefore appears only when the
+    // router actually chooses the reserve, i.e. when no free slot is routable.
+    const reserveSlot = routableSlots.find((slot) => slot.lastResort)
+    if (paidReserveEnabled && reserveSlot) {
+      for (const base of pool.BASES) {
+        const name = `${base}-paid`
+        const baseDef = agents?.[base]
+        if (!agents || !baseDef) {
+          await warnOnce(`paid last-resort variant ${name} is missing from the config; paid routing is unavailable`)
+          continue
+        }
+        const created: { model?: string; [k: string]: unknown } = {
+          ...baseDef,
+          description: `Paid last-resort variant for ${base} (${reserveSlot.model}, w${reserveSlot.weight}). Used only with explicit approval when no free slot is routable.`,
+          hidden: true,
+          mode: "primary",
+        }
+        delete created.model
+        created.model = reserveSlot.model
+        agents[name] = created
+        known.add(name)
+        s.models.set(name, reserveSlot.model)
+      }
+      for (const def of Object.values(agents ?? {})) {
+        const permission = (def as { permission?: { task?: Record<string, string> } }).permission
+        if (!permission || typeof permission !== "object" || !permission.task || typeof permission.task !== "object") continue
+        for (const base of pool.BASES) permission.task[`${base}-paid`] = "ask"
+      }
+      await log("info", `paid last resort enabled: ${reserveSlot.model} w${reserveSlot.weight} (approval required)`)
+    }
+
     await log(
       "info",
-      `${s.origin}: bound ${known.size} variant agent(s) to ${slots.length} slot(s): ${slots.map((sl) => `${sl.index}=${sl.model} w${sl.weight}`).join(", ")}`,
+      `${s.origin}: bound ${known.size} variant agent(s) to ${routableSlots.length} slot(s): ${routableSlots.map((sl) => `${sl.index}=${sl.model} w${sl.weight}`).join(", ")}`,
     )
   }
 
@@ -1381,7 +1467,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       `pool changed (${reload.origin}): ${reload.slots.map((sl) => `${sl.index}=${sl.model} w${sl.weight}`).join(", ")}`,
     )
     if (liveConfig) await bind(liveConfig)
-    await runValidation(reload.slots.map((slot) => slot.model))
+    await runValidation(reload.slots.filter((slot) => !slot.lastResort).map((slot) => slot.model))
   }
   const scheduleReload = () => {
     if (reloadTimer) return
@@ -2150,6 +2236,28 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           const neededContext = estimateContextTokens(output.args?.prompt)
           const slot = await pickWorkingSlot(snap, neededContext)
           if (!slot) throw new NoRoutableSlotError(noRoutableSlotMessage(s, pool.snapshot(s)))
+          if (slot.lastResort) {
+            // The three conditions are met at this point: the mode is on, every
+            // free slot is unroutable, and the paid slot is available. opencode's
+            // task-permission dialogue (set to "ask" for `<base>-paid`) is the
+            // approval step; a rejection means the spawn does not run.
+            if (!paidReserveEnabled) throw new NoRoutableSlotError(noRoutableSlotMessage(s, pool.snapshot(s)))
+            const paidVariant = `${requested}-paid`
+            if (s.known.size > 0 && !s.known.has(paidVariant)) {
+              await warnOnce(`paid last-resort variant ${paidVariant} is missing from config; spawn left unchanged`)
+              return
+            }
+            await log("info", `routing ${requested} to the paid last resort ${slot.model} (approval required)`, {
+              slot: slot.index,
+              model: slot.model,
+              lastResort: true,
+            })
+            output.args.subagent_type = paidVariant
+            const paidKey = pool.claimKey(input.sessionID, input.callID)
+            pool.acquire(s, requested, slot, input.sessionID, paidKey)
+            spawns.set(paidKey, { base: requested, slot: slot.index, model: slot.model, t: Date.now() })
+            return
+          }
           const variant = pool.agentFor(requested, slot.index)
           if (s.known.size > 0 && !s.known.has(variant)) {
             await warnOnce(`variant ${variant} missing from config; spawn left unchanged`)
@@ -2339,11 +2447,13 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
             const ceiling = pool.slotCeiling(slot)
             const atCeiling = !pool.underCeiling(slot, snap.counts)
             const cap = ceiling === slot.weight ? `w${slot.weight}` : `w${slot.weight} c${ceiling}`
-            const tier = slot.fallback ? " [fallback]" : ""
+            const tier = slot.lastResort ? " [last-resort]" : ""
             return `  slot ${slot.index} ${cap}  ${slot.model}${tier}  load=${load}/${ceiling}${atCeiling ? " FULL" : ""}${marker}  [${users}${notes.length ? "; " + notes.join("; ") : ""}]`
           }
 
           const total = [...snap.counts.values()].reduce((sum, n) => sum + n, 0)
+          const normalSlots = slots.filter((slot) => !slot.lastResort)
+          const reserveSlots = slots.filter((slot) => slot.lastResort)
           const coolingNow = [...snap.cooling.entries()].filter(([, st]) => st.until > now)
           const degradedProviders = [...new Set(coolingNow.filter(([, st]) => st.reason === pool.PROVIDER_DEGRADED_REASON).map(([model]) => pool.providerOf(model)))]
           // Effective capacity per shared quota group. A bucket with one slot is
@@ -2368,7 +2478,14 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           return {
             title: `agent-pool: ${total} task(s) in flight, ${coolingNow.length} model(s) cooling`,
             output: [
-              `shared pool over ${slots.filter((slot) => !slot.fallback).length} primary slot(s) + ${slots.filter((slot) => slot.fallback).length} fallback slot(s) from ${s.origin}; state ${pass}; bases: ${pool.BASES.join(", ")}\nordered fill in declaration order: each pass fills every usable slot to its weight, then the next pass deepens a slot toward its ceiling (max parallel sessions). The fallback section is used only when no primary slot is usable. Capacity is the sum of the ceilings; weight alone is the per-pass budget (FULL = at ceiling).`,
+              `shared pool over ${normalSlots.length} slot(s)${reserveSlots.length ? ` + ${reserveSlots.length} paid last-resort` : ""} from ${s.origin}; state ${pass}; bases: ${pool.BASES.join(", ")}\nordered fill in declaration order: a later slot is the implicit fallback for the ones before it and is used only when every earlier usable slot is at its weight (its per-pass budget); when all are at their ceiling the overflow goes to the least-loaded usable slot. The paid last-resort slot is offered only when zero free slot is routable and the mode is on, and only after approval. Capacity is the sum of the ceilings; weight alone is the per-pass budget (FULL = at ceiling).`,
+              ...(reserveSlots.length
+                ? [
+                    `paid last resort: ${reserveSlots.map((slot) => `${slot.model} (w${slot.weight})`).join(", ")} — ${
+                      paidReserveEnabled ? "enabled, approval required when no free slot is routable" : "disabled by config (ignored)"
+                    }`,
+                  ]
+                : []),
               ...(next
                 ? []
                 : ["next: none - no routable slot; every slot is cooling, catalog-retired, or provider-unconfigured. A spawn will fail explicitly instead of routing."]),
@@ -2380,9 +2497,8 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
                 : []),
               ...slots.map(line),
               (() => {
-                const primary = slots.filter((slot) => !slot.fallback)
-                const goContract = pool.providerAvailable(s, "opencode-go") && primary.some((slot) => slot.model.startsWith("opencode-go/"))
-                return poolHealthLines(primary, now, goContract)
+                const goContract = pool.providerAvailable(s, "opencode-go") && slots.some((slot) => slot.model.startsWith("opencode-go/"))
+                return poolHealthLines(normalSlots, now, goContract)
               })(),
               "",
               "by process:",

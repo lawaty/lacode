@@ -268,9 +268,11 @@ assert(
   `primary must bind as weight 2 and overflow as weight 1, got ${legacy.lines.join(" | ")}`,
 )
 
-// 9. the pool has no slot cap: a longer file routes every slot, and the watcher
-//    declares the variant an older injected config did not carry.
+// 9. a grown table is a restart boundary: opencode does not register agent
+//    variants created after startup, so only the variants injected at config
+//    time are routable, and the plugin says a restart is required.
 const BIG = 6
+const injected = shipped.slots.length
 const many = await apply(
   file("many-slots.json", { slots: Array.from({ length: BIG }, (_, i) => ({ model: `${PROV_A}/fixture-cap-${i + 1}`, weight: 1 })) }),
   "many-slots",
@@ -279,10 +281,14 @@ assert(many.warned().filter((l) => l.includes("capped")).length === 0, "the pool
 const manyPicks = []
 for (let i = 0; i < BIG * 2; i++) manyPicks.push((await many.spawn(`c${i}`)).replace("explore-", ""))
 assert(
-  new Set(manyPicks).size === BIG && !manyPicks.includes(String(BIG + 1)),
-  `every one of the ${BIG} slots may route, got ${[...new Set(manyPicks)].join(",")}`,
+  new Set(manyPicks).size === injected && !manyPicks.includes(String(injected + 1)),
+  `only the ${injected} injected slots may route, got ${[...new Set(manyPicks)].join(",")}`,
 )
-for (let i = 1; i <= BIG; i++) {
+assert(
+  many.warned().some((line) => line.includes("not routable until opencode restarts")),
+  `a grown table must warn that a restart is required, got ${many.warned().join(" | ")}`,
+)
+for (let i = 1; i <= injected; i++) {
   assert(many.cfg.agent[`explore-${i}`], `variant explore-${i} must exist for slot ${i}`)
 }
 

@@ -10,7 +10,7 @@ The slot list is the first of these that yields usable slots:
 2. `~/.config/lacode/pool.txt` — flat `model [weight] [b:<bucket>] [c:<context>] [notify:on|off]` per line, preferred
 3. `~/.config/lacode/pool.json` (its parent directory is created for you)
 4. the bundled `presets/free-tier.json`
-5. a built-in fallback, so routing always works
+5. a built-in default, so routing always works
 
 A missing, unreadable or structurally broken source falls through to the next and
 logs one warning; nothing here throws into opencode. Sources 2–4 are watched: a
@@ -32,12 +32,30 @@ slot cap, and a model may appear on more than one line — each line is its own
 slot with its own weight and ceiling. A `tier` key is the deprecated spelling of
 `weight`.
 
-A slot table may also declare a **fallback pool**: a `fallbackSlots` array in
-JSON, or a line that is exactly `# --- fallback ---` (or `[fallback]`) followed
-by more slots in `pool.txt`. Fallback slots are used only when no primary slot is
-usable — they are not overflow capacity. A fallback slot that shares a quota
-bucket (or model) with any primary slot is dropped with a warning, because the
-same limit would bench both.
+There is **one ordered slot list**, not a separate fallback tier: a later slot is
+the implicit fallback for the ones before it and is used only when every earlier
+usable slot is at its weight. A legacy `fallbackSlots` array in JSON, or a line
+that is exactly `# --- fallback ---` (or `[fallback]`) in `pool.txt`, is still
+accepted for compatibility: the marker is ignored and its entries are folded
+onto the tail of the same ordered list, with a deprecation warning.
+
+The refresh tool caps a **shared provider** (Google, Groq, Cloudflare, …) at two
+slots. Its free models spend one account-level quota window, so when one is
+limited they all are; extra slots on it are not extra capacity. `opencode-go`
+publishes a per-model window, and `openrouter` is treated as per-model too (the
+user's asserted assumption — flip `PER_MODEL_PROVIDERS` if that turns out to be
+shared), so neither is capped.
+
+### Paid last resort (off by default)
+
+`paidReserve` (plugin option, default `false`) enables one paid emergency slot.
+When on, the 12h refresh writes the cheapest eligible paid opencode-go model
+(blended input+output per 1M, contributor models included) as a weight-2
+`lastresort` slot, and **rewrites it automatically** when a cheaper model appears
+or the current cheapest changes. It is consulted only when **zero free slots are
+routable** — never for capacity overflow — and only after opencode's native task
+permission dialog is accepted. Turning the option off removes the line at the next
+refresh and makes an already-written line inert immediately.
 
 A slot may also declare a shared quota bucket with `b:<name>` on the line (or a
 `bucket` field in JSON). A limit on any member benches the whole bucket, because
@@ -77,7 +95,7 @@ back to the built-in default; they never throw.
 
 The pool accepts any `provider/model-id` slot. The bundled preset is only an
 example, built from opencode/opencode-go models; it is not a requirement. If the
-resolved pool came from the bundled preset or the built-in fallback and none of
+resolved pool came from the bundled preset or the built-in default and none of
 the providers it names is configured in opencode, the plugin logs one warning
 naming the configured providers and pointing at `~/.config/lacode/pool.txt` or
 the `models` option. It deliberately does not auto-select or route to models the
@@ -115,7 +133,7 @@ are the detailed and integration options that need more than a table row.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `promptCritique` | `false` | Opt-in (beta). Prepend a short critique instruction to the prompts of the primary and planner agents (`build`, `plan`, and any user-defined `basic`/`expert` present). The agent names materially better alternatives with their trade-offs, flags conflicts with conventions or accepted practice, and still does what the user asked. Subagents (`explore`, `implement`, `context`), the hidden `instructions` writer, and pooled variants are untouched. |
+| `promptCritique` | `false` | Opt-in (beta). Prepend a short critique instruction to the prompts of the primary, reviewer, and planner agents (`build`, `plan`, `review`, and any user-defined `basic`/`expert` present). The agent names materially better alternatives with their trade-offs, flags conflicts with conventions or accepted practice, and still does what the user asked. Subagents (`explore`, `implement`, `context`), the hidden `instructions` writer, and pooled variants are untouched. |
 
 ```jsonc
 {
@@ -250,11 +268,13 @@ agent — the one writer of the project's root `AGENTS.md`, reachable only from
 the `/agent-instructions` command. Alongside them are two non-pooled primaries:
 `review`, a process-only review organizer with no slot, no CLI, no persisted
 state (it can fix findings only on explicit request, never edits the context map
-or `AGENTS.md`, and leaves fixes unstaged for approval), and `ykb`, a visible
-`build` variant that asks nothing and is meant for unattended runs (`question`
-denied; it decides on its own and keeps going). It delegates exploration to the
-pool — direct `read`, `glob`, `grep` and `list` are denied — and keeps `edit`,
-`bash`, web and external-directory access.
+or `AGENTS.md`, never stages — you approve by staging, so a staged file is
+approved and anything else is not — and leaves fixes unstaged and unapproved).
+It keeps the session todo list updated automatically and ends each reply with a
+`Next step:` line. `ykb` is a visible `build` variant that asks nothing and is
+meant for unattended runs (`question` denied; it decides on its own and keeps
+going). It delegates exploration to the pool — direct `read`, `glob`, `grep` and
+`list` are denied — and keeps `edit`, `bash`, web and external-directory access.
 
 `build` and `plan` exist in opencode as built-ins, so on a stock config those
 two keys are already taken and merge-without-clobber keeps the built-in — the

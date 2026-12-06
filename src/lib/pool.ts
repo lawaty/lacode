@@ -309,7 +309,7 @@ export const isTransientUpstreamText = (text: string) => TRANSIENT_UPSTREAM_PATT
  * A pool slot. `notify` defaults to on for `opencode`/`opencode-go` models and
  * off for every other provider; an explicit value overrides.
  */
-export type Slot = { index: number; model: string; weight: number; ceiling?: number; bucket?: string; notify?: boolean; context?: number; tpm?: number; fallback?: boolean }
+export type Slot = { index: number; model: string; weight: number; ceiling?: number; bucket?: string; notify?: boolean; context?: number; tpm?: number; lastResort?: boolean }
 
 export type Claim = {
   v: string
@@ -415,12 +415,14 @@ const coerceNotify = (raw: unknown, at: string, model: string, problems: string[
 // rather than dropping the slot -- losing a model because of a typo in a count would
 // cost real capacity. A slot with no weight at all is weight 1.
 
-// The marker that starts the fallback section inside `pool.txt`. It is a comment
-// so every older parser still skips it; the current parser switches sections on
-// it and never treats it as a slot. `[fallback]` is accepted as the same marker.
+// The legacy fallback-section marker (`# --- fallback ---` / `[fallback]`). The
+// pool is now ONE ordered list: slots are tried in declaration order, so a later
+// slot is the implicit fallback for the ones before it. The marker is still
+// recognised only so an older hand-written file keeps working -- its entries are
+// folded into that single ordered list and the marker itself is a no-op comment.
 const FALLBACK_MARKER = /^(?:#\s*-*\s*fallback(?:\s+slots)?\s*-*|\[fallback\])$/i
 
-/** Whether a raw `pool.txt` line is the fallback-section marker. */
+/** Whether a raw `pool.txt` line is the legacy fallback-section marker. */
 export const isFallbackMarker = (line: string): boolean => FALLBACK_MARKER.test(String(line).trim())
 
 function parseSlotEntry(entry: unknown, at: string, problems: string[], policy: NotifyPolicy = BUILTIN_NOTIFY_POLICY): Slot | undefined {
@@ -462,52 +464,42 @@ function parseSlotEntry(entry: unknown, at: string, problems: string[], policy: 
     problems.push(`${at} (${model}): tpm ${tpm} is below the ${MIN_SLOT_TPM}-token/minute minimum; dropping the slot`)
     return undefined
   }
-  return { index: 0, model, weight, ...(ceiling === undefined ? {} : { ceiling }), ...(bucket ? { bucket } : {}), notify, ...(context === undefined ? {} : { context }), ...(tpm === undefined ? {} : { tpm }) }
+  const lastResort = (entry as { lastResort?: unknown })?.lastResort === true
+  return { index: 0, model, weight, ...(ceiling === undefined ? {} : { ceiling }), ...(bucket ? { bucket } : {}), notify, ...(context === undefined ? {} : { context }), ...(tpm === undefined ? {} : { tpm }), ...(lastResort ? { lastResort: true } : {}) }
 }
 
 export function parseSlots(parsed: unknown, origin: string, policy: NotifyPolicy = BUILTIN_NOTIFY_POLICY): SlotFile {
   const problems: string[] = []
   const primaryEntries = (parsed as { slots?: unknown })?.slots
   const fallbackEntries = (parsed as { fallbackSlots?: unknown })?.fallbackSlots
-  if ((!Array.isArray(primaryEntries) || primaryEntries.length === 0) && (!Array.isArray(fallbackEntries) || fallbackEntries.length === 0)) {
+  const primaryList = Array.isArray(primaryEntries) ? primaryEntries : []
+  const fallbackList = Array.isArray(fallbackEntries) ? fallbackEntries : []
+  if (primaryList.length === 0 && fallbackList.length === 0) {
     return { slots: FALLBACK_SLOTS, problems: [`${origin} has no non-empty "slots" array; using built-in defaults`] }
   }
-  const parseList = (list: unknown, fallback: boolean): Slot[] => {
-    if (!Array.isArray(list)) return []
+  // The pool is ONE ordered list now. A legacy `fallbackSlots` array is folded
+  // onto the tail in order: a later slot is the implicit fallback for the ones
+  // before it, so there is no separate tier to keep disjoint.
+  if (fallbackList.length > 0) {
+    problems.push(`${origin}: "fallbackSlots" is deprecated; its entries are treated as trailing ordered slots`)
+  }
+  const parseList = (list: unknown[], label: string): Slot[] => {
     const out: Slot[] = []
     list.forEach((entry, i) => {
-      const slot = parseSlotEntry(entry, `${fallback ? "fallback slot" : "slot"} ${i + 1}`, problems, policy)
-      if (slot) out.push({ ...slot, ...(fallback ? { fallback: true } : {}) })
+      const slot = parseSlotEntry(entry, `${label} ${i + 1}`, problems, policy)
+      if (slot) out.push(slot)
     })
     return out
   }
-  const primary = parseList(primaryEntries, false)
-  let fallback = parseList(fallbackEntries, true)
-
-  // A fallback slot exists to serve work the primary pool cannot. It must not
-  // spend the same quota window as any primary slot, or a provider-wide limit
-  // would bench both at once. Buckets default to the model id, so an explicit
-  // shared bucket (`b:opencode`) is what makes a family disjoint from its
-  // members; the scorer assigns those from the provider's limit shape.
-  const primaryBuckets = new Set(primary.map((slot) => slotBucket(slot)))
-  const primaryModels = new Set(primary.map((slot) => slot.model))
-  fallback = fallback.filter((slot) => {
-    const shared = primaryModels.has(slot.model) || primaryBuckets.has(slotBucket(slot))
-    if (shared) {
-      problems.push(
-        `fallback slot (${slot.model}): shares a limit window with the primary pool (${slotBucket(slot)}); dropping it`,
-      )
-      return false
-    }
-    return true
-  })
-
-  const slots = [...primary, ...fallback].map((slot, i) => ({ ...slot, index: i + 1 }))
+  const slots = [...parseList(primaryList, "slot"), ...parseList(fallbackList, "fallback slot")].map((slot, i) => ({
+    ...slot,
+    index: i + 1,
+  }))
   if (slots.length > SLOTS_WARN_AT) {
     problems.push(`${origin}: ${slots.length} slots is unusually large, but every entry is kept (the pool has no slot cap)`)
   }
-  if (primary.length === 0) {
-    problems.push(`${origin} yielded no usable primary slot; using built-in defaults`)
+  if (slots.length === 0) {
+    problems.push(`${origin} yielded no usable slot; using built-in defaults`)
     return { slots: FALLBACK_SLOTS, problems }
   }
   return { slots, problems }
@@ -519,19 +511,19 @@ export function parseSlots(parsed: unknown, origin: string, policy: NotifyPolicy
  * (whole-line or trailing); blank lines are ignored; a missing weight is 1. A
  * `b:<bucket>` token declares a shared quota group: a limit on any line in the
  * bucket benches every line in it. Without one, the model id is its own bucket.
- * A line that is exactly `# --- fallback ---` (or `[fallback]`) starts the
- * fallback section: every slot after it is used only when the primary pool has
- * no usable slot. Entries go through the SAME `parseSlots` validation as every
- * other source, so the rules (first-slash split, weight in range, repeats
- * allowed, no slot cap) are identical everywhere.
+ * The list is ONE ordered table: a later slot is the implicit fallback for the
+ * ones before it, used only when every earlier usable slot is at its weight.
+ * A legacy `# --- fallback ---` (or `[fallback]`) marker is a no-op comment that
+ * folds its entries into the same ordered list. Entries go through the SAME
+ * `parseSlots` validation as every other source, so the rules (first-slash
+ * split, weight in range, repeats allowed, no slot cap) are identical everywhere.
  */
 export function parseTextSlots(text: string, origin: string, policy: NotifyPolicy = BUILTIN_NOTIFY_POLICY): SlotFile {
   const entries: Array<{ model: string; weight?: string; ceiling?: number; bucket?: string; notify?: string; context?: number; tpm?: number }> = []
-  const fallbackEntries: typeof entries = []
-  let section: "primary" | "fallback" = "primary"
+  let sawLegacyFallback = false
   for (const raw of text.split(/\r?\n/)) {
     if (isFallbackMarker(raw)) {
-      section = "fallback"
+      sawLegacyFallback = true
       continue
     }
     const line = raw.split("#")[0].trim()
@@ -543,7 +535,12 @@ export function parseTextSlots(text: string, origin: string, policy: NotifyPolic
     let notify: string | undefined
     let context: number | undefined
     let tpm: number | undefined
+    let lastResort = false
     for (const token of rest) {
+      if (token.toLowerCase() === "lastresort") {
+        lastResort = true
+        continue
+      }
       if (token.startsWith("notify:")) {
         if (notify === undefined) notify = token.slice("notify:".length)
         continue
@@ -575,11 +572,14 @@ export function parseTextSlots(text: string, origin: string, policy: NotifyPolic
         weight = token
       }
     }
-    const entry = { model, ...(weight === undefined ? {} : { weight }), ...(ceiling === undefined ? {} : { ceiling }), ...(bucket === undefined ? {} : { bucket }), ...(notify === undefined ? {} : { notify }), ...(context === undefined ? {} : { context }), ...(tpm === undefined ? {} : { tpm }) }
-    if (section === "fallback") fallbackEntries.push(entry)
-    else entries.push(entry)
+    const entry = { model, ...(weight === undefined ? {} : { weight }), ...(ceiling === undefined ? {} : { ceiling }), ...(bucket === undefined ? {} : { bucket }), ...(notify === undefined ? {} : { notify }), ...(context === undefined ? {} : { context }), ...(tpm === undefined ? {} : { tpm }), ...(lastResort ? { lastResort: true } : {}) }
+    entries.push(entry)
   }
-  return parseSlots({ slots: entries, ...(fallbackEntries.length > 0 ? { fallbackSlots: fallbackEntries } : {}) }, origin, policy)
+  const out = parseSlots({ slots: entries }, origin, policy)
+  if (sawLegacyFallback) {
+    out.problems.push(`${origin}: "# --- fallback ---" is deprecated; every slot is one ordered list, so its entries are treated as trailing slots`)
+  }
+  return out
 }
 
 /**
@@ -1078,7 +1078,7 @@ export function ensureSlots(s: State, onWarn: (m: string) => void) {
  * changes where the table came from, and the status line must say so.
  */
 const slotSignature = (origin: string, slots: Slot[]) =>
-  `${origin}\u0000${slots.map((slot) => `${slot.index}:${slot.model}:${slot.weight}:${slot.ceiling ?? ""}:${slot.bucket ?? ""}:${slotNotify(slot) ? "1" : "0"}:${slot.tpm ?? ""}:${slot.fallback ? "f" : "p"}`).join("|")}`
+  `${origin}\u0000${slots.map((slot) => `${slot.index}:${slot.model}:${slot.weight}:${slot.ceiling ?? ""}:${slot.bucket ?? ""}:${slotNotify(slot) ? "1" : "0"}:${slot.tpm ?? ""}:${slot.lastResort ? "r" : "n"}`).join("|")}`
 
 export type SlotReload = { changed: boolean; slots: Slot[]; origin: string }
 
@@ -1143,6 +1143,13 @@ export function applyLearnedTpm(s: State, slots: Slot[], onWarn?: (m: string) =>
   const learned = readLearnedTpm(s)
   const out: Slot[] = []
   for (const slot of slots) {
+    // A paid last-resort slot is rarely exercised, so its learned TPM would sit
+    // below the floor and silently delete the exact slot that exists for the
+    // emergency. Keep it regardless.
+    if (slot.lastResort) {
+      out.push(slot)
+      continue
+    }
     const tpm = learned[slot.model]
     if (tpm !== undefined && tpm < MIN_SLOT_TPM) {
       onWarn?.(`learned-tpm: dropping ${slot.model} (tpm ${tpm} < ${MIN_SLOT_TPM})`)
@@ -1757,13 +1764,13 @@ export type PoolPass = number | "overflow" | "none"
 
 export function pickSlot(s: State, snap: Snapshot, neededContext?: number): Slot | undefined {
   const slots = s.slots.length > 0 ? s.slots : FALLBACK_SLOTS
-  // The fallback section is a last resort, not extra capacity: it is consulted
-  // only when the primary pool has no usable slot at all. A primary slot at its
-  // ceiling is still usable, so overflow never reaches the fallback.
-  const primary = slots.filter((slot) => !slot.fallback)
-  const fallback = slots.filter((slot) => slot.fallback)
-  const usablePrimary = primary.filter((slot) => isAvailable(s, slot.model, snap.cooling))
-  const usable = usablePrimary.length > 0 ? usablePrimary : fallback.filter((slot) => isAvailable(s, slot.model, snap.cooling))
+  // One ordered list of free slots. A `lastResort` slot is a paid emergency: it
+  // is consulted only when ZERO normal slot is usable, never for overflow (a
+  // normal slot at its ceiling is still usable, so the reserve stays untouched).
+  const normal = slots.filter((slot) => !slot.lastResort)
+  const reserve = slots.filter((slot) => slot.lastResort)
+  const usableNormal = normal.filter((slot) => isAvailable(s, slot.model, snap.cooling))
+  const usable = usableNormal.length > 0 ? usableNormal : reserve.filter((slot) => isAvailable(s, slot.model, snap.cooling))
   if (usable.length === 0) return undefined
   const effective = (slot: Slot) => Math.min(slot.context ?? Number.POSITIVE_INFINITY, slot.tpm ?? Number.POSITIVE_INFINITY)
   const leastLoaded = (best: Slot, slot: Slot) =>
@@ -1811,10 +1818,10 @@ export function pickSlots(s: State, snap: Snapshot, neededContext?: number): Slo
   const first = pickSlot(s, snap, neededContext)
   if (!first) return []
   const slots = s.slots.length > 0 ? s.slots : FALLBACK_SLOTS
-  const primary = slots.filter((slot) => !slot.fallback)
-  const fallback = slots.filter((slot) => slot.fallback)
-  const usablePrimary = primary.filter((slot) => isAvailable(s, slot.model, snap.cooling))
-  const usable = usablePrimary.length > 0 ? usablePrimary : fallback.filter((slot) => isAvailable(s, slot.model, snap.cooling))
+  const normal = slots.filter((slot) => !slot.lastResort)
+  const reserve = slots.filter((slot) => slot.lastResort)
+  const usableNormal = normal.filter((slot) => isAvailable(s, slot.model, snap.cooling))
+  const usable = usableNormal.length > 0 ? usableNormal : reserve.filter((slot) => isAvailable(s, slot.model, snap.cooling))
   const effective = (slot: Slot) => Math.min(slot.context ?? Number.POSITIVE_INFINITY, slot.tpm ?? Number.POSITIVE_INFINITY)
   const fits = (slot: Slot) =>
     neededContext === undefined || !Number.isFinite(effective(slot)) || effective(slot) >= neededContext
@@ -1831,10 +1838,10 @@ export function pickSlots(s: State, snap: Snapshot, neededContext?: number): Slo
  * below its ceiling, otherwise overflow (the pool is at its summed capacity). */
 export function poolPass(s: State, snap: Snapshot, neededContext?: number): PoolPass {
   const slots = s.slots.length > 0 ? s.slots : FALLBACK_SLOTS
-  const primary = slots.filter((slot) => !slot.fallback)
-  const fallback = slots.filter((slot) => slot.fallback)
-  const usablePrimary = primary.filter((slot) => isAvailable(s, slot.model, snap.cooling))
-  const usable = usablePrimary.length > 0 ? usablePrimary : fallback.filter((slot) => isAvailable(s, slot.model, snap.cooling))
+  const normal = slots.filter((slot) => !slot.lastResort)
+  const reserve = slots.filter((slot) => slot.lastResort)
+  const usableNormal = normal.filter((slot) => isAvailable(s, slot.model, snap.cooling))
+  const usable = usableNormal.length > 0 ? usableNormal : reserve.filter((slot) => isAvailable(s, slot.model, snap.cooling))
   if (usable.length === 0) return "none"
   const effective = (slot: Slot) => Math.min(slot.context ?? Number.POSITIVE_INFINITY, slot.tpm ?? Number.POSITIVE_INFINITY)
   const candidates = neededContext === undefined ? usable : usable.filter((slot) => effective(slot) >= neededContext)

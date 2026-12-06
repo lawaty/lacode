@@ -12,7 +12,7 @@ import {
 test.after(cleanupAll)
 
 const LaCode = (await import(join(ROOT, "src", "index.ts"))).default
-const ALLOWED = new Set(["build", "plan", "basic", "expert"])
+const ALLOWED = new Set(["build", "plan", "review", "basic", "expert"])
 
 async function injected(options, seed = {}) {
   const stub = stubInput()
@@ -33,9 +33,9 @@ test("[US-42] prompt critique is off by default and no prompt carries the marker
   }
 })
 
-test("[US-42] when enabled it prefixes build and plan and keeps their original text", async () => {
+test("[US-42] when enabled it prefixes allowlisted primary agents and keeps their original text", async () => {
   const cfg = await injected({ promptCritique: true })
-  for (const name of ["build", "plan"]) {
+  for (const name of ["build", "plan", "review"]) {
     assert.ok(cfg.agent[name], `${name} must be injected`)
     assert.ok(
       cfg.agent[name].prompt.startsWith(PROMPT_CRITIQUE_MARKER),

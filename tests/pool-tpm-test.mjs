@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -232,6 +232,33 @@ const freshDir = (label) => mkdtempSync(join(tmpdir(), `lacode-pool-tpm-${label}
   assert(pool.parseRateLimitHeaders(undefined) === undefined, "undefined headers must be undefined")
   assert(pool.parseRateLimitHeaders([]) === undefined, "array headers must be undefined")
   console.log("parseRateLimitHeaders ok")
+}
+
+// applyLearnedTpm: lastResort slot is exempt from the learned-TPM floor; normal below-floor slot is dropped.
+{
+  const dir = freshDir("reserve-exempt")
+  try {
+    mkdirSync(dir, { recursive: true })
+    // Both models have learned TPM below MIN_SLOT_TPM (20000). Reserve must be kept anyway.
+    writeFileSync(join(dir, pool.LEARNED_TPM_FILE), JSON.stringify({ "unit/normal": 8000, "unit/reserve": 8000 }))
+    const s = pool.state({ id: "reserve", dir, models: { slots: [] } })
+    const warnings = []
+    const slots = [
+      { index: 1, model: "unit/normal", weight: 1, context: 131072 },
+      { index: 2, model: "unit/reserve", weight: 1, context: 131072, lastResort: true },
+    ]
+    const out = pool.applyLearnedTpm(s, slots, (m) => warnings.push(m))
+    assert(out.length === 1, `lastResort must survive and normal must be dropped, got ${out.length}`)
+    assert(out[0].model === "unit/reserve", `survivor must be reserve, got ${out[0]?.model}`)
+    assert(out[0].lastResort === true, "reserve lastResort flag must be preserved")
+    assert(out[0].tpm === undefined, `reserve tpm must remain unchanged (no learned clamp/drop), got ${out[0].tpm}`)
+    assert(out[0].index === 1, `survivor must be reindexed to 1, got ${out[0].index}`)
+    assert(warnings.some((m) => /dropping unit\/normal/.test(m) && /8000/.test(m)), `expected drop warning for normal, got ${JSON.stringify(warnings)}`)
+    assert(!warnings.some((m) => /unit\/reserve/.test(m)), `reserve must not produce a warning, got ${JSON.stringify(warnings)}`)
+    console.log("applyLearnedTpm keeps lastResort exempt from floor drop ok")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 }
 
 console.log("\nALL CHECKS PASSED")

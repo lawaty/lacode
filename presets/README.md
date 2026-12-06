@@ -18,7 +18,7 @@ LaCode reads the first source that yields usable slots, in this order:
 | 1 | plugin options | `["@lawaty/lacode", { "models": { "slots": [...] } }]` |
 | 2 | user config | `~/.config/lacode/pool.txt` (flat, preferred) or `~/.config/lacode/pool.json` (JSON) |
 | 3 | bundled preset | `presets/free-tier.json` |
-| 4 | built-in fallback | hardcoded in `src/lib/pool.ts`, so routing always works |
+| 4 | built-in default | hardcoded in `src/lib/pool.ts`, so routing always works |
 
 The same logic lives in `resolveModels()` in `src/lib/pool.ts`, and it is the
 single place it is implemented.
@@ -57,12 +57,20 @@ below: any number of slots, a model may repeat on another line, split on the
 first slash only. The loader accepts either shape in the same file, so a leading
 `{` means JSON and anything else means the flat form.
 
-A line that is exactly `# --- fallback ---` (or `[fallback]`) starts the
-**fallback section**. Those slots are used only when no primary slot is usable;
-they are not extra overflow capacity. A fallback slot that shares a quota bucket
-(or model) with any primary slot is dropped with a warning, because a limit that
-benches the primary would bench it too. The JSON form is `"fallbackSlots": [...]`
-beside `"slots"`.
+The list is **one ordered table**, not a separate fallback tier: a later slot is
+the implicit fallback for the ones before it and is used only when every earlier
+usable slot is at its weight. A legacy `# --- fallback ---` (or `[fallback]`)
+marker, or a `"fallbackSlots": [...]` array in JSON, is still accepted: the
+marker is ignored and its entries are folded onto the tail of the same ordered
+list, with a deprecation warning.
+
+The refresh selector caps a **shared provider** (Google, Groq, Cloudflare, …) at
+two slots: its free models spend one quota window, so a limit on one is a limit
+on all. `opencode-go` publishes per-model windows; `openrouter` is treated as
+per-model too (asserted, not formally verified), so neither is capped. The paid
+last resort (`paidReserve`, default off) is a single weight-2 `lastresort` slot
+for the cheapest paid opencode-go model, used only after approval when no free
+slot is routable.
 
 ## Schema
 
@@ -71,9 +79,6 @@ beside `"slots"`.
   "slots": [
     { "model": "provider/model-id", "weight": 3, "ceiling": 6 },
     { "model": "provider/another-id" }        // weight defaults to 1, ceiling to the weight
-  ],
-  "fallbackSlots": [
-    { "model": "other-provider/reserve-id", "weight": 1 }
   ]
 }
 ```
@@ -83,7 +88,6 @@ beside `"slots"`.
 | `model` | yes | `provider/model-id`, split on the **first** slash only |
 | `weight` | no | per-pass concurrency budget; absent = 1 |
 | `ceiling` | no | hard concurrency cap (max parallel sessions); must be >= `weight`. Absent = the weight |
-| `fallbackSlots` | no | slots used only when no primary slot is usable; each must be disjoint from the primary's buckets |
 
 `$comment` is a JSON-legal array of strings and is ignored by the loader; the
 bundled preset uses it to explain itself in place.

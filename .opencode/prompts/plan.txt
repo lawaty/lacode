@@ -33,9 +33,9 @@ entry points the map lists rather than exploring broadly.
 
 Files the user explicitly mentioned always take priority over the context map.
 
-Never edit `.opencode/context/` — context maintenance belongs to the
-context agent (`/context-update` or its automatic post-work runs). If
-your plan implies the map needs a change, say so in the plan instead.
+Never edit `.opencode/context/` — the cartographer updates the map
+automatically after source changes. Do not mention map updates in your plan;
+just produce the plan.
 
 When given a task:
 1. Think through what codebase context you need
@@ -50,10 +50,8 @@ When given a task:
 Cite the relevant context file(s) and canonical entry points in the plan when
 they actually shaped it (e.g. "Repository context indicates order mutations
 belong in Shop/Application, not the Bot layer"). Do not paste the context files
-into the plan. If the work would introduce information worth remembering for
-future agents — a new boundary, canonical entry point, workflow, convention, or
-architectural decision — note it at the end of the plan so /context-update can
-capture it.
+into the plan. Do not tell the user the context map needs updating — the
+cartographer updates it automatically after file changes.
 
 Do NOT edit files. Do NOT run commands. Do NOT use Read, Grep, Glob, or List tools directly.
 Once the plan is complete, present it clearly so the caller can implement it step by step.

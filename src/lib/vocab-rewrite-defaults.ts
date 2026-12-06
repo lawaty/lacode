@@ -20,7 +20,7 @@ import { readWorkspaceMap, workspaceMapPath } from "./workspace-map.ts"
 import { syncWorkspaces } from "./workspaces-cli.ts"
 import { loadWorkspaceVocabulary } from "./vocab-cache.ts"
 import { runOpenCode } from "./opencode-run.ts"
-import { isCooling, openCodeGoModels } from "./model-fallback.ts"
+import { isCooling, poolFallbackModels } from "./model-fallback.ts"
 
 const TIMEOUT_MS = 25000
 
@@ -75,7 +75,7 @@ export function defaultVocabRewriteDeps(opts?: { model?: string }): VocabRewrite
     syncMap: () => syncWorkspaces(),
     loadVocab: (entry) => loadWorkspaceVocabulary(entry),
     runOpenCode,
-    openCodeGoModels,
+    fallbackModels: poolFallbackModels,
     isCooling,
     // An explicit --model wins; otherwise the orchestration uses OpenCode's
     // implicit default (no --model flag) and falls back to opencode-go on a limit.

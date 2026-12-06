@@ -2,8 +2,8 @@
  * Prompt critique (beta).
  *
  * Opt-in, default off. When the `promptCritique` option is `true`, LaCode
- * prepends this instruction to the prompts of the primary and planner agents
- * only. Subagents (explore, implement, context), the hidden instructions
+ * prepends this instruction to the prompts of the primary, review, and planner
+ * agents only. Subagents (explore, implement, context), the hidden instructions
  * writer, and the generated pool variants are deliberately left alone.
  *
  * The marker makes the prefix idempotent: the config hook can run more than
@@ -26,11 +26,11 @@ export const PROMPT_CRITIQUE_INSTRUCTION =
   + "judgment. Never push rewrites of working code.\n\n"
 
 /**
- * Agents that receive the critique instruction. These are the primary and
- * planner agents; `basic` and `expert` may be user-defined, and the opt-in
+ * Agents that receive the critique instruction. These are the primary, review,
+ * and planner agents; `basic` and `expert` may be user-defined, and the opt-in
  * explicitly authorises prefixing them.
  */
-export const PROMPT_CRITIQUE_AGENTS = ["build", "plan", "basic", "expert"] as const
+export const PROMPT_CRITIQUE_AGENTS = ["build", "plan", "review", "basic", "expert"] as const
 
 /**
  * Prepend the critique instruction to the allowlisted agents present in the

@@ -3,7 +3,7 @@
 // Pure lib module: no plugin export, all I/O through injected seams. It resolves
 // the active VS Code workspace from the map, loads that workspace's vocabulary,
 // builds the rewrite prompt and calls OpenCode with the configured default model
-// first, then non-cooling opencode-go fallbacks, under one total deadline.
+// first, then non-cooling pool fallbacks, under one total deadline.
 // Every outcome is a result; nothing is thrown out and nothing is printed.
 
 import { resolveWindow, type WorkspaceEntry, type WorkspaceMap } from "./workspace-map.ts"
@@ -16,7 +16,7 @@ export type VocabRewriteDeps = {
   syncMap: () => Promise<WorkspaceMap>
   loadVocab: (entry: WorkspaceEntry) => Promise<VocabLoadResult>
   runOpenCode: (opts: { prompt: string; model?: string; dir: string; timeoutMs: number }) => Promise<OpenCodeRunResult>
-  openCodeGoModels: () => Promise<string[]>
+  fallbackModels: () => Promise<string[]>
   readDefaultModel: () => Promise<string | undefined>
   isCooling: (model: string) => Promise<boolean>
   notify: (title: string, message: string) => void
@@ -95,7 +95,7 @@ export async function rewriteTranscript(
     const prompt = buildRewritePrompt(transcript, terms)
 
     // 3. Build the ordered model attempts. The configured default is used
-    // implicitly (no --model flag); fallbacks are explicit opencode-go ids.
+    // implicitly (no --model flag); fallbacks are non-cooling pool models.
     const cooling = async (model: string): Promise<boolean> => {
       try {
         return (await deps.isCooling(model)) === true
@@ -117,7 +117,7 @@ export async function rewriteTranscript(
     }
     let fallbacks: string[] = []
     try {
-      const list = await deps.openCodeGoModels()
+      const list = await deps.fallbackModels()
       fallbacks = Array.isArray(list) ? list : []
     } catch {
       fallbacks = []

@@ -9,7 +9,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
-import { applyScanBench, buildPool, bumpCanaryAttempts, canaryBackoffSeconds, canaryRetryFile, computeScanBench, coolingPoolMembers, degradedRetryDelay, degradedRetryPlan, FALLBACK_MARKER, poolSlotCount, readCanaryAttempts, renderTimerUnits, resetCanaryAttempts, scanBenchFile, scheduleRetry, scheduleRetrySoon, shouldKeepPool, updateCanaryAttempts } from "../scripts/refresh-pool.mjs"
+import { applyScanBench, buildPool, bumpCanaryAttempts, canaryBackoffSeconds, canaryRetryFile, computeScanBench, coolingPoolMembers, degradedRetryDelay, degradedRetryPlan, poolSlotCount, readCanaryAttempts, readPaidReserve, renderTimerUnits, resetCanaryAttempts, scanBenchFile, scheduleRetry, scheduleRetrySoon, shouldKeepPool, updateCanaryAttempts } from "../scripts/refresh-pool.mjs"
 
 const NOW = new Date("2026-11-06T12:00:00.000Z")
 const GENERATED = "2026-11-06T03:41:14.089Z"
@@ -28,6 +28,7 @@ const SELECTION = [
   { model: "opencode-go/iceman-contributor-free", weight: 4, context: 262144 },
   { model: "openrouter/cohere/north-mini-code:free", weight: 2, context: 256000 },
   { model: "console-openrouter/cohere/north-mini-code:free", weight: 2, context: 256000 },
+  { model: "groq/openai/gpt-oss-20b", weight: 2, context: 131072 },
   { model: "opencode/crouton-alpha-free", weight: 2, bucket: "opencode", context: 1048576 },
 ]
 
@@ -35,7 +36,7 @@ const makeScores = (overrides = {}) => ({
   generatedAt: GENERATED,
   providers: [],
   selection: SELECTION,
-  warnings: ["only 6 scorable model(s) available, wanted 10"],
+  warnings: ["only 7 scorable model(s) available, wanted 10"],
   ...overrides,
 })
 
@@ -58,26 +59,22 @@ test("buildPool omits ceil: when the ceiling equals the weight", () => {
 })
 
 
-test("buildPool writes the fallback section after the primary slots", () => {
-  const { text, fallback } = buildPool({
+test("buildPool never writes a fallback section", () => {
+  const { text } = buildPool({
     scores: makeScores({ fallback: [{ model: "mistral/x", weight: 1, bucket: "mistral", context: null }] }),
     currentPoolText: CURRENT_POOL,
     now: NOW,
   })
-  assert.deepEqual(fallback, ["mistral/x  1  b:mistral"])
-  assert.ok(text.includes("# --- fallback ---"), "the marker must be written")
-  assert.ok(
-    text.indexOf("# --- fallback ---") > text.indexOf("opencode-go/beam-free"),
-    "the fallback section must come after the primary slots",
-  )
+  assert.ok(!text.includes("# --- fallback ---"), "the marker must not be written")
+  assert.ok(!text.includes("mistral/x"), "a legacy score-file fallback must be ignored")
 })
 
 
-test("a legacy score file keeps the configured ceiling and fallback section", () => {
+test("a legacy score file keeps the configured ceiling and ignores its fallback section", () => {
   const current = [
     "# header",
     "opencode-go/a  4  ceil:8  c:1048576",
-    FALLBACK_MARKER,
+    "# --- fallback ---",
     "mistral/x  1  c:131072",
     "",
   ].join("\n")
@@ -87,18 +84,83 @@ test("a legacy score file keeps the configured ceiling and fallback section", ()
   })
   const kept = buildPool({ scores: legacy, currentPoolText: current, now: NOW })
   assert.deepEqual(kept.slots, ["opencode-go/a  4  ceil:8  c:1048576"])
-  assert.deepEqual(kept.fallback, ["mistral/x  1  c:131072"])
-  assert.ok(kept.text.includes(FALLBACK_MARKER))
+  assert.ok(!kept.text.includes("# --- fallback ---"))
+  assert.ok(!kept.text.includes("mistral/x"), "a legacy fallback section is not carried forward")
 
-  // An explicit empty fallback is a decision, not a missing field: it removes
-  // the section.
   const explicit = buildPool({
     scores: makeScores({ selection: [{ model: "opencode-go/a", weight: 4, context: 1048576 }], fallback: [] }),
     currentPoolText: current,
     now: NOW,
   })
-  assert.deepEqual(explicit.fallback, [])
-  assert.ok(!explicit.text.includes(FALLBACK_MARKER))
+  assert.ok(!explicit.text.includes("# --- fallback ---"))
+})
+
+const RESERVE_WINNER = {
+  model: "opencode-go/paid",
+  input: 0.1,
+  output: 0.2,
+  blended: 0.3,
+  context: 1048576,
+  computedAt: "2026-12-05T00:00:00.000Z",
+}
+
+test("buildPool writes the paid reserve only when enabled", () => {
+  const scores = makeScores({ paidReserve: { winner: RESERVE_WINNER } })
+  const off = buildPool({ scores, currentPoolText: CURRENT_POOL, now: NOW })
+  assert.deepEqual(off.reserve, [])
+  assert.ok(!off.text.includes("lastresort"))
+
+  const on = buildPool({ scores, currentPoolText: CURRENT_POOL, now: NOW, paidReserve: true })
+  assert.deepEqual(on.reserve, ["opencode-go/paid  2  c:1048576  lastresort"])
+  assert.ok(on.text.trimEnd().endsWith("lastresort"))
+})
+
+test("buildPool rewires the paid reserve when the winner changes", () => {
+  const current = `${CURRENT_POOL}\nopencode-go/old  2  c:1048576  lastresort\n`
+  const scores = makeScores({ paidReserve: { winner: RESERVE_WINNER } })
+  const built = buildPool({ scores, currentPoolText: current, now: NOW, paidReserve: true })
+  assert.deepEqual(built.reserve, ["opencode-go/paid  2  c:1048576  lastresort"])
+  assert.ok(!built.text.includes("opencode-go/old"), "the stale reserve line is replaced")
+})
+
+test("poolSlotCount and shouldKeepPool ignore the paid reserve", () => {
+  const withReserve = `${CURRENT_POOL}\nopencode-go/paid  2  lastresort\n`
+  assert.equal(poolSlotCount(withReserve), poolSlotCount(CURRENT_POOL))
+  assert.equal(
+    shouldKeepPool({ currentPoolText: withReserve, newSlots: CURRENT_POOL.split("\n").filter(Boolean) }).keep,
+    false,
+    "the reserve must not change the keep verdict",
+  )
+})
+
+test("readPaidReserve is fail-closed and reads the plugin option", () => {
+  const dir = mkdtempSync(join(tmpdir(), "lacode-paid-"))
+  const on = join(dir, "on.jsonc")
+  const off = join(dir, "off.jsonc")
+  const stringTrue = join(dir, "string-true.jsonc")
+  const numberOne = join(dir, "number-one.jsonc")
+  const malformed = join(dir, "malformed.jsonc")
+  const topLevel = join(dir, "top-level.jsonc")
+  const recoveredWithErrors = join(dir, "recovered-with-errors.jsonc")
+  writeFileSync(on, '{ "plugin": [["file:///x/dist/index.js", { "paidReserve": true }]] }')
+  writeFileSync(off, '{ "plugin": [["file:///x/dist/index.js", { }]] }')
+  // fail-closed hardening: wrong type, malformed JSONC, and wrong placement must not enable the reserve
+  writeFileSync(stringTrue, '{ "plugin": [["file:///x/dist/index.js", { "paidReserve": "true" }]] }')
+  writeFileSync(numberOne, '{ "plugin": [["file:///x/dist/index.js", { "paidReserve": 1 }]] }')
+  // Deliberately broken JSONC (unbalanced/unparseable structure) — must fail closed.
+  writeFileSync(malformed, '{"plugin": [}')
+  writeFileSync(topLevel, '{ "paidReserve": true, "plugin": [["file:///x/dist/index.js", { }]] }')
+  // Recoverable value but with syntax errors (triple comma) — must fail closed.
+  writeFileSync(recoveredWithErrors, '{"plugin": [ { "paidReserve": true,,, }')
+  assert.equal(readPaidReserve([on]), true)
+  assert.equal(readPaidReserve([off]), false)
+  assert.equal(readPaidReserve([join(dir, "missing.jsonc")]), false)
+  assert.equal(readPaidReserve([stringTrue]), false, "string true must not enable paid reserve")
+  assert.equal(readPaidReserve([numberOne]), false, "numeric 1 must not enable paid reserve")
+  assert.equal(readPaidReserve([malformed]), false, "malformed JSONC must fail closed")
+  assert.equal(readPaidReserve([topLevel]), false, "top-level paidReserve must not enable paid reserve")
+  assert.equal(readPaidReserve([recoveredWithErrors]), false, "recoverable-with-errors JSONC must fail closed")
+  rmSync(dir, { recursive: true, force: true })
 })
 
 test("buildPool writes the scorer selection in order", () => {
@@ -109,13 +171,14 @@ test("buildPool writes the scorer selection in order", () => {
   })
 
   assert.deepEqual(chosen.selected, SELECTION.map((entry) => entry.model))
-  assert.deepEqual(warnings, ["only 6 scorable model(s) available, wanted 10"])
+  assert.deepEqual(warnings, ["only 7 scorable model(s) available, wanted 10"])
   assert.deepEqual(slots, [
     "opencode-go/beam-free  4  c:1048576",
     "opencode-go/crouton-alpha-free  4  c:1048576",
     "opencode-go/iceman-contributor-free  4  c:262144",
     "openrouter/cohere/north-mini-code:free  2  c:256000",
     "console-openrouter/cohere/north-mini-code:free  2  c:256000",
+    "groq/openai/gpt-oss-20b  2  c:131072",
     "opencode/crouton-alpha-free  2  c:1048576  b:opencode",
   ])
 
@@ -174,7 +237,7 @@ test("empty current pool keeps header semantics", () => {
     now: NOW,
   })
   assert.ok(text.includes("# header only"))
-  assert.equal(slots.length, 6)
+  assert.equal(slots.length, 7)
   assert.equal(slots[0], "opencode-go/beam-free  4  c:1048576")
 })
 

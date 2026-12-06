@@ -32,7 +32,7 @@ function makeDeps(overrides = {}) {
       calls.runOpenCode.push(opts)
       return { ok: true, text: "cleaned text" }
     },
-    openCodeGoModels: async () => [...FALLBACKS],
+    fallbackModels: async () => [...FALLBACKS],
     readDefaultModel: async () => DEFAULT,
     isCooling: async (model) => { calls.isCooling.push(model); return false },
     notify: (title, message) => { calls.notify.push({ title, message }) },
@@ -165,7 +165,7 @@ test("all attempts fail: original returned after every model was tried", async (
 test("no default and no fallbacks: reason is no-model, runner never called", async () => {
   const { deps, calls } = makeDeps({
     readDefaultModel: async () => undefined,
-    openCodeGoModels: async () => [],
+    fallbackModels: async () => [],
   })
   const result = await rewriteTranscript("raw text", TITLE, deps)
   assert.equal(result.rewritten, false)

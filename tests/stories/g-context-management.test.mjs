@@ -304,7 +304,11 @@ test("[US-20] the run is told to bootstrap when the map is absent and to update 
   await cold.hooks.event({ event: { type: "file.edited", properties: { file: "src/index.ts" } } })
   await cold.hooks.event({ event: { type: "session.idle", properties: { sessionID: "root" } } })
   assert.match(cold.stub.created[0].title, /auto bootstrap\)$/, "no map yet means bootstrap")
-  assert.match(promptedWith(cold.stub), /Bootstrap the repository context map/, "the bootstrap procedure must be invoked")
+  const bootstrap = promptedWith(cold.stub)
+  assert.match(bootstrap, /Bootstrap the repository context map/, "the bootstrap procedure must be invoked")
+  assert.ok(bootstrap.includes("write the five navigation files within their line budgets"), "bootstrap must name the five navigation files explicitly")
+  assert.ok(bootstrap.includes("create `.opencode/context/vocab.md`"), "bootstrap must require vocab.md creation")
+  assert.ok(bootstrap.includes("at most 40 `- term` lines"), "bootstrap must state the vocab cap")
 
   const warm = await bootAutoupdate({ withMap: true })
   await warm.hooks.event({ event: { type: "file.edited", properties: { file: "src/index.ts" } } })
@@ -312,8 +316,13 @@ test("[US-20] the run is told to bootstrap when the map is absent and to update 
   assert.match(warm.stub.created[0].title, /auto update\)$/, "an existing map means incremental update")
   const text = promptedWith(warm.stub)
   assert.match(text, /Incremental context update/, "the update procedure must be invoked")
+  assert.ok(text.includes("Update a navigation context file only if"), "update must scope edits to navigation context files")
+  assert.ok(text.includes("ensure `.opencode/context/vocab.md` exists"), "update must ensure vocab.md exists")
+  assert.ok(text.includes("create it if missing"), "update must create missing vocab.md")
+  assert.ok(text.includes("refresh it only when project terminology or names changed"), "update must only refresh vocab on terminology/name changes")
   // An update that rewrites the map wholesale is a regression, not a refresh.
   assert.match(text, /no update needed/, "the run must be allowed to conclude that nothing changed")
+  assert.ok(text.includes("vocab is already current"), "update must mention vocab currency in the no-op case")
 })
 
 test("[US-20] idle with nothing pending, a child session, or an ignored path spawns nothing", async () => {
@@ -811,7 +820,7 @@ test("[US-21] the writer rule is checked in both directions: the map is writable
   )
 })
 
-test("[US-21] every non-cartographer agent is told to report map changes, not only that the map is off-limits", async () => {
+test("[US-21] every non-cartographer agent is told the map updates automatically and not to report it", async () => {
   const stub = stubInput()
   const hooks = await bootLaCode(stub, { id: "us21-report-rule", dir: scratch() })
   const cfg = emptyConfig()
@@ -831,21 +840,19 @@ test("[US-21] every non-cartographer agent is told to report map changes, not on
     assert.equal(typeof prompt, "string", `${name} must carry a prompt`)
 
     // Find the paragraph carrying the map rule rather than matching across the
-    // whole prompt: a report instruction elsewhere must not stand in for the one
-    // that belongs beside the prohibition.
+    // whole prompt.
     const rule = prompt
       .split(/\n\s*\n/)
       .find((paragraph) => /(?:Never edit|Do NOT edit) `\.opencode\/context\/`/.test(paragraph))
     assert.ok(rule, `${name} must be told never to edit the map`)
 
-    // Both halves are the point. A permission deny tells the agent that it may
-    // not write the map; only the instruction can tell it what to do with the
-    // finding instead. A paragraph that says "never edit" and stops is the
-    // regression this test catches.
-    assert.match(
+    // The cartographer updates the map automatically, so a worker must not be
+    // told to report map findings to the user.
+    assert.match(rule, /automatic/i, `${name} must be told the map updates automatically`)
+    assert.doesNotMatch(
       rule,
       /(?:say so|report|note it)[^.]*?instead/i,
-      `${name} must be told to report map-relevant findings instead of editing the map`,
+      `${name} must not tell the user to update the map`,
     )
   }
 })

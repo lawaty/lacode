@@ -206,8 +206,7 @@ Trigger: `.opencode/context/` exists and work has just been done here.
 Do not update documentation merely because source files changed. Do not rewrite
 files wholesale. Do not make timestamp-only edits. Do not add a fact that is
 already stated in another context file — one fact has one home, and the other
-files link to it. If nothing material changed, make no edits and report "no
-update needed".
+files link to it. If `.opencode/context/vocab.md` is missing, create it (`# Vocabulary` heading, at most 40 `- term` lines, no explanations/links/nested bullets); if it exists, refresh it only when project terminology or names changed, keeping it within the same cap. If nothing material changed and vocab is already current, make no edits and report "no update needed".
 
 Every new or changed entry uses the schema above and stays under the file's
 budget. If a file is already over budget, consolidate before adding anything.

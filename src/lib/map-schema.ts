@@ -23,7 +23,7 @@
 // the bottom (`maintainMap`, `auditMap`) own the disk IO and are what the
 // plugin calls.
 
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 
 export type MapMarker = "binding" | "provisional" | "disputed"
@@ -111,6 +111,11 @@ export const MAP_SPECS: MapSpec[] = [
 export const NAVIGATION_FILES = MAP_SPECS.map((spec) => spec.file)
 export const MAP_SPEC_BY_FILE = new Map(MAP_SPECS.map((spec) => [spec.file, spec]))
 export const MAP_FILES = NAVIGATION_FILES
+
+export const VOCAB_FILE = "vocab.md"
+export const VOCAB_MAX_TERMS = 40
+export const VOCAB_HEADING = "# Vocabulary"
+export const VOCAB_TEMPLATE = "# Vocabulary\n"
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -683,6 +688,8 @@ export const auditMap = (root: string, mapDir: string, now = Date.now()): MapAud
     }
   }
 
+  violations.push(...auditVocab(mapDir))
+
   return { ok: violations.length === 0, files, violations }
 }
 
@@ -692,3 +699,98 @@ export const formatViolations = (violations: Violation[], limit = 20): string[] 
     const where = violation.line !== undefined ? `${violation.file}:${violation.line}` : violation.file
     return `${where} [${violation.kind}] ${violation.detail}`
   })
+
+const VOCAB_TERM = /^- (\S(?:.*\S)?)\s*$/
+
+export const validateVocabText = (text: string): Violation[] => {
+  const violations: Violation[] = []
+  const lines = text.split(/\r?\n/)
+  const push = (kind: ViolationKind, detail: string, line?: number) =>
+    violations.push({ file: VOCAB_FILE, kind, detail, ...(line !== undefined ? { line: line + 1 } : {}) })
+
+  let headingIndex = -1
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].trim()) {
+      headingIndex = i
+      break
+    }
+  }
+  if (headingIndex === -1) {
+    push("schema", `missing heading; first non-blank line must be exactly \`${VOCAB_HEADING}\``)
+    return violations
+  }
+  if (lines[headingIndex] !== VOCAB_HEADING) {
+    push("schema", `first non-blank line must be exactly \`${VOCAB_HEADING}\``, headingIndex)
+  }
+
+  let terms = 0
+  for (let i = 0; i < lines.length; i++) {
+    if (i === headingIndex) continue
+    const line = lines[i]
+    if (!line.trim()) continue
+    if (/^#{1,6}\s/.test(line)) {
+      push("schema", "only the # Vocabulary heading is allowed", i)
+      continue
+    }
+    if (/^\s/.test(line)) {
+      push("schema", "nested or indented lines are not allowed; use a flat `- term` list", i)
+      continue
+    }
+    if (!line.startsWith("- ")) {
+      if (/^-/.test(line)) {
+        push("schema", "term must not be empty; use `- term`", i)
+      } else {
+        push("schema", "only `- term` lines are allowed (no explanations, links, or dates)", i)
+      }
+      continue
+    }
+    const match = VOCAB_TERM.exec(line)
+    if (!match) {
+      push("schema", "term must not be empty; use `- term`", i)
+      continue
+    }
+    const term = match[1]
+    if (/\[[^\]]+\]\([^)]+\)|https?:\/\/|`[^`]+`/.test(term)) {
+      push("schema", "term must be plain text (no links or code)", i)
+      continue
+    }
+    if (/\b\d{4}-\d{2}-\d{2}\b/.test(term)) {
+      push("schema", "term must not contain dates", i)
+      continue
+    }
+    terms++
+  }
+
+  if (terms > VOCAB_MAX_TERMS) {
+    push("budget", `${terms} terms exceeds the ${VOCAB_MAX_TERMS}-term cap; keep only the names you dictate often`)
+  }
+  return violations
+}
+
+export const auditVocab = (mapDir: string): Violation[] => {
+  const absolute = path.join(mapDir, VOCAB_FILE)
+  if (!existsSync(absolute)) {
+    return [
+      {
+        file: VOCAB_FILE,
+        kind: "missing-file",
+        detail: `missing; charter is a bounded dictation vocabulary (max ${VOCAB_MAX_TERMS} \`- term\` lines under \`${VOCAB_HEADING}\`)`,
+      },
+    ]
+  }
+  let text: string
+  try {
+    text = readFileSync(absolute, "utf8")
+  } catch {
+    return [{ file: VOCAB_FILE, kind: "missing-file", detail: "unreadable" }]
+  }
+  return validateVocabText(text)
+}
+
+export const ensureVocabFile = (mapDir: string): boolean => {
+  const absolute = path.join(mapDir, VOCAB_FILE)
+  if (existsSync(absolute)) return false
+  mkdirSync(mapDir, { recursive: true })
+  writeFileSync(absolute, VOCAB_TEMPLATE)
+  return true
+}

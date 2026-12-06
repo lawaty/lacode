@@ -1,6 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 import type { TuiPlugin, TuiPluginModule } from "@opencode-ai/plugin/tui"
-import { closeSync, openSync, readSync, statSync } from "node:fs"
+import { appendFileSync, closeSync, openSync, readSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 import { adjustWindowStart, buildTree, clampCursor, clickActionFromSlot, cursorRowIndex, paintedSlotsFrom, renderRows, visibleRows, type PaintedSlot } from "../lib/timeline-view.ts"
@@ -79,6 +79,11 @@ function readEntries(id: string | undefined, cache: TimelineCache): TimelineEntr
   }
 }
 
+function timelineDir(): string {
+  const rawDir = process.env.LACODE_TIMELINE_DIR
+  return rawDir ? resolve(rawDir) : join(homedir(), ".local/share/opencode/lacode/timeline")
+}
+
 const tui: TuiPlugin = async (api) => {
   if (registered) return
   registered = true
@@ -136,28 +141,24 @@ const tui: TuiPlugin = async (api) => {
           cache.rendered = next
         }
 
-        let lastDown: { slot: number; x?: number; y?: number } | undefined
-
-        const onRowDown = (slot: number, event?: { button?: number; x?: number; y?: number }) => {
+        const debugMouse = (obj: Record<string, unknown>) => {
+          if (process.env.LACODE_TIMELINE_DEBUG !== "1") return
           try {
-            if (event && typeof event.button === "number" && event.button !== 0) return
-            lastDown = { slot }
-            if (typeof event?.x === "number") lastDown.x = event.x
-            if (typeof event?.y === "number") lastDown.y = event.y
+            appendFileSync(join(timelineDir(), "mouse-debug.log"), JSON.stringify(obj) + "\n")
           } catch {
-            // Untyped host event surface: a malformed event must never break the UI.
+            // Best-effort diagnostic; must never break the UI.
           }
         }
 
-        const onRowUp = (slot: number, event?: { button?: number; isDragging?: boolean; x?: number; y?: number }) => {
+        let lastMouseEvent: unknown
+
+        const onRowClickDown = (slot: number, event?: { button?: number; isDragging?: boolean }) => {
           try {
-            if (event?.isDragging === true) return
+            if (event && event === lastMouseEvent) return
+            if (event) lastMouseEvent = event
+            debugMouse({ at: "down", slot, sessionId, button: event?.button, isDragging: event?.isDragging })
             if (event && typeof event.button === "number" && event.button !== 0) return
-            const down = lastDown
-            lastDown = undefined
-            if (!down || down.slot !== slot) return
-            if (typeof down.x === "number" && typeof event?.x === "number" && Math.abs(down.x - event.x) > 3) return
-            if (typeof down.y === "number" && typeof event?.y === "number" && Math.abs(down.y - event.y) > 3) return
+            if (event?.isDragging === true) return
             const action = clickActionFromSlot(paintedSlots, slot)
             if (action.type === "ignore") return
             state.cursor = action.primaryIndex
@@ -168,8 +169,8 @@ const tui: TuiPlugin = async (api) => {
               if (api.kv.ready) api.kv.set("lacode.timeline.expanded." + sessionId, Array.from(state.expanded))
             }
             paint()
-          } catch {
-            // Untyped host event surface: a malformed event must never break the UI.
+          } catch (err) {
+            debugMouse({ at: "error", slot, message: String(err) })
           }
         }
 
@@ -190,8 +191,10 @@ const tui: TuiPlugin = async (api) => {
                 width={"100%"}
                 ref={(node: any) => {
                   if (!node) return
-                  node.onMouseDown = (e: any) => onRowDown(index, e)
-                  node.onMouseUp = (e: any) => onRowUp(index, e)
+                  if (process.env.LACODE_TIMELINE_DEBUG === "1") {
+                    node.onMouseEvent = (e: any) => debugMouse({ at: "event", where: "box", slot: index, type: e?.type, button: e?.button, x: e?.x, y: e?.y })
+                  }
+                  node.onMouseDown = (e: any) => onRowClickDown(index, e)
                 }}
               >
                 <text
@@ -201,6 +204,12 @@ const tui: TuiPlugin = async (api) => {
                   fg={index === 0 ? muted : undefined}
                   ref={(node: TimelineLine | undefined) => {
                     rows[index] = node
+                    if (node) {
+                      ;(node as any).onMouseDown = (e: any) => onRowClickDown(index, e)
+                      if (process.env.LACODE_TIMELINE_DEBUG === "1") {
+                        ;(node as any).onMouseEvent = (e: any) => debugMouse({ at: "event", where: "text", slot: index, type: e?.type, button: e?.button, x: e?.x, y: e?.y })
+                      }
+                    }
                     // The last row mounts after every earlier one, so paint once
                     // the whole column exists rather than showing a blank frame.
                     if (index === ENTRY_LINES - 1) paint()

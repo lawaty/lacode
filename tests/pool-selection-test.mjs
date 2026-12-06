@@ -4,7 +4,6 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 
 import {
-  FALLBACK_WEIGHT,
   MAX_TRANSIENT_STREAK,
   SYNTHETIC_RETRY_MS,
   classifyFailure,
@@ -58,8 +57,8 @@ const EXPECTED_SELECTION = [
   { model: "console-openrouter/small-1", weight: 2, context: 131072 },
   { model: "openrouter/small-1", weight: 2, context: 131072 },
   { model: "openrouter/large-1", weight: 1, context: 1048576 },
+  { model: "openrouter/large-2", weight: 1, context: 262144 },
   { model: "console-openrouter/large-1", weight: 1, context: 1048576 },
-  { model: "google/gemini-large", weight: 1, context: 1048576 },
   { model: "opencode/best-free", weight: 2, bucket: "opencode", context: 1048576 },
 ]
 
@@ -70,12 +69,12 @@ test("selectPool selects the expected 10 in order with no warnings", () => {
   assert.equal(selection.length, 10)
 })
 
-test("below-floor and per-provider-capped models are excluded; the reserve costs openrouter one slot", () => {
+test("below-floor and per-provider-capped models are excluded; shared providers cap at two", () => {
   const { selection } = selectPool({ providers: makeProviders() })
   const models = selection.map((row) => row.model)
   assert.ok(!models.includes("opencode/below-floor"))
-  assert.ok(!models.includes("openrouter/small-3"))
-  assert.equal(models.filter((m) => m.startsWith("openrouter/")).length, 2)
+  assert.ok(!models.includes("openrouter/small-3"), "a shared provider keeps at most two smalls")
+  assert.equal(models.filter((m) => m.startsWith("openrouter/")).length, 3)
 })
 
 test("small tier is <200000 weight 2, large tier is >=200000 weight 1; zen is the reserved exception", () => {
@@ -410,44 +409,60 @@ test("selectPool carries a configured ceiling into the selection report", () => 
   )
 })
 
-test("parsePoolSlots marks the fallback section", () => {
+test("parsePoolSlots reads one ordered list and ignores a legacy marker", () => {
   const slots = parsePoolSlots("opencode-go/a  4\n# --- fallback ---\ngroq/x  1\n")
   assert.deepEqual(slots, [
     { model: "opencode-go/a", weight: 4, context: null },
-    { model: "groq/x", weight: 1, context: null, fallback: true },
+    { model: "groq/x", weight: 1, context: null },
   ])
 })
 
-test("selectPool builds a score-ranked fallback from a disjoint provider", () => {
+test("parsePoolSlots reads a last-resort marker; structure counts only free slots", () => {
+  const slots = parsePoolSlots("opencode-go/a  4\nopencode/zen  2  b:opencode\nopencode-go/paid  2  lastresort\n")
+  assert.equal(slots.length, 3)
+  assert.deepEqual(slots[2], { model: "opencode-go/paid", weight: 2, context: null, lastResort: true })
+  const structure = poolStructureValid(slots)
+  assert.equal(structure.valid, true, `the reserve must not break head/tail: ${structure.problems.join("; ")}`)
+  assert.equal(structure.count, 2)
+})
+
+test("selectPool puts every candidate in one ordered list, with no fallback tier", () => {
   const row = (model, score) => ({ model, ok: true, score, context: 1048576 })
   const providers = [
-    { provider: "opencode-go", rows: Array.from({ length: 9 }, (_, i) => row(`opencode-go/m${i}`, 90 - i)) },
+    { provider: "opencode-go", rows: Array.from({ length: 8 }, (_, i) => row(`opencode-go/m${i}`, 90 - i)) },
     { provider: "opencode", rows: [row("opencode/zen", 80), row("opencode/other", 79)] },
     { provider: "mistral", rows: [row("mistral/x", 70)] },
   ]
-  const { selection, fallback } = selectPool({ providers })
+  const result = selectPool({ providers })
+  assert.equal("fallback" in result, false, "no separate fallback tier is returned")
+  const { selection } = result
   assert.equal(selection.length, 10)
-  assert.ok(!selection.some((entry) => entry.model === "mistral/x"), "the primary pool is already full")
-  assert.deepEqual(
-    fallback,
-    [{ model: "mistral/x", weight: FALLBACK_WEIGHT, context: 1048576 }],
-    "the fallback is the rankable model on a provider the primary does not use",
-  )
-  // A second model on the same unknown provider is not eligible either: an
-  // unknown provider is treated as one shared window for fallback disjointness.
-  assert.ok(!fallback.some((entry) => entry.model === "opencode/other"), "a Zen sibling shares the primary's bucket")
+  assert.ok(selection.some((entry) => entry.model === "mistral/x"), "the extra candidate is a trailing slot, not a separate pool")
+  assert.ok(!selection.some((entry) => entry.model === "opencode/other"), "only one zen reserve is taken")
 })
 
-test("fallback takes up to two models from one provider at full weight", () => {
+test("the large tier allows several models from one provider", () => {
   const row = (model, score) => ({ model, ok: true, score, context: 1048576 })
   const providers = [
-    { provider: "opencode-go", rows: Array.from({ length: 10 }, (_, i) => row(`opencode-go/m${i}`, 90 - i)) },
+    { provider: "opencode-go", rows: Array.from({ length: 6 }, (_, i) => row(`opencode-go/m${i}`, 90 - i)) },
     { provider: "cloudflare-workers-ai", rows: [row("cloudflare-workers-ai/a", 80), row("cloudflare-workers-ai/b", 79), row("cloudflare-workers-ai/c", 78)] },
   ]
-  const { fallback } = selectPool({ providers })
-  const cf = fallback.filter((entry) => entry.model.startsWith("cloudflare-workers-ai/"))
-  assert.equal(cf.length, 2, "a provider with several models must contribute more than one fallback seat")
-  for (const entry of cf) assert.equal(entry.weight, FALLBACK_WEIGHT)
+  const { selection } = selectPool({ providers })
+  const cf = selection.filter((entry) => entry.model.startsWith("cloudflare-workers-ai/"))
+  assert.equal(cf.length, 2, "a shared provider is capped at two slots")
+  for (const entry of cf) assert.equal(entry.weight, 1)
+})
+
+test("selectPool skips a sub-floor learned TPM but keeps an at-floor or unknown one", () => {
+  const mk = (provider, model, score, context) => ({ provider, rows: [{ model, ok: true, score, context }] })
+  const providers = [
+    mk("opencode-go", "opencode-go/a", 95, 1048576),
+    mk("groq", "groq/low", 90, 131072),
+    mk("openrouter", "openrouter/edge", 89, 300000),
+  ]
+  const { selection } = selectPool({ providers, learnedTpm: { "groq/low": 8000, "openrouter/edge": 20000 }, poolSize: 5 })
+  assert.ok(!selection.some((row) => row.model === "groq/low"), "a sub-floor learned TPM must not be selected")
+  assert.ok(selection.some((row) => row.model === "openrouter/edge"), "an at-floor learned TPM is kept")
 })
 
 test("poolStructureValid accepts a full contract pool and names violations", () => {
@@ -511,10 +526,15 @@ test("current members survive an unscanned provider and are marked retained", ()
 })
 
 test("a healthy-but-capped member is not retained over the caps", () => {
-  // openrouter/small-3 is healthy but capped out (MAX_PER_PROVIDER=2 smalls rank higher).
-  const current = [{ model: "openrouter/small-3", weight: 2, context: 131000 }]
-  const { selection } = selectPool({ providers: makeProviders(), previousProviders: [], currentSlots: current, now: NOW })
-  assert.ok(!selection.some((row) => row.model === "openrouter/small-3"), "caps decide healthy members, not retention")
+  // A fourth openrouter small ranks below the three the per-provider cap keeps.
+  const providers = makeProviders().map((entry) =>
+    entry.provider === "openrouter"
+      ? { ...entry, rows: [...entry.rows, { model: "openrouter/small-4", ok: true, score: 70, context: 131000 }] }
+      : entry,
+  )
+  const current = [{ model: "openrouter/small-4", weight: 2, context: 131000 }]
+  const { selection } = selectPool({ providers, previousProviders: [], currentSlots: current, now: NOW })
+  assert.ok(!selection.some((row) => row.model === "openrouter/small-4"), "caps decide healthy members, not retention")
 })
 
 const genericProviders = () => [

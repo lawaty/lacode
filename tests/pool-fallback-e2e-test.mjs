@@ -1,6 +1,11 @@
 // End-to-end: score payload -> refresh-pool -> parsed pool.txt -> real plugin
 // hooks. This is deliberately not a unit test of one function: it proves the
-// ceiling and fallback facts survive the whole chain and actually steer routing.
+// ceiling and ORDER facts survive the whole chain and actually steer routing.
+//
+// The pool is ONE ordered list. A later slot is the implicit fallback for the
+// ones before it and is used only when every earlier usable slot is at its
+// weight; there is no separate fallback tier. A legacy `# --- fallback ---`
+// marker is folded into the tail and ignored.
 //
 // No network, no server: the scorer's *input* (providers/rows) is synthetic and
 // the selection policy is the real `selectPool`, the writer is the real
@@ -27,44 +32,40 @@ const spawnExplore = async (hooks, callID) => {
   return out.args.subagent_type
 }
 
-test("scorer payload -> pool.txt -> runtime keeps ceiling and fallback facts", () => {
-  // Nine go models fill the head, one zen model is the tail reserve; the pool is
-  // full at ten, so the rankable mistral row is only reachable as a fallback.
+test("scorer payload -> pool.txt -> runtime keeps ceiling and order", () => {
+  // Nine go models fill the head, one zen model is the tail reserve; the small
+  // mistral row is ranked into the middle. No secondary/fallback tier is emitted.
   const providers = [
-    { provider: "opencode-go", rows: Array.from({ length: 9 }, (_, i) => row(`opencode-go/m${i}`, 95 - i)) },
+    { provider: "opencode-go", rows: Array.from({ length: 8 }, (_, i) => row(`opencode-go/m${i}`, 95 - i)) },
     { provider: "opencode", rows: [row("opencode/zen", 80)] },
     { provider: "mistral", rows: [row("mistral/x", 70, 131_072)] },
   ]
-  // A ceiling configured on the running pool must survive into the report.
   const currentSlots = [{ model: "opencode-go/m0", weight: 4, ceiling: 8 }]
 
-  const { selection, fallback, warnings } = selectPool({ providers, currentSlots })
-  assert.equal(selection.length, 10, "the primary selection is full")
-  assert.equal(fallback.length, 1, "the disjoint mistral model is the fallback")
-  assert.equal(fallback[0].model, "mistral/x")
+  const result = selectPool({ providers, currentSlots })
+  assert.equal("fallback" in result, false, "selectPool must not return a separate fallback tier")
+  const { selection, warnings } = result
+  assert.equal(selection.length, 10, "all rankable candidates are one ordered list")
+  assert.ok(selection.some((entry) => entry.model === "mistral/x"), "the tail row is part of the same list")
   assert.equal(selection.find((entry) => entry.model === "opencode-go/m0").ceiling, 8)
 
   const built = buildPool({
-    scores: { generatedAt: "2026-11-12T00:00:00.000Z", providers, selection, fallback, warnings },
+    scores: { generatedAt: "2026-11-12T00:00:00.000Z", providers, selection, warnings },
     currentPoolText: "",
     now: "2026-11-12T00:00:00.000Z",
   })
   assert.ok(built.text.includes("ceil:8"), `the ceiling must be rendered:\n${built.text}`)
-  assert.ok(built.text.includes(FALLBACK_MARKER), `the fallback marker must be rendered:\n${built.text}`)
-  assert.ok(
-    built.text.indexOf(FALLBACK_MARKER) > built.text.indexOf("opencode-go/m0"),
-    "the fallback section must follow the primary slots",
-  )
+  assert.ok(!built.text.includes(FALLBACK_MARKER), `no fallback section must be rendered:\n${built.text}`)
 
   const parsed = pool.parseSlotText(built.text, "e2e")
   assert.deepEqual(parsed.problems, [], `the generated pool must parse cleanly: ${parsed.problems.join("; ")}`)
-  assert.equal(parsed.slots.filter((slot) => !slot.fallback).length, 10)
-  assert.equal(parsed.slots.filter((slot) => slot.fallback).length, 1)
+  assert.equal(parsed.slots.length, 10)
+  assert.equal(parsed.slots.some((slot) => slot.fallback), false, "no slot carries a fallback flag")
   assert.equal(parsed.slots.find((slot) => slot.model === "opencode-go/m0").ceiling, 8)
-  assert.equal(parsed.slots.find((slot) => slot.model === "mistral/x").fallback, true)
+  assert.equal(parsed.slots[parsed.slots.length - 1].model, "opencode/zen", "the zen tail stays last")
 })
 
-test("a parsed pool fills in passes, then uses the fallback only when every primary is unusable", async () => {
+test("a parsed pool fills in declaration order and folds a legacy fallback section into the tail", async () => {
   const text = [
     "primary/a  1  ceil:2",
     "primary/b  1",
@@ -73,42 +74,44 @@ test("a parsed pool fills in passes, then uses the fallback only when every prim
     "",
   ].join("\n")
   const parsed = pool.parseSlotText(text, "e2e")
-  assert.deepEqual(parsed.problems, [], `unexpected parse warnings: ${parsed.problems.join("; ")}`)
-  assert.equal(parsed.slots.length, 3)
-  assert.equal(parsed.slots[2].fallback, true)
+  assert.ok(
+    parsed.problems.some((problem) => /fallback ---.*deprecated/i.test(problem)),
+    `expected a deprecation warning: ${parsed.problems.join("; ")}`,
+  )
+  assert.deepEqual(parsed.slots.map((slot) => slot.model), ["primary/a", "primary/b", "fallback/x"])
+  assert.equal(parsed.slots.some((slot) => slot.fallback), false)
 
   const stub = stubInput()
   const dir = scratch()
-  // Drive the real flat-file parser, not a pre-parsed array: booting from
-  // `models` would re-parse every entry as a primary slot and drop the marker.
   const file = join(scratch(), "pool.txt")
   writeFileSync(file, text)
   const hooks = await bootLaCode(stub, { id: "e2e-route", dir, modelsFile: file })
   await hooks.config(configFor(parsed.slots.map((slot) => slot.model)))
 
-  // Pass 1 gives one claim to a and one to b; pass 2 deepens a to its ceiling.
+  // The trailing slot is the implicit fallback: it is used only after every
+  // earlier slot has reached its weight; then later passes deepen `a` toward
+  // its ceiling.
   assert.deepEqual(
     [await spawnExplore(hooks, "r0"), await spawnExplore(hooks, "r1"), await spawnExplore(hooks, "r2")],
-    ["explore-1", "explore-2", "explore-1"],
-    "routing must repeat the pass toward the ceiling",
+    ["explore-1", "explore-2", "explore-3"],
+    "the trailing slot must not be used before the earlier ones are at their weight",
   )
+  assert.equal(await spawnExplore(hooks, "r3"), "explore-1", "the ceiling deepens after the whole pool reaches its weight")
 
   const status = (await hooks.tool.pool_status.execute({}, {})).output
   assert.match(status, /slot 1 w1 c2/, `the status must show the explicit ceiling:\n${status}`)
-  assert.match(status, /\[fallback\]/, `the status must tag the fallback slot:\n${status}`)
-  assert.match(status, /1 primary slot\(s\) \+ 1 fallback slot\(s\)|2 primary slot\(s\) \+ 1 fallback slot\(s\)/, `the status must count both pools:\n${status}`)
-
-  // While any primary slot is usable, overflow must stay in the primary.
-  assert.equal(await spawnExplore(hooks, "r3"), "explore-2", "overflow must stay in the primary")
+  assert.match(status, /3 slot\(s\)/, `the status must count the whole ordered list:\n${status}`)
+  assert.ok(!status.includes("[fallback]"), `no fallback tag:\n${status}`)
   await hooks.dispose()
 })
 
-test("fallback routing activates only after every primary slot is cooled", async () => {
-  const parsed = pool.parseSlotText(`primary/a  1\nprimary/b  1\n${FALLBACK_MARKER}\nfallback/x  1\n`, "e2e")
+test("a trailing slot routes once the earlier slots are cooled", async () => {
+  const text = `primary/a  1\nprimary/b  1\n${FALLBACK_MARKER}\nfallback/x  1\n`
+  const parsed = pool.parseSlotText(text, "e2e")
   const stub = stubInput()
   const dir = scratch()
   const file = join(scratch(), "pool.txt")
-  writeFileSync(file, `primary/a  1\nprimary/b  1\n${FALLBACK_MARKER}\nfallback/x  1\n`)
+  writeFileSync(file, text)
   const hooks = await bootLaCode(stub, { id: "e2e-fallback", dir, modelsFile: file })
   await hooks.config(configFor(parsed.slots.map((slot) => slot.model)))
 
@@ -124,13 +127,14 @@ test("fallback routing activates only after every primary slot is cooled", async
     })
   }
 
-  assert.equal(await spawnExplore(hooks, "f2"), "explore-3", "the fallback must route once the primary is exhausted")
+  assert.equal(await spawnExplore(hooks, "f2"), "explore-3", "the trailing slot routes when every earlier slot is unusable")
   const status = (await hooks.tool.pool_status.execute({}, {})).output
-  assert.match(status, /slot 3 .*fallback\/x.*\[fallback\]/, `the fallback slot must be the next one:\n${status}`)
+  assert.match(status, /slot 3 w1  fallback\/x/, `the trailing slot must be the next one:\n${status}`)
+  assert.ok(!status.includes("[fallback]"), `no fallback tag:\n${status}`)
   await hooks.dispose()
 })
 
-test("JSON fallbackSlots: an overlapping bucket is dropped and a reload sees the change", () => {
+test("JSON fallbackSlots fold into the ordered tail and a reload sees the change", () => {
   const dir = scratch()
   const file = join(dir, "pool.json")
   writeFileSync(
@@ -148,12 +152,15 @@ test("JSON fallbackSlots: an overlapping bucket is dropped and a reload sees the
   const warnings = []
   pool.init(s, (message) => warnings.push(message))
 
-  assert.deepEqual(s.slots.map((slot) => slot.model), ["opencode/a", "other/c"])
+  assert.deepEqual(s.slots.map((slot) => slot.model), ["opencode/a", "opencode/b", "other/c"])
   assert.equal(s.slots[0].ceiling, 3)
-  assert.equal(s.slots[1].fallback, true)
-  assert.ok(warnings.some((warning) => /shares a limit window/.test(warning)), `expected a disjointness warning: ${warnings}`)
+  assert.equal(s.slots.some((slot) => slot.fallback), false)
+  assert.ok(
+    warnings.some((warning) => /fallbackSlots.*deprecated/.test(warning)),
+    `expected a deprecation warning: ${warnings}`,
+  )
 
-  // The table is hot-reloadable: a new fallback and a ceiling change are a
+  // The table is hot-reloadable: a new trailing slot and a ceiling change are a
   // changed signature, not a silent no-op.
   writeFileSync(
     file,
@@ -166,7 +173,7 @@ test("JSON fallbackSlots: an overlapping bucket is dropped and a reload sees the
   assert.equal(reload.changed, true)
   assert.equal(s.slots[0].ceiling, 5)
   assert.equal(s.slots[1].ceiling, 2)
-  assert.equal(s.slots[1].fallback, true)
+  assert.equal(s.slots.some((slot) => slot.fallback), false)
 })
 
 test("context-aware routing also deepens a slot toward its ceiling", () => {
@@ -194,7 +201,7 @@ test("context-aware routing also deepens a slot toward its ceiling", () => {
   assert.equal(pool.poolPass(s, snap, 150_000), 2, "the status pass is the deepening pass")
 })
 
-test("a fallback slot naming a primary model is dropped even without an explicit bucket", () => {
+test("a legacy fallbackSlots duplicate is kept in order, not deduplicated", () => {
   const parsed = pool.parseSlots(
     {
       slots: [{ model: "other/c", weight: 1 }],
@@ -202,17 +209,16 @@ test("a fallback slot naming a primary model is dropped even without an explicit
     },
     "test",
   )
-  assert.deepEqual(parsed.slots.map((slot) => slot.model), ["other/c"])
-  assert.equal(parsed.slots[0].fallback, undefined)
-  assert.ok(parsed.problems.some((problem) => /shares a limit window/.test(problem)))
+  assert.deepEqual(parsed.slots.map((slot) => slot.model), ["other/c", "other/c"])
+  assert.equal(parsed.slots.some((slot) => slot.fallback), false)
+  assert.ok(parsed.problems.some((problem) => /fallbackSlots.*deprecated/.test(problem)))
 })
 
-test("pool_status judges structure on the primary and tags the fallback section", async () => {
+test("pool_status judges structure across the whole ordered list", async () => {
   const text = [
     "opencode-go/a  4  c:1048576",
-    "opencode/zen  2  b:opencode  c:1048576",
-    FALLBACK_MARKER,
     "mistral/x  1  c:131072",
+    "opencode/zen  2  b:opencode  c:1048576",
   ].join("\n")
   const parsed = pool.parseSlotText(text, "e2e")
   const stub = stubInput()
@@ -223,9 +229,9 @@ test("pool_status judges structure on the primary and tags the fallback section"
   await hooks.config(configFor(parsed.slots.map((slot) => slot.model)))
 
   const status = (await hooks.tool.pool_status.execute({}, {})).output
-  assert.match(status, /pool structure: intact/, `the fallback must not break the primary head/tail verdict:\n${status}`)
-  assert.match(status, /2 primary slot\(s\) \+ 1 fallback slot\(s\)/, `the status must count both pools:\n${status}`)
-  assert.match(status, /slot 3 w1  mistral\/x \[fallback\]/, `the fallback slot must be tagged:\n${status}`)
+  assert.match(status, /pool structure: intact/, `the whole ordered list must keep the head/tail verdict:\n${status}`)
+  assert.match(status, /3\/10 slots/, `the structure line must use the contract size:\n${status}`)
+  assert.ok(!status.includes("[fallback]"), `no fallback tag:\n${status}`)
   await hooks.dispose()
 })
 
@@ -257,18 +263,14 @@ test("pool_status uses provider-neutral structure line when opencode-go is unava
   await hooks.dispose()
 })
 
-test("structure and slot counts judge the primary only", () => {
+test("parsePoolSlots reads the whole ordered list", () => {
   const text = [
     "opencode-go/a  4",
     "groq/a  2",
-    "opencode/zen  2  b:opencode",
-    FALLBACK_MARKER,
     "mistral/x  1",
+    "opencode/zen  2  b:opencode",
   ].join("\n")
   const slots = parsePoolSlots(text)
-  assert.equal(slots.filter((slot) => !slot.fallback).length, 3)
-  assert.equal(slots.filter((slot) => slot.fallback).length, 1)
-  // The head/tail contract is about the primary pool; the fallback must not
-  // make a structurally sound primary read as broken.
-  assert.equal(pool.parseSlotText(text, "e2e").problems.some((problem) => /structure/i.test(problem)), false)
+  assert.equal(slots.length, 4)
+  assert.equal(slots.some((slot) => slot.fallback), false)
 })

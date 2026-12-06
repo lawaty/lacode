@@ -5,11 +5,21 @@
 export const MIN_CONTEXT = 100_000
 export const SMALL_CONTEXT_MAX = 200_000
 export const MIN_SCORE = 60
+// The pool is ONE ordered list. There is no secondary/fallback tier: a later
+// slot is the implicit fallback for the ones before it, so the selector just
+// ranks the best slots and lets declaration order decide who gets used first.
+// Per-model providers (opencode-go, openrouter) are not capped; every other
+// provider spends ONE shared window, so it is capped at two slots.
 export const POOL_SIZE = 10
 export const MAX_ZEN = 1
 export const LARGE_RESERVE = 3
 export const MAX_PER_PROVIDER = 2
-export const MAX_PER_PROVIDER_LARGE = 1
+export const MAX_PER_PROVIDER_LARGE = 2
+// A model the runtime has measured below this tokens/minute is dropped from the
+// slot table by `applyLearnedTpm` (src/lib/pool.ts MIN_SLOT_TPM). Selecting it
+// would only make the file promise a slot that disappears at load, so the
+// selector skips it up front and fills the room with the next candidate.
+export const MIN_LEARNED_TPM = 20_000
 export const DEFAULT_QUOTA_RETRY_MS = 15 * 60 * 1000
 export const CREDIT_RETRY_MS = 6 * 60 * 60 * 1000
 export const MAX_RETRY_DELAY_MS = 24 * 60 * 60 * 1000
@@ -147,12 +157,13 @@ export const providerOf = (model) => String(model ?? "").split("/")[0]
 // Which providers spend ONE shared quota window across their free models.
 // `opencode` (Zen) is the known case: every free model draws from the same free
 // bucket, which is why the primary selector tags it `b:opencode`. `opencode-go`
-// is known to publish a per-model window. For any other provider the scorer
-// cannot claim two models are independent, so fallback disjointness treats the
-// provider as one shared window (the safe direction). The primary selection is
-// unchanged unless a bucket is explicit or the provider is a known shared one.
+// publishes a per-model window. `openrouter` is treated as per-model too (each
+// `:free` model has its own limit) — this is the user's asserted assumption, not
+// a formally verified one; flip this one line if it turns out to be shared.
+// For any other provider the scorer cannot claim two models are independent, so
+// it treats the provider as one shared window (the safe direction).
 export const SHARED_PROVIDER_BUCKETS = { opencode: "opencode" }
-const PER_MODEL_PROVIDERS = new Set(["opencode-go"])
+export const PER_MODEL_PROVIDERS = new Set(["opencode-go", "openrouter"])
 
 /** The quota group a candidate actually spends: declared, known-shared, or its own model. */
 export function effectiveBucketFor(model, declared) {
@@ -166,17 +177,6 @@ export function effectiveBucketFor(model, declared) {
 export function bucketToWriteFor(model, declared) {
   return declared ?? SHARED_PROVIDER_BUCKETS[providerOf(model)]
 }
-
-/** How many disjoint models the secondary pool keeps. */
-export const FALLBACK_POOL_SIZE = 5
-// Fallback seats are real capacity, not a token gesture: give each enough weight
-// to run work, and allow up to two models from one fallback provider so a
-// provider with several distinct models is not reduced to a single w1 seat.
-export const FALLBACK_WEIGHT = 2
-const MAX_FALLBACK_PER_PROVIDER = 2
-
-// The fallback-section marker inside pool.txt, shared with the runtime parser.
-const FALLBACK_MARKER = /^(?:#\s*-*\s*fallback(?:\s+slots)?\s*-*|\[fallback\])$/i
 
 /**
  * Read `# exclude-provider: name[,name]` directives from a pool.txt header.
@@ -200,19 +200,12 @@ export function parsePoolDirectives(text) {
   return excluded
 }
 
-/**
- * Parse pool.txt slot lines into [{ model, weight, bucket?, context?, ceiling?, fallback? }].
- * Comments and blanks are ignored; weight defaults to 1. A line that is exactly
- * `# --- fallback ---` (or `[fallback]`) starts the fallback section.
- */
+// The list is ONE ordered table: a later slot is the implicit fallback for the
+// ones before it and is used only when every earlier usable slot is at its
+// weight. A legacy `# --- fallback ---` marker is just a comment and is ignored.
 export function parsePoolSlots(text) {
   const out = []
-  let section = "primary"
   for (const line of String(text ?? "").split(/\r?\n/)) {
-    if (FALLBACK_MARKER.test(line.trim())) {
-      section = "fallback"
-      continue
-    }
     const code = line.split("#")[0].trim()
     if (!code || !code.includes("/")) continue
     const [model, weight] = code.split(/\s+/)
@@ -220,13 +213,14 @@ export function parsePoolSlots(text) {
     const bucket = /b:([^\s]+)/.exec(code)?.[1]
     const context = /c:(\d+)/.exec(code)?.[1]
     const ceiling = /ceil:(\d+)/.exec(code)?.[1]
+    const lastResort = /(?:^|\s)lastresort(?:\s|$)/i.test(code)
     out.push({
       model,
       weight: Number(weight) > 0 ? Number(weight) : 1,
       ...(ceiling ? { ceiling: Number(ceiling) } : {}),
       ...(bucket ? { bucket } : {}),
       context: context ? Number(context) : null,
-      ...(section === "fallback" ? { fallback: true } : {}),
+      ...(lastResort ? { lastResort: true } : {}),
     })
   }
   return out
@@ -253,8 +247,8 @@ export function poolStructureValid(slots, options = {}) {
     model: entry?.model ?? "",
     weight: Number(entry?.weight) || 0,
     bucket: entry?.bucket,
-    fallback: entry?.fallback === true,
-  })).filter((entry) => entry.model.includes("/") && !entry.fallback)
+    lastResort: entry?.lastResort === true,
+  })).filter((entry) => entry.model.includes("/") && !entry.lastResort)
   if (!go) {
     if (lines.length === 0) problems.push("no slots")
     return { valid: lines.length > 0, problems, count: lines.length }
@@ -300,9 +294,23 @@ export function selectPool({
   minScore = MIN_SCORE,
   poolSize = POOL_SIZE,
   maxZen = MAX_ZEN,
+  learnedTpm,
   goStructure,
   now = Date.now,
 } = {}) {
+  // Learned TPM is the runtime's own measurement (`learned-tpm.json`). A value
+  // below the slot floor means the model cannot serve a pooled request, so it is
+  // not rankable; absent means no evidence and stays rankable.
+  const learnedFor = (model) => {
+    if (learnedTpm === undefined || learnedTpm === null) return undefined
+    const raw = learnedTpm instanceof Map ? learnedTpm.get(model) : learnedTpm[model]
+    const value = Number(raw)
+    return Number.isFinite(value) ? value : undefined
+  }
+  const learnedOk = (model) => {
+    const tpm = learnedFor(model)
+    return tpm === undefined || tpm >= MIN_LEARNED_TPM
+  }
   const rankable = (row) =>
     row?.ok === true &&
     typeof row.score === "number" &&
@@ -312,7 +320,8 @@ export function selectPool({
     // A stale success carried beside a current failure is rankable only while the
     // failure streak is short. Once the model has failed MAX_TRANSIENT_STREAK
     // scans in a row, the old score stops being evidence about the present.
-    Number(row?.failStreak ?? 0) < MAX_TRANSIENT_STREAK
+    Number(row?.failStreak ?? 0) < MAX_TRANSIENT_STREAK &&
+    learnedOk(String(row?.model ?? ""))
   const byScore = (a, b) => b.score - a.score || String(a.model).localeCompare(String(b.model))
   const nowMs = typeof now === "function" ? Number(now()) : Number(now)
   const normalize = (row) => {
@@ -325,11 +334,14 @@ export function selectPool({
   const rows = rowsOf(providers).map(normalize)
   const previousRows = rowsOf(previousProviders)
   const currentByModel = new Map(rows.map((row) => [row.model, row]))
+  // A paid last-resort line is preserved/rewritten separately by the writer; it
+  // is never part of the free selection or its retention.
+  const freeCurrentSlots = (Array.isArray(currentSlots) ? currentSlots : []).filter((slot) => !slot?.lastResort)
   // A ceiling is the slot's hard concurrency cap (max parallel sessions). It is
   // carried from the current pool through the report so a refresh never silently
   // drops it; only a ceiling that still fits the slot's weight is kept.
   const ceilingByModel = new Map(
-    (Array.isArray(currentSlots) ? currentSlots : [])
+    freeCurrentSlots
       .filter((slot) => slot && typeof slot.model === "string" && Number.isFinite(Number(slot.ceiling)))
       .map((slot) => [slot.model, Number(slot.ceiling)]),
   )
@@ -375,7 +387,7 @@ export function selectPool({
   // transient outage does not reshape the pool); otherwise every provider is
   // selected uniformly.
   const goAll = merge((row) => providerOf(row.model) === "opencode-go")
-  const currentHasGo = (Array.isArray(currentSlots) ? currentSlots : []).some(
+  const currentHasGo = freeCurrentSlots.some(
     (slot) => providerOf(slot?.model) === "opencode-go",
   )
   const useGoStructure = goStructure !== undefined ? !!goStructure : goAll.length > 0 || currentHasGo
@@ -397,9 +409,13 @@ export function selectPool({
     const out = []
     for (const row of rows) {
       const provider = providerOf(row.model)
-      const count = counts.get(provider) ?? 0
-      if (count >= max) continue
-      counts.set(provider, count + 1)
+      // A per-model provider has an independent window per model, so extra
+      // slots are real capacity and are not capped. Shared providers are.
+      if (!PER_MODEL_PROVIDERS.has(provider)) {
+        const count = counts.get(provider) ?? 0
+        if (count >= max) continue
+        counts.set(provider, count + 1)
+      }
       out.push(row)
     }
     return out
@@ -454,6 +470,7 @@ export function selectPool({
   const retainedMiddle = []
   let retainedTail = null
   for (const slot of Array.isArray(currentSlots) ? currentSlots : []) {
+    if (slot?.lastResort) continue
     const model = String(slot?.model ?? "")
     if (!shouldRetain(model)) continue
     const weight = Number(slot?.weight)
@@ -545,28 +562,6 @@ export function selectPool({
     )
   }
 
-  // A fallback pool for the case where every primary slot is cooling at once.
-  // Candidates are score-ranked and must spend a different quota window from
-  // every primary slot: a same-bucket model would be benched by the same limit,
-  // so it cannot serve as a fallback. A provider may contribute up to
-  // MAX_FALLBACK_PER_PROVIDER distinct models; a shared bucket is written only
-  // when it is a known fact (Zen).
-  const selectedModels = new Set(selection.map((entry) => entry.model))
-  const primaryBuckets = new Set(selection.map((entry) => effectiveBucketFor(entry.model, entry.bucket)))
-  const fallbackSelection = []
-  const fallbackCounts = new Map()
-  for (const row of merge(() => true)) {
-    if (fallbackSelection.length >= FALLBACK_POOL_SIZE) break
-    if (!rankable(row) || selectedModels.has(row.model)) continue
-    if (primaryBuckets.has(effectiveBucketFor(row.model, undefined))) continue
-    const provider = providerOf(row.model)
-    const count = fallbackCounts.get(provider) ?? 0
-    if (count >= MAX_FALLBACK_PER_PROVIDER) continue
-    fallbackCounts.set(provider, count + 1)
-    const bucket = bucketToWriteFor(row.model, undefined)
-    fallbackSelection.push({ model: row.model, weight: FALLBACK_WEIGHT, ...(bucket ? { bucket } : {}), context: row.context ?? null })
-  }
-
   for (const entry of Array.isArray(providers) ? providers : []) {
     if (entry?.error) {
       warnings.push(`${entry.provider}: ${entry.error}`)
@@ -602,7 +597,7 @@ export function selectPool({
         }
       : undefined
 
-  return { selection, fallback: fallbackSelection, warnings, retry }
+  return { selection, warnings, retry }
 }
 
 /**

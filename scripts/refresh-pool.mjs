@@ -23,6 +23,7 @@ import { execFileSync } from "node:child_process"
 import { homedir, tmpdir, userInfo } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { parse as parseJsonc } from "jsonc-parser"
 import { c, createSpinner, isTTY, symbols } from "./cli-display.mjs"
 import { fetchProviderStatus, statusDeprioritizedProviders } from "./provider-status.mjs"
 import { POOL_SIZE, isTransientFailure, parsePoolSlots, poolStructureValid, providerOf } from "./pool-selection.mjs"
@@ -30,6 +31,40 @@ import { POOL_SIZE, isTransientFailure, parsePoolSlots, poolStructureValid, prov
 const HOME = homedir()
 export const DEFAULT_SCORES_PATH = join(HOME, ".config", "lacode", "model-scores.json")
 export const DEFAULT_POOL_PATH = join(HOME, ".config", "lacode", "pool.txt")
+export const DEFAULT_OPENCODE_CONFIG = join(HOME, ".config", "opencode", "opencode.jsonc")
+export const DEFAULT_OPENCODE_CONFIG_JSON = join(HOME, ".config", "opencode", "opencode.json")
+
+/**
+ * Whether the paid last-resort mode is enabled.
+ *
+ * Read from the GLOBAL opencode config's plugin tuple (the systemd writer has no
+ * project context). Fail-closed FALSE: a missing/unreadable/malformed file, or
+ * an absent/false `paidReserve`, writes no paid line at all.
+ */
+export function readPaidReserve(paths = [DEFAULT_OPENCODE_CONFIG, DEFAULT_OPENCODE_CONFIG_JSON]) {
+  for (const path of paths) {
+    try {
+      const errors = []
+      const cfg = parseJsonc(readFileSync(path, "utf8"), errors, { allowTrailingComma: true })
+      if (errors.length > 0) {
+        console.error(`paid reserve: ignoring malformed config ${path} (JSONC parse errors); paid reserve stays off`)
+        return false
+      }
+      const plugins = Array.isArray(cfg?.plugin) ? cfg.plugin : []
+      for (const entry of plugins) {
+        if (Array.isArray(entry)) {
+          const opts = entry[1]
+          if (opts && typeof opts === "object" && opts.paidReserve === true) return true
+        } else if (entry && typeof entry === "object" && entry.paidReserve === true) {
+          return true
+        }
+      }
+    } catch {
+      /* missing/unreadable -> off */
+    }
+  }
+  return false
+}
 export const SYSTEMD_USER_DIR = (home = HOME) => join(home, ".config", "systemd", "user")
 export const STABLE_LIB_DIR = (home = HOME) => join(home, ".local", "lib", "lacode")
 export const STABLE_SCRIPT = (home = HOME) => join(STABLE_LIB_DIR(home), "refresh-pool.mjs")
@@ -115,7 +150,8 @@ const isSlotLine = (line) => {
   return stripped.length > 0 && stripped.includes("/")
 }
 
-/** The marker that starts the fallback section; shared with src/lib/pool.ts. */
+/** The marker that starts the legacy fallback section; still recognised by the
+ * runtime parser, which folds its entries into the single ordered slot list. */
 export const FALLBACK_MARKER = "# --- fallback ---"
 
 function splitHeaderAndSlots(text) {
@@ -180,28 +216,31 @@ export function buildPool(input) {
   if (selection.length === 0) {
     throw new Error("score file has no selected models; refusing to write pool.txt")
   }
-  // A score file written before fallback/ceiling support has no such fields.
-  // Treat "absent" as "no opinion" and carry the configured facts forward, so a
-  // refresh cannot silently delete a hand-written fallback or ceiling.
+  // Carry a configured ceiling forward. The pool is one ordered list now: there
+  // is no secondary/fallback tier to emit or preserve.
   const currentSlots = parsePoolSlots(input?.currentPoolText ?? "")
   const currentByModel = new Map(currentSlots.map((slot) => [slot.model, slot]))
-  const fallbackProvided = Array.isArray(scores.fallback)
-  const fallback = (fallbackProvided ? scores.fallback : currentSlots.filter((slot) => slot.fallback)).filter(validSelection)
   const ceilingOf = (entry) => entry.ceiling ?? currentByModel.get(entry.model)?.ceiling
   const warnings = Array.isArray(scores.warnings) ? scores.warnings : []
   const { header } = splitHeaderAndSlots(input?.currentPoolText ?? "")
   const outSlots = selection.map((entry) => formatGeneratedLine(entry.model, entry.weight, entry.bucket, entry.context, ceilingOf(entry)))
-  const outFallback = fallback.map((entry) => formatGeneratedLine(entry.model, entry.weight, entry.bucket, entry.context, ceilingOf(entry)))
+  // A paid last-resort line is written only when the feature is enabled AND the
+  // scorer found an eligible cheapest model. It is never part of `selection`.
+  const winner = input?.paidReserve === true ? scores?.paidReserve?.winner : undefined
+  const reserve =
+    winner && typeof winner.model === "string" && winner.model.includes("/")
+      ? [`${formatGeneratedLine(winner.model, 2, undefined, winner.context, undefined)}  lastresort`]
+      : []
   const goMode = parsePoolSlots(outSlots.join("\n")).some((slot) => providerOf(slot.model) === "opencode-go")
   const comment = refreshComment(input?.now ?? new Date(), scores.generatedAt, goMode)
   const outHeader = withRefreshComment(header, comment)
-  const text = [...outHeader, "", ...outSlots, ...(outFallback.length > 0 ? ["", FALLBACK_MARKER, ...outFallback] : []), ""].join("\n")
+  const text = [...outHeader, "", ...outSlots, ...(reserve.length > 0 ? ["", ...reserve] : []), ""].join("\n")
   return {
     text,
     slots: outSlots,
-    fallback: outFallback,
+    reserve,
     warnings,
-    chosen: { selected: selection.map((entry) => entry.model), fallback: fallback.map((entry) => entry.model) },
+    chosen: { selected: selection.map((entry) => entry.model) },
   }
 }
 
@@ -248,7 +287,7 @@ function runScorer(max, extraArgs = [], printOnly = false) {
  * runs a full scan to verify. Returns true when the pool stands.
  */
 function runCanary({ currentPoolText, scorerArgs, max, printOnly = false, models }) {
-  const poolMembers = parsePoolSlots(currentPoolText).map((slot) => slot.model)
+  const poolMembers = parsePoolSlots(currentPoolText).filter((slot) => !slot.lastResort).map((slot) => slot.model)
   const members = Array.isArray(models) ? models.filter((model) => poolMembers.includes(model)) : poolMembers
   if (members.length === 0) {
     const message = c.green("canary: no cooling pool member to recheck; pool stands")
@@ -288,7 +327,7 @@ function runCanary({ currentPoolText, scorerArgs, max, printOnly = false, models
  * Count the usable model slots in a pool.txt text (comments and blanks ignored).
  */
 export function poolSlotCount(text) {
-  return parsePoolSlots(text).filter((slot) => !slot.fallback).length
+  return parsePoolSlots(text).filter((slot) => !slot.lastResort).length
 }
 
 /**
@@ -311,6 +350,7 @@ export const scanBenchFile = (model) => `limit.${String(model).replace(/[^a-zA-Z
  * cooling on its own clock); missing/invalid/past `until` means recheck it. */
 export function coolingPoolMembers(poolText, dir = scanBenchDir(), now = Date.now()) {
   return parsePoolSlots(poolText)
+    .filter((slot) => !slot.lastResort)
     .map((slot) => slot.model)
     .filter((model) => {
       const path = join(dir, scanBenchFile(model))
@@ -421,12 +461,12 @@ export function shouldKeepPool({ currentPoolText, newSlots }) {
   // the pool (present now or being introduced); a provider-neutral pool validates
   // generically and must not be refused forever for being below the Go size.
   const goMode =
-    parsePoolSlots(currentPoolText).some((slot) => providerOf(slot.model) === "opencode-go") ||
-    parsePoolSlots(proposedText).some((slot) => providerOf(slot.model) === "opencode-go")
+    parsePoolSlots(currentPoolText).some((slot) => !slot.lastResort && providerOf(slot.model) === "opencode-go") ||
+    parsePoolSlots(proposedText).some((slot) => !slot.lastResort && providerOf(slot.model) === "opencode-go")
   const threshold = goMode ? Math.max(MIN_POOL_SLOTS, Math.floor(POOL_SIZE / 2)) : 1
-  const currentCheck = poolStructureValid(currentPoolText, { go: goMode })
+  // Never write a structurally broken pool, whatever the previous one looked like.
   const newCheck = poolStructureValid(slots, { go: goMode })
-  if (currentCheck.valid && !newCheck.valid) {
+  if (!newCheck.valid) {
     return {
       keep: true,
       prev,
@@ -434,12 +474,15 @@ export function shouldKeepPool({ currentPoolText, newSlots }) {
       reason: `new selection breaks the pool structure (${newCheck.problems.join("; ")}); keeping the previous pool`,
     }
   }
-  if (parsePoolSlots(slots.join("\n")).filter((slot) => !slot.fallback).length >= threshold) return { keep: false, prev, threshold, reason: "" }
+  const newCount = parsePoolSlots(slots.join("\n")).filter((slot) => !slot.lastResort).length
+  // A refresh may always grow a thin pool: falling below the half-contract floor
+  // is only a reason to keep the old pool when the new one is not even larger.
+  if (newCount >= threshold || newCount >= prev) return { keep: false, prev, threshold, reason: "" }
   return {
     keep: true,
     prev,
     threshold,
-    reason: `new selection has ${slots.filter(isSlotLine).length} usable slot(s), below the keep threshold of ${threshold} (contract pool size ${POOL_SIZE}); refusing to shrink the pool`,
+    reason: `new selection has ${newCount} usable slot(s), below the keep threshold of ${threshold} (contract pool size ${POOL_SIZE}); refusing to shrink the pool`,
   }
 }
 
@@ -815,7 +858,7 @@ async function main() {
 
   let built
   try {
-    built = buildPool({ scores, currentPoolText, now: new Date() })
+    built = buildPool({ scores, currentPoolText, now: new Date(), paidReserve: readPaidReserve() })
   } catch (error) {
     console.error(c.red(`refresh refused (fail closed): ${String(error?.message ?? error)}`))
     if (!printOnly && !noRetry) {

@@ -1,7 +1,7 @@
 {
   "$comment": [
     "THE BUNDLED DEFAULT, not the only source. See presets/README.md for the resolution chain:",
-    "plugin options -> ~/.config/lacode/pool.json -> this file -> a built-in fallback.",
+    "plugin options -> ~/.config/lacode/pool.json -> this file -> a built-in default.",
     "",
     "src/lib/pool.ts reads it at config time and rewrites every pooled variant agent",
     "(explore-N, implement-N, context-N) plus the provider whitelists",
@@ -25,10 +25,10 @@
     "least-loaded usable slot and the pool never refuses work.",
     "An optional per-slot 'ceiling' (flat format: ceil:<max-parallel>) raises the hard cap",
     "above the weight. It must be at least the weight.",
-    "An optional 'fallbackSlots' array (flat format: a line that is exactly",
-    "'# --- fallback ---', then the fallback lines below it) is used only when no primary",
-    "slot is usable. A fallback slot must not share a bucket or model with the primary,",
-    "or it is dropped: a limit that benches the primary would bench it too.",
+    "The list is ONE ordered table: a later slot is the implicit fallback for the",
+    "ones before it and is used only when every earlier usable slot is at its weight.",
+    "A legacy '# --- fallback ---' marker (or JSON 'fallbackSlots') is accepted; the",
+    "marker is ignored and its entries are folded onto the tail of the same list.",
     "Live claims decide the next slot: a released claim immediately reopens its slot, and",
     "there is no stored position.",
     "",

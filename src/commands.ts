@@ -72,14 +72,14 @@ diff, git log) and start from those changed files plus their immediate
 architectural neighborhood.
 
 Follow the incremental-update procedure in your system prompt: update a
-context file only if this work introduced or revealed information that will
+navigation context file only if this work introduced or revealed information that will
 materially help future agents — a new boundary or module, a new or moved
 canonical entry point, a changed workflow, a new convention, an architectural
 decision, a new dependency between subsystems, a renamed or moved subsystem,
 or an invariant not yet recorded.
 
-Do not edit documentation just because source files changed. No
-timestamp-only edits. If nothing material changed, make no edits and report
+Also ensure \`.opencode/context/vocab.md\` exists; create it if missing, and refresh it only when project terminology or names changed (keep it within the 40-term \`- term\` cap) — do not touch it for unrelated code edits. Do not edit documentation just because source files changed. No
+timestamp-only edits. If nothing material changed and vocab is already current, make no edits and report
 "no update needed".
 
 Every new or changed entry uses the schema in your system prompt and stays
@@ -186,7 +186,7 @@ The pool is ONE global slot table shared by every pooled base (explore, implemen
    - any number of slots; a model may appear on more than one line, and each line is its own slot with its own budget
    - weight is optional (default 1) and must be a number in (0, ${MAX_WEIGHT}]. It is the slot's per-pass budget — how many concurrent sessions one pass may add. The pool's total capacity is the sum of the ceilings (which equals the sum of the weights when no ceiling is set). NOT a priority; pick order follows line order.
    - \`ceil:<max-parallel>\` is optional and is the slot's hard concurrency cap (its max parallel sessions). It must be at least the weight; later passes deepen a slot toward it after every slot has had its weight. Absent means the ceiling equals the weight (one pass).
-   - a line that is exactly \`# --- fallback ---\` starts the fallback section. Keep it and the slots below it when rewriting the file: those slots are used only when no primary slot is usable, and each must not share a bucket or model with the primary.
+   - the file is ONE ordered list: a later slot is the implicit fallback for the ones before it and is used only when every earlier usable slot is at its weight. Do not add a separate fallback section; a legacy \`# --- fallback ---\` marker is ignored and its entries are ordered with the rest.
    - \`#\` starts a comment (whole-line or trailing); blank lines are ignored.
    If the instruction names a model ambiguously, stop and ask rather than guessing.
 

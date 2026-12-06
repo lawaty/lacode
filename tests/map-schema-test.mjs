@@ -20,10 +20,17 @@ import {
   MAP_SPEC_BY_FILE,
   MAP_SPECS,
   NAVIGATION_FILES,
+  VOCAB_FILE,
+  VOCAB_HEADING,
+  VOCAB_MAX_TERMS,
+  VOCAB_TEMPLATE,
   auditMap,
+  auditVocab,
+  ensureVocabFile,
   normalizeMapText,
   parseMapEntries,
   validateMapText,
+  validateVocabText,
 } from "../src/lib/map-schema.ts"
 import { cleanupAll, scratch } from "./stories/_harness.mjs"
 
@@ -110,6 +117,7 @@ const validMap = (today = TODAY) => ({
     `- [provisional] The retention window may be tuned in a later release. — See \`docs/DESIGN.md\` §Retention (verified ${today})`,
     "",
   ].join("\n"),
+  "vocab.md": "# Vocabulary\n- gateway\n- store\n",
 })
 
 const writeMap = (map, files) => {
@@ -375,6 +383,72 @@ test("an empty file fails its charter", () => {
   assert.ok(audit.violations.some((violation) => violation.file === "architecture.md" && violation.kind === "charter"))
 })
 
+test("vocab: header-only is accepted and valid term lines are accepted", () => {
+  assert.equal(VOCAB_FILE, "vocab.md")
+  assert.equal(VOCAB_HEADING, "# Vocabulary")
+  assert.equal(VOCAB_MAX_TERMS, 40)
+  assert.equal(VOCAB_TEMPLATE, "# Vocabulary\n")
+  assert.deepEqual(validateVocabText("# Vocabulary\n"), [])
+  assert.deepEqual(validateVocabText("# Vocabulary\n\n- lacode\n- TypeScript\n"), [])
+})
+
+test("vocab: wrong/missing heading is rejected", () => {
+  assert.ok(validateVocabText("").some((v) => v.kind === "schema" && v.detail.includes("missing heading")))
+  assert.ok(validateVocabText("- lacode\n").some((v) => v.kind === "schema" && v.detail.includes("exactly `# Vocabulary`")))
+  assert.ok(validateVocabText("# Vocab\n- lacode\n").some((v) => v.kind === "schema" && v.detail.includes("exactly `# Vocabulary`")))
+})
+
+test("vocab: explanation/link/date/nested-bullet lines are rejected", () => {
+  const cases = [
+    ["# Vocabulary\nThis is a note\n", "only `- term` lines"],
+    ["# Vocabulary\n- lacode (tool)\n- see https://example.com\n", "links or code"],
+    ["# Vocabulary\n- lacode https://example.com\n", "links or code"],
+    ["# Vocabulary\n- lacode 2026-01-01\n", "dates"],
+    ["# Vocabulary\n- parent\n  - child\n", "nested or indented"],
+    ["# Vocabulary\n## More\n- lacode\n", "only the # Vocabulary heading"],
+    ["# Vocabulary\n- \n", "must not be empty"],
+  ]
+  for (const [text, needle] of cases) {
+    const violations = validateVocabText(text)
+    assert.ok(
+      violations.some((v) => v.kind === "schema" && v.detail.includes(needle)),
+      `${needle} missing for ${JSON.stringify(text)}: ${JSON.stringify(violations)}`,
+    )
+  }
+})
+
+test("vocab: more than 40 terms is rejected", () => {
+  const terms = Array.from({ length: 41 }, (_, i) => `- term${i}`)
+  const violations = validateVocabText(`# Vocabulary\n${terms.join("\n")}\n`)
+  assert.ok(violations.some((v) => v.kind === "budget" && v.detail.includes("41 terms exceeds the 40-term cap")))
+  const ok = Array.from({ length: 40 }, (_, i) => `- term${i}`)
+  assert.deepEqual(validateVocabText(`# Vocabulary\n${ok.join("\n")}\n`), [])
+})
+
+test("ensureVocabFile creates then is idempotent", () => {
+  const root = scratch("vocab-ensure-")
+  const map = join(root, ".opencode", "context")
+  assert.equal(ensureVocabFile(map), true)
+  assert.equal(readFileSync(join(map, "vocab.md"), "utf8"), VOCAB_TEMPLATE)
+  assert.equal(ensureVocabFile(map), false)
+  assert.equal(readFileSync(join(map, "vocab.md"), "utf8"), VOCAB_TEMPLATE)
+})
+
+test("auditMap reports a missing vocab.md when the five nav files are present", () => {
+  const { root, map } = makeRepo()
+  const files = validMap()
+  delete files["vocab.md"]
+  writeMap(map, files)
+  const audit = auditMap(root, map, NOW)
+  const vocabViolations = audit.violations.filter((v) => v.file === "vocab.md")
+  assert.equal(vocabViolations.length, 1)
+  assert.equal(vocabViolations[0].kind, "missing-file")
+  assert.ok(vocabViolations[0].detail.includes("bounded dictation vocabulary"))
+  assert.ok(vocabViolations[0].detail.includes("max 40"))
+  assert.ok(!audit.violations.some((v) => v.file !== "vocab.md"), JSON.stringify(audit.violations))
+  assert.equal(audit.ok, false)
+})
+
 test("the prompt the model runs is the tracked prompt, and it states the contract", () => {
   const tracked = readFileSync(join(process.cwd(), ".opencode", "prompts", "context.txt"), "utf8")
   assert.equal(AGENTS.context.prompt, tracked, "src/agents.ts and .opencode/prompts/context.txt must not drift")
@@ -392,6 +466,8 @@ test("the prompt the model runs is the tracked prompt, and it states the contrac
     "# Vocabulary",
     "`- term` per line",
     "At most 40 terms",
+    "vocab.md` is missing, create it",
+    "vocab is already current",
   ]) {
     assert.ok(tracked.includes(phrase), `prompt is missing: ${phrase}`)
   }

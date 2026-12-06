@@ -97,7 +97,7 @@ The reconciliation with US-7 is that **acceptance and endorsement are different 
 - [ ] Given a limit error names a reset time, When the cooldown is recorded, Then the stated reset is used instead of a guessed backoff.
 
 ### US-5: Slots fill in declaration order in one pass, with repeats
-**As a** user, **I want** work to prefer the first slot and spill to later slots only when the earlier ones are full, **so that** a healthy preferred model is used before fallbacks and no slot is used while an earlier usable slot has room.
+**As a** user, **I want** work to prefer the first slot and spill to later slots only when the earlier ones are full, **so that** a healthy preferred model is used before later slots and no slot is used while an earlier usable slot has room.
 
 **Story ID(s) for tests:** US-5
 **Acceptance criteria:**
@@ -504,7 +504,7 @@ agents read them before they explore, then keeps them current on its own.
 
 **Story ID(s) for tests:** US-21
 
-Enforcement is split deliberately, and the split matters: **what the permission table enforces** is that `context` can write the map and that *no other agent can*; **what the prompt enforces** is that every other agent knows to report map-relevant findings instead of making them. The permission half is the load-bearing one — it holds regardless of what the model decides to do — but it cannot tell an agent what it *should* have done, so the instruction is not redundant and is not going away.
+Enforcement is split deliberately, and the split matters: **what the permission table enforces** is that `context` can write the map and that *no other agent can*; **what the prompt enforces** is that every other agent knows the map updates automatically, so it does not tell the user the map needs updating. The permission half is the load-bearing one — it holds regardless of what the model decides to do — but it cannot tell an agent how the map stays current, so the instruction is not redundant and is not going away.
 
 **Acceptance criteria:**
 - [ ] Given the injected agent set, When every agent's `edit` permission is evaluated against a path inside `.opencode/context/`, Then `context` is the only agent whose winning rule for that path is `allow`, and every agent that may otherwise write files carries a `deny` on both spellings of the map path — so the map is closed to non-cartographers by permission, not only by instruction.
@@ -512,7 +512,7 @@ Enforcement is split deliberately, and the split matters: **what the permission 
 - [ ] Given the `context` permission rule, When it is evaluated for a normally-rooted project and for a project rooted at `/`, Then both spellings of the map path are allowed, because opencode evaluates file permissions relative to the project root.
 - [ ] Given a config whose one-writer rule allows neither spelling, When the writer rule is verified, Then it reports which rules it saw, that the map is not writable, and that both forms are required — instead of leaving a map that silently never updates.
 - [ ] Given a config in which a non-cartographer agent would be granted the map, When the writer rule is verified, Then it reports that agent by name together with the rule that wins for it, and the report is silent once the deny is narrowed and placed last.
-- [ ] Given an agent other than `context` finishes work, When the standing rule reaches it, Then it is told never to edit the map itself and to report what belongs in it instead, so that a denied agent knows what to do rather than only that it was refused.
+- [ ] Given an agent other than `context` finishes work, When the standing rule reaches it, Then it is told never to edit the map itself and that the cartographer updates it automatically, so it does not tell the user the map needs updating.
 - [ ] Given `edit` is denied for the map, When the same agents read the map, Then reading is unaffected: the rule narrows the `edit` tool only, so the map stays readable by exactly the agents that are told to check it.
 - [ ] Given `.opencode/context/vocab.md`, When every agent's `edit` permission is evaluated against it, Then `context` is the only writer allowed by the directory grant and every other file-writing agent is denied, so the dictation vocabulary has the same single writer as the navigation files.
 
@@ -630,15 +630,15 @@ YKB is now a per-session primary agent rather than a global mode. It is a visibl
 - [ ] Given the `ykb` prompt, Then it tells the agent to never ask/wait, to make the call it judges best, to keep going to completion, and to report judgement calls and unverified work; the description mentions unattended runs.
 - [ ] Given the old global mode, Then the `ykb` plugin option, `/ykb` command, question auto-answer handler and YKB instruction injection are gone, and docs no longer advertise `/ykb` as a command.
 
-### US-42: Prompt critique is opt-in and reaches only primary and planner agents
-**As a** user who wants the agent to challenge my request against the standards, **I want** an opt-in `promptCritique` option that prepends a fixed critique instruction only to primary and planner agents, **so that** the agent names materially better alternatives with their trade-offs and warns me when my prompt conflicts with conventions, accepted practice, or the project's standards.
+### US-42: Prompt critique is opt-in and reaches only primary, review, and planner agents
+**As a** user who wants the agent to challenge my request against the standards, **I want** an opt-in `promptCritique` option that prepends a fixed critique instruction only to primary, review, and planner agents, **so that** the agent names materially better alternatives with their trade-offs and warns me when my prompt conflicts with conventions, accepted practice, or the project's standards.
 
-The option defaults to off, so upgrading changes nothing. When it is on, the instruction is prepended to `build`, `plan`, and any `basic`/`expert` agent present. Subagents (`explore`, `implement`, `context`), the hidden `instructions` writer, and pooled variants are left untouched. The prefix carries a marker and is idempotent, so a reload never duplicates it. The instruction is advisory: the agent may name materially better alternatives and warn about conflicts, but it must still carry out the request unless the user changes their mind.
+The option defaults to off, so upgrading changes nothing. When it is on, the instruction is prepended to `build`, `plan`, `review`, and any `basic`/`expert` agent present. Subagents (`explore`, `implement`, `context`), the hidden `instructions` writer, and pooled variants are left untouched. The prefix carries a marker and is idempotent, so a reload never duplicates it. The instruction is advisory: the agent may name materially better alternatives and warn about conflicts, but it must still carry out the request unless the user changes their mind.
 
 **Story ID(s) for tests:** US-42
 **Acceptance criteria:**
 - [ ] Given the option is absent or `false`, When the config hook runs, Then no agent prompt contains the critique marker.
-- [ ] Given `promptCritique: true`, When the config hook runs, Then `build` and `plan` prompts start with the critique instruction and still contain their original text.
+- [ ] Given `promptCritique: true`, When the config hook runs, Then `build`, `plan`, and `review` prompts start with the critique instruction and still contain their original text.
 - [ ] Given `promptCritique: true` and user-defined `basic`/`expert` agents, When the config hook runs, Then their prompts are prefixed too.
 - [ ] Given `promptCritique: true`, When the config hook runs, Then `explore`, `implement`, `context`, `instructions`, and pooled variant prompts do not contain the marker.
 - [ ] Given the config hook runs twice with the option on, Then the instruction appears exactly once in each prefixed prompt.
@@ -689,14 +689,16 @@ CLI display helpers add color, symbols, progress bars, and humanized units for i
 ## Epic J — Review process
 
 ### US-49: A process-only review organizer for large changes
-**As a** person reviewing a large mixed change, **I want** a primary review agent that groups the unstaged files into features, walks me through them one at a time, and can fix what I explicitly ask it to fix, **so that** I can review and repair in one session while nothing is approved without me.
+**As a** person reviewing a large mixed change, **I want** a primary review agent that groups the unapproved files into features, walks me through them one at a time, and can fix what I explicitly ask it to fix, **so that** I can review and repair in one session while approval is exactly what I stage and the agent never stages.
 
 **Story ID(s) for tests:** US-49
 **Acceptance criteria:**
 - [ ] Given the injected agent set, When the `review` agent is inspected, Then it is a visible non-pooled primary agent with no model and no `tools`.
 - [ ] Given the `review` agent's `edit` permission, When it is inspected, Then it allows ordinary files (source, tests, docs) and denies the context map (both `.opencode/context/**` and `*/.opencode/context/**`) and `AGENTS.md` (both spellings), with those narrow denies declared LAST.
-- [ ] Given a finding, When I explicitly ask for a fix, Then the agent makes the minimal edit for exactly the named findings, shows the new `git diff -- <paths>` and the updated findings, and leaves the fix unstaged for re-approval; it makes no unrequested change.
-- [ ] Given the `review` agent's `bash` permission, When it is inspected, Then the table allows only the listed read-only commands, asks for `git add -- <paths>`, denies commit/push/reset/checkout/stash/clean and unlisted commands (including `git diff > f`, `git diff --output=f`, `sort -o f`, `uniq a b`); the prompt's `comm`/`printf` coverage check is allowed (neither denied nor asked).
+- [ ] Given a finding, When I explicitly ask for a fix, Then the agent makes the minimal edit for exactly the named findings, shows the new `git diff -- <paths>` and the updated findings, and leaves the fix unstaged and unapproved, to be re-reviewed and approved only when the user stages it; it makes no unrequested change.
+- [ ] Given staged and unstaged files, When the agent reports approval, Then it reads the index and reports staged files as approved and everything else as not approved, it does not ask whether pre-staged files count as approved, and it never stages.
+- [ ] Given an active review, When the agent responds, Then it automatically updates the session todo list with the current plan and ends the response with a single `Next step:` line.
+- [ ] Given the `review` agent's `bash` permission, When it is inspected, Then the table allows only the listed read-only commands and DENIES every `git add` outright (the agent never stages); it asks for other commands including commit/push/reset/checkout/stash/clean and unlisted commands (including `git diff > f`, `git diff --output=f`, `sort -o f`, `uniq a b`); the prompt's `comm`/`printf` coverage check is allowed (neither denied nor asked).
 - [ ] Given the `review` agent's `task` permission, When it is inspected, Then it denies every subagent including `explore` (its bash is allowed, so it could write).
 - [ ] Given the full shipped agent set including `review`, When `verifyWriterRule` runs for any project root, Then no agent is a second writer.
 - [ ] Given a user-defined `review` agent, When the config hook injects the rest of the set, Then the user's `review` is kept byte-identical (US-16).

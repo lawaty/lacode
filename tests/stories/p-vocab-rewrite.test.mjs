@@ -22,7 +22,7 @@ import { buildWorkspaceMap, resolveWindow } from "../../src/lib/workspace-map.ts
 import { loadWorkspaceVocabulary } from "../../src/lib/vocab-cache.ts"
 import { CLEANUP_INSTRUCTIONS, buildRewritePrompt } from "../../src/lib/rewrite-prompt.ts"
 import { runOpenCode } from "../../src/lib/opencode-run.ts"
-import { isCooling, openCodeGoModels } from "../../src/lib/model-fallback.ts"
+import { isCooling, poolFallbackModels } from "../../src/lib/model-fallback.ts"
 import { rewriteTranscript } from "../../src/lib/vocab-rewrite.ts"
 
 const LOCAL = {
@@ -59,7 +59,7 @@ function makeRewriteDeps(overrides = {}) {
     syncMap: async () => { calls.syncMap++; return { version: 1, workspaces: {}, ambiguous: {} } },
     loadVocab: async (entry) => { calls.loadVocab.push(entry); return { terms: ["Kubernetes", "gRPC"], source: "local" } },
     runOpenCode: async (opts) => { calls.runOpenCode.push(opts); return { ok: true, text: "cleaned text" } },
-    openCodeGoModels: async () => ["opencode-go/a", "opencode-go/b"],
+    fallbackModels: async () => ["opencode-go/a", "opencode-go/b"],
     readDefaultModel: async () => DEFAULT,
     isCooling: async (model) => { calls.isCooling.push(model); return false },
     notify: (title, message) => { calls.notify.push({ title, message }) },
@@ -197,7 +197,7 @@ test("[US-50] a rate-limited default falls back to a non-cooling opencode-go slo
   }
   let n = 0
   const { deps, calls } = makeRewriteDeps({
-    openCodeGoModels: () => openCodeGoModels(poolDeps),
+    fallbackModels: () => poolFallbackModels(poolDeps),
     isCooling: (model) => isCooling(model, poolDeps),
     runOpenCode: async (opts) => {
       calls.runOpenCode.push(opts)
@@ -228,6 +228,39 @@ test("[US-50] a cooling default is skipped before the first attempt", async () =
   assert.equal(result.rewritten, true)
   assert.equal(calls.runOpenCode.length, 1)
   assert.equal(calls.runOpenCode[0].model, "opencode-go/a", "the cooling default is never attempted")
+})
+
+test("[US-50] when the default and opencode-go slots are cooling, a healthy non-opencode-go pool model is used", async () => {
+  // Given the configured default and every opencode-go pool slot are cooling but
+  // the pool holds a healthy non-opencode-go model, When the rewrite runs, Then
+  // that healthy model is attempted and its output is used; no opencode-go model
+  // is tried.
+  const poolDeps = {
+    resolveModels: () => ({
+      slots: [
+        { model: "opencode-go/cooling-1", provider: "opencode-go", index: 1, fallback: false },
+        { model: "opencode-go/cooling-2", provider: "opencode-go", index: 2, fallback: false },
+        { model: "other/healthy", provider: "other", index: 3, fallback: false },
+      ],
+    }),
+    readCooldowns: async () => new Set([DEFAULT, "opencode-go/cooling-1", "opencode-go/cooling-2"]),
+  }
+  const { deps, calls } = makeRewriteDeps({
+    readDefaultModel: async () => DEFAULT,
+    isCooling: (model) => isCooling(model, poolDeps),
+    fallbackModels: () => poolFallbackModels(poolDeps),
+    runOpenCode: async (opts) => {
+      calls.runOpenCode.push(opts)
+      return { ok: true, text: "from-healthy" }
+    },
+  })
+
+  const result = await rewriteTranscript("raw transcript", TITLE, deps)
+  assert.equal(result.rewritten, true)
+  assert.equal(result.text, "from-healthy")
+  assert.equal(calls.runOpenCode.length, 1)
+  assert.equal(calls.runOpenCode[0].model, "other/healthy", "the healthy non-opencode-go pool model is attempted")
+  assert.ok(!calls.runOpenCode.some((call) => call.model && call.model.startsWith("opencode-go/")), "no opencode-go model is tried")
 })
 
 // ---------------------------------------------------------------------------

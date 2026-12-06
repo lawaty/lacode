@@ -262,6 +262,44 @@ function freeModels(provider) {
   return buildProviderEntry(provider, parseVerbose(text))
 }
 
+// ── paid last-resort candidate ──────────────────────────────────────────────
+// The pool's ordinary rows stay free-only. This separate block records the
+// cheapest PAID opencode-go model so the writer can offer it as an explicit,
+// approval-gated last resort. Metric: blended input+output per 1M.
+export const RESERVE_PROVIDER = "opencode-go"
+export const MIN_RESERVE_CONTEXT = 100_000
+export function paidReserveCandidate(provider = RESERVE_PROVIDER, now = Date.now()) {
+  let text
+  try {
+    text = execFileSync("opencode", ["models", "--verbose", provider], {
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+  } catch {
+    return null
+  }
+  const rows = parseVerbose(text)
+    .filter(({ model }) => model?.api?.id)
+    .filter(({ model }) => !model.status || model.status === "active")
+    .filter(({ model }) => isChatModel(model))
+    .filter(({ model }) => (model.cost?.input ?? 0) > 0 || (model.cost?.output ?? 0) > 0)
+    .filter(({ model }) => model?.capabilities?.toolcall === true)
+    .filter(({ model }) => model?.capabilities?.input?.text !== false && model?.capabilities?.output?.text !== false)
+    .filter(({ model }) => (model.limit?.context ?? 0) >= MIN_RESERVE_CONTEXT)
+    .map(({ id, model }) => ({
+      model: id,
+      input: model.cost.input,
+      output: model.cost.output,
+      blended: Number((model.cost.input + model.cost.output).toFixed(6)),
+      context: model.limit.context,
+      release: String(model.release_date ?? ""),
+    }))
+    .sort((a, b) => a.blended - b.blended || b.release.localeCompare(a.release) || a.model.localeCompare(b.model))
+  if (rows.length === 0) return null
+  return { winner: { ...rows[0], computedAt: new Date(now).toISOString() }, top: rows.slice(0, 3) }
+}
+
 function freeModelsAll() {
   let text
   try {
@@ -829,7 +867,18 @@ async function main() {
       return null
     }
   })()
-  const { selection, fallback, warnings, retry } = selectPool({
+  // The runtime's own learned tokens/minute floor (src/lib/pool.ts). A model
+  // below it is dropped at load, so never select it: fill the slot with the next
+  // candidate instead of promising a slot that disappears.
+  const learnedTpm = (() => {
+    try {
+      const dataHome = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share")
+      return JSON.parse(readFileSync(join(dataHome, "opencode", "agent-pool", "learned-tpm.json"), "utf8"))
+    } catch {
+      return undefined
+    }
+  })()
+  const { selection, warnings, retry } = selectPool({
     providers: results
       .filter((entry) => !excludedProviders.has(entry.provider))
       .map((entry) => ({
@@ -845,6 +894,7 @@ async function main() {
     currentSlots,
     minContext,
     minScore,
+    learnedTpm,
   })
   if (budgetHit) {
     warnings.push(`scan budget of ${budgetMin}m reached; providers not fully scanned keep their previous scores`)
@@ -859,14 +909,24 @@ async function main() {
       console.log(`${pad(entry.model, 60)}${entry.weight}${ceiling}${bucket}`)
     }
   }
-  if (fallback.length) {
-    console.log(`\nfallback section (used only when every primary slot is unavailable)`)
-    for (const entry of fallback) {
-      const bucket = entry.bucket ? `  b:${entry.bucket}` : ""
-      console.log(`${pad(entry.model, 60)}${entry.weight}${bucket}`)
-    }
-  }
   if (retry) console.log(`\nlimited: ${retry.models.length} model(s); retry after ${retry.after}`)
+
+  const paidReserve =
+    !probeModels || probeModels.size === 0
+      ? excludedProviders.has(RESERVE_PROVIDER)
+        ? null
+        : paidReserveCandidate()
+      : excludedProviders.has(RESERVE_PROVIDER)
+        ? null
+        : (previousScores?.paidReserve ?? null)
+  if (paidReserve?.winner) {
+    const keptOnProbe = probeModels && probeModels.size > 0
+    console.log(
+      `\npaid last resort (approval-gated, off unless enabled): ${paidReserve.winner.model} ` +
+        `(in ${paidReserve.winner.input} / out ${paidReserve.winner.output} per 1M)` +
+        (keptOnProbe ? " (kept from previous scores on probe-limited run)" : ""),
+    )
+  }
 
   if (writeResults) {
     try {
@@ -890,9 +950,9 @@ async function main() {
         minContext,
         minScore,
         selection,
-        fallback,
         warnings,
         retry,
+        paidReserve,
         providers: [
           ...results.map((e) => ({
             provider: e.provider,

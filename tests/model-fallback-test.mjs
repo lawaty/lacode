@@ -1,5 +1,5 @@
 // Model fallback selection: OpenCode's configured default first, then the first
-// usable opencode-go pool slot. Every decision is driven by injected seams; the
+// usable non-cooling pool slot. Every decision is driven by injected seams; the
 // two file-reading tests use a throwaway directory via XDG overrides and never
 // touch the user's real HOME or the network.
 import { test } from "node:test"
@@ -11,7 +11,7 @@ import { join } from "node:path"
 import {
   activeCooldowns,
   isCooling,
-  openCodeGoModels,
+  poolFallbackModels,
   pickFallbackModel,
   readDefaultModel,
 } from "../src/lib/model-fallback.ts"
@@ -49,7 +49,7 @@ test("activeCooldowns and isCooling use the injected cooldown reader", async () 
   assert.equal(await isCooling("opencode-go/b", d), false)
 })
 
-test("openCodeGoModels skips cooling models", async () => {
+test("poolFallbackModels skips cooling models", async () => {
   const d = deps({
     resolveModels: () => ({
       slots: [
@@ -59,10 +59,10 @@ test("openCodeGoModels skips cooling models", async () => {
     }),
     readCooldowns: async () => new Set(["opencode-go/a"]),
   })
-  assert.deepEqual(await openCodeGoModels(d), ["opencode-go/b"])
+  assert.deepEqual(await poolFallbackModels(d), ["opencode-go/b"])
 })
 
-test("openCodeGoModels keeps declaration order and ignores other providers", async () => {
+test("poolFallbackModels keeps declaration order across all providers", async () => {
   const d = deps({
     resolveModels: () => ({
       slots: [
@@ -72,16 +72,16 @@ test("openCodeGoModels keeps declaration order and ignores other providers", asy
       ],
     }),
   })
-  assert.deepEqual(await openCodeGoModels(d), ["opencode-go/z", "opencode-go/a"])
+  assert.deepEqual(await poolFallbackModels(d), ["opencode-go/z", "other/x", "opencode-go/a"])
 })
 
-test("fallback slots are picked only when primary opencode-go slots are cooling", async () => {
+test("fallback slots are picked after primary slots in declaration order", async () => {
   const resolveModels = () => ({
     slots: [slot("opencode-go/primary", "opencode-go", 1)],
     fallbackSlots: [slot("opencode-go/fallback", "opencode-go", 2, true)],
   })
   // Both are candidates, but the primary comes first in declaration order.
-  assert.deepEqual(await openCodeGoModels(deps({ resolveModels })), ["opencode-go/primary", "opencode-go/fallback"])
+  assert.deepEqual(await poolFallbackModels(deps({ resolveModels })), ["opencode-go/primary", "opencode-go/fallback"])
   assert.equal(await pickFallbackModel(deps({ resolveModels })), "opencode-go/primary")
   assert.equal(
     await pickFallbackModel(deps({ resolveModels, readCooldowns: async () => new Set(["opencode-go/primary"]) })),
@@ -89,7 +89,7 @@ test("fallback slots are picked only when primary opencode-go slots are cooling"
   )
 })
 
-test("openCodeGoModels dedupes repeated models", async () => {
+test("poolFallbackModels dedupes repeated models", async () => {
   const d = deps({
     resolveModels: () => ({
       slots: [
@@ -99,7 +99,7 @@ test("openCodeGoModels dedupes repeated models", async () => {
       ],
     }),
   })
-  assert.deepEqual(await openCodeGoModels(d), ["opencode-go/a", "opencode-go/b"])
+  assert.deepEqual(await poolFallbackModels(d), ["opencode-go/a", "opencode-go/b"])
 })
 
 test("pickFallbackModel returns the first candidate or undefined", async () => {
