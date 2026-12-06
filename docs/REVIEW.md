@@ -1,6 +1,6 @@
 # Reviewing large changes
 
-The `review` primary agent organises a feature-by-feature review of a large change. It is process-only: it keeps no files, writes no log, has no CLI, and makes no decisions on your behalf. The git index is the only state: you approve by staging, so a staged file is approved and anything else is not. The agent never stages and never runs `git add`. It may fix findings only when you explicitly ask, and it brings those fixes back for review.
+The `review` primary agent organises a feature-by-feature review of a large change. It is process-only: it keeps no files, writes no log, has no CLI, and makes no decisions on your behalf. The git index is the only state: you approve by staging, so a staged file is approved and anything else is not. Staging is soft-prohibited: the agent does not run `git add` unless you explicitly ask for or approve staging. It may fix findings only when you explicitly ask, and it brings those fixes back for review.
 
 ## Progress
 
@@ -12,7 +12,7 @@ The agent keeps the session todo list in sync automatically with the todo tool: 
 2. **Inventory** — Read the change with the four git commands from the prompt: `git status --porcelain`, `git diff --name-status -M`, `git diff --numstat`, and `git ls-files -o --exclude-standard`.
 3. **Group** — Group files into features. Mechanically verify every changed or untracked file is in exactly one group, then stop until you approve the grouping before reviewing features.
 4. **Review one feature** — Read docs/map first. Inspect with a focused `git diff -- <paths>`; read untracked files directly. Apply attention checks, separate mechanical from logic-core work, flag test-quality issues, and cite `[binding]` rules when they apply.
-5. **Decide** — You decide by staging: a file you stage is approved, and anything left unstaged or untracked is not. The agent never runs `git add` and never changes the index. `NEEDS CHANGE` lists findings and leaves the feature unapproved. `DEFER` leaves it unapproved.
+5. **Decide** — You decide by staging: a file you stage is approved, and anything left unstaged or untracked is not. The agent does not run `git add` unless you explicitly ask for or approve staging. `NEEDS CHANGE` lists findings and leaves the feature unapproved. `DEFER` leaves it unapproved.
 6. **FIX (on request)** — Make the minimal edit for exactly the named findings, show `git diff -- <paths>` and the updated findings, and leave the fix unstaged and unapproved; it is re-reviewed and only becomes approved when you stage it.
 7. **Wrap up** — Summarize what is approved (staged), what needs change, and what was deferred, and how many files remain unapproved.
 
@@ -21,11 +21,11 @@ The agent keeps the session todo list in sync automatically with the todo tool: 
 The agent may edit ordinary files when you explicitly ask it to fix findings.
 
 - **Edit** allows ordinary files (source, tests, docs) and denies the context map (`.opencode/context/**` and `*/.opencode/context/**`) and `AGENTS.md` (both spellings), with those narrow denies declared LAST.
-- **Bash** is a last-match table. The read-only git/text commands (`git status/diff/log/show/ls-files`, `sort`, `uniq`, `comm`, `wc`, `printf`) run without a prompt. `git add` is **denied** outright because the agent never stages, and every other command **asks** — including commit/push/reset/checkout/stash/clean, redirection/output forms, and difftool/`--ext-diff`. The dangerous forms (`>`, backtick, `$(`, `--output`, `--ext-diff`, `git difftool`) are declared last so they always prompt even when an earlier allow matches, and the `git add*` deny is declared after those guards so staging is never permitted.
+- **Bash** is a last-match table. The read-only git/text commands (`git status/diff/log/show/ls-files`, `sort`, `uniq`, `comm`, `wc`, `printf`) run without a prompt. `git add` **asks** (soft-prohibited) so staging happens only with explicit user approval, and every other command **asks** — including commit/push/reset/checkout/stash/clean, redirection/output forms, and difftool/`--ext-diff`. The dangerous forms (`>`, backtick, `$(`, `--output`, `--ext-diff`, `git difftool`) are declared last so they always prompt even when an earlier allow matches, and the `git add*` ask is declared last as the staging guard.
 - **Web**: `webfetch` and `websearch` **ask**. **Filesystem**: `external_directory` **ask**.
 - **Task** asks for every subagent spawn, including `explore`, because explore's bash is `allow` and a spawn is therefore a write path.
 - The agent has no model, no `tools` field, and no CLI or persisted review state.
 
 ## Residual risk
 
-The bash table is a permission prompt, not a sandbox. Git can run repo/config-controlled helpers such as `diff.external`, textconv, or `difftool`, which execute code. The obvious redirect/output/`--ext-diff`/difftool forms always prompt, but treat untrusted repos as untrusted and review them in a sandboxed checkout. The agent runs nothing outside the read-only allowlist without your explicit approval — tests, commits, pushes, resets, checkouts, stashes and cleans each require your approval. Staging is denied outright — the agent cannot run `git add` — so approval comes only from you staging the change.
+The bash table is a permission prompt, not a sandbox. Git can run repo/config-controlled helpers such as `diff.external`, textconv, or `difftool`, which execute code. The obvious redirect/output/`--ext-diff`/difftool forms always prompt, but treat untrusted repos as untrusted and review them in a sandboxed checkout. The agent runs nothing outside the read-only allowlist without your explicit approval — tests, commits, pushes, resets, checkouts, stashes and cleans each require your approval. Staging is soft-prohibited and asks for approval — the agent does not run `git add` unless you explicitly ask for or approve staging — so approval comes only from you.

@@ -25,19 +25,43 @@ export type VocabRewriteDeps = {
   now?: () => number
 }
 
+export type VocabRewriteAttempt = {
+  model?: string
+  ok: boolean
+  limit: boolean
+  error?: string
+  ms: number
+}
+
+export type VocabRewriteVocab = {
+  terms: number
+  source?: string
+  path?: string
+  stale?: boolean
+}
+
 export type VocabRewriteResult = {
   text: string
   rewritten: boolean
   reason?: "unknown-workspace" | "ambiguous-workspace" | "no-model" | "timeout" | "error"
   workspace?: WorkspaceEntry
+  attempts: VocabRewriteAttempt[]
+  vocab?: VocabRewriteVocab
+  durationMs: number
 }
 
 const DEFAULT_TOTAL_MS = 25000
 const MIN_REMAINING_MS = 1000
 const MAX_ATTEMPT_MS = 20000
 
-function unchanged(text: string, reason: VocabRewriteResult["reason"]): VocabRewriteResult {
-  return { text, rewritten: false, reason }
+function unchanged(
+  text: string,
+  reason: VocabRewriteResult["reason"],
+  attempts: VocabRewriteAttempt[],
+  durationMs: number,
+  vocab?: VocabRewriteVocab,
+): VocabRewriteResult {
+  return { text, rewritten: false, reason, attempts, vocab, durationMs }
 }
 
 function indicatesTimeout(error: unknown): boolean {
@@ -54,6 +78,12 @@ export async function rewriteTranscript(
   windowTitle: string | undefined,
   deps: VocabRewriteDeps,
 ): Promise<VocabRewriteResult> {
+  const now = typeof deps.now === "function" ? deps.now : Date.now
+  const started = now()
+  const attempts: VocabRewriteAttempt[] = []
+  let vocab: VocabRewriteVocab | undefined
+  const elapsed = () => now() - started
+
   try {
     // 1. Resolve the window against the map; sync once on a miss.
     let map: WorkspaceMap | undefined
@@ -72,25 +102,30 @@ export async function rewriteTranscript(
       }
       resolved = resolveWindow(map ?? empty, windowTitle)
     }
-    if (!resolved.entry) {
-      const reason = resolved.reason === "ambiguous" ? "ambiguous-workspace" : "unknown-workspace"
-      const label = typeof windowTitle === "string" && windowTitle.length > 0 ? windowTitle : "(no window title)"
-      try {
-        deps.notify("LaCode", `Rewrite skipped (${reason}) for window "${label}"`)
-      } catch {
-        // A broken notifier must not sink the rewrite.
-      }
-      return unchanged(transcript, reason)
-    }
+    const unresolvedReason: VocabRewriteResult["reason"] | undefined = !resolved.entry
+      ? (resolved.reason === "ambiguous" ? "ambiguous-workspace" : "unknown-workspace")
+      : undefined
     const entry = resolved.entry
 
     // 2. Vocabulary is guidance only: a failed or empty load means no terms.
+    // Unknown/ambiguous windows still get a generic rewrite with no vocabulary.
     let terms: string[] = []
-    try {
-      const loaded: VocabLoadResult | undefined = await deps.loadVocab(entry)
-      if (loaded && Array.isArray(loaded.terms)) terms = loaded.terms
-    } catch {
-      terms = []
+    if (entry) {
+      try {
+        const loaded: (VocabLoadResult & { path?: string; stale?: boolean }) | undefined = await deps.loadVocab(entry)
+        if (loaded && Array.isArray(loaded.terms)) terms = loaded.terms
+        vocab = {
+          terms: terms.length,
+          source: loaded?.source,
+          path: typeof loaded?.path === "string" ? loaded.path : entry.vocab,
+          stale: typeof loaded?.stale === "boolean" ? loaded.stale : undefined,
+        }
+      } catch {
+        terms = []
+        vocab = { terms: 0, source: "none", path: entry.vocab, stale: undefined }
+      }
+    } else {
+      vocab = { terms: 0 }
     }
     const prompt = buildRewritePrompt(transcript, terms)
 
@@ -111,9 +146,9 @@ export async function rewriteTranscript(
       defaultModel = undefined
     }
 
-    const attempts: Array<{ model?: string }> = []
+    const plan: Array<{ model?: string; isDefault: boolean }> = []
     if (defaultModel && !(await cooling(defaultModel))) {
-      attempts.push({ model: undefined })
+      plan.push({ model: undefined, isDefault: true })
     }
     let fallbacks: string[] = []
     try {
@@ -126,21 +161,21 @@ export async function rewriteTranscript(
       if (typeof model !== "string" || model.length === 0) continue
       if (defaultModel && model === defaultModel) continue
       if (await cooling(model)) continue
-      attempts.push({ model })
+      plan.push({ model, isDefault: false })
     }
-    if (attempts.length === 0) return unchanged(transcript, "no-model")
+    if (plan.length === 0) return unchanged(transcript, unresolvedReason ?? "no-model", attempts, elapsed(), vocab)
 
     // 4. Run the attempts under one total deadline.
-    const now = typeof deps.now === "function" ? deps.now : Date.now
     const total = typeof deps.timeoutMs === "number" && Number.isFinite(deps.timeoutMs)
       ? deps.timeoutMs
       : DEFAULT_TOTAL_MS
     const deadline = now() + total
-    let failureReason: VocabRewriteResult["reason"] = "error"
+    let failureReason: VocabRewriteResult["reason"] = unresolvedReason ?? "error"
 
-    for (const attempt of attempts) {
+    for (const attempt of plan) {
       const remaining = deadline - now()
       if (remaining <= MIN_REMAINING_MS) break
+      const attemptStarted = now()
       let result: OpenCodeRunResult
       try {
         result = await deps.runOpenCode({
@@ -152,20 +187,40 @@ export async function rewriteTranscript(
       } catch (error) {
         result = { ok: false, limit: false, error: String(error) }
       }
-      if (result && result.ok === true && typeof result.text === "string" && result.text.trim().length > 0) {
-        return { text: result.text, rewritten: true, workspace: entry }
+      const ms = now() - attemptStarted
+      const ok = !!(result && result.ok === true && typeof result.text === "string" && result.text.trim().length > 0)
+      const limit = !!(result && result.ok === false && result.limit === true)
+      const error = result && result.ok === false && typeof result.error === "string" ? result.error : undefined
+      attempts.push({ model: attempt.model, ok, limit, error, ms })
+
+      if (ok) {
+        return {
+          text: (result as { ok: true; text: string }).text,
+          rewritten: true,
+          reason: unresolvedReason,
+          workspace: entry,
+          attempts,
+          vocab,
+          durationMs: elapsed(),
+        }
       }
       if (result && result.ok === false) {
-        if (result.limit === true) continue // try the next model
-        return unchanged(transcript, indicatesTimeout(result.error) ? "timeout" : "error")
+        if (limit) continue // try the next model
+        // A non-limit failure of the default attempt continues to the fallback
+        // attempts; a non-limit failure of a fallback attempt still stops.
+        if (attempt.isDefault) {
+          if (!unresolvedReason) failureReason = indicatesTimeout(result.error) ? "timeout" : "error"
+          continue
+        }
+        return unchanged(transcript, unresolvedReason ?? (indicatesTimeout(result.error) ? "timeout" : "error"), attempts, elapsed(), vocab)
       }
       // An unexpected result shape is not a reason to keep looping.
-      return unchanged(transcript, "error")
+      return unchanged(transcript, unresolvedReason ?? "error", attempts, elapsed(), vocab)
     }
 
-    return unchanged(transcript, failureReason)
+    return unchanged(transcript, failureReason, attempts, elapsed(), vocab)
   } catch {
     // 5. Never throw out of the orchestrator.
-    return unchanged(transcript, "error")
+    return unchanged(transcript, "error", attempts, elapsed(), vocab)
   }
 }

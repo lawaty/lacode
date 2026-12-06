@@ -43,6 +43,8 @@ is also on disk at `node_modules/@lawaty/lacode/CHANGELOG.md`.
 | Image attachments anywhere | A TUI with no image support locks vision models out entirely. |
 | Prompt critique (beta) | The agent follows a request that conflicts with your rules instead of flagging the conflict first. |
 
+Browser automation, the `expert`/`basic` subagents, and paid reserve models are soft-prohibited and require explicit per-request permission; the free pooled bases (`explore`, `implement`, `context`) remain freely usable.
+
 ## Getting started
 
 ### 1. Install
@@ -262,9 +264,10 @@ provider or skip ordered slot filling.
 
 Alongside them are two non-pooled primary agents. `review` is a process-only
 agent for large changes: it groups the unapproved files into features, walks them
-one at a time, cites the map's `[binding]` rules, and never stages — you approve
-by staging, so a staged file is approved and anything else is not; there is no
-CLI, no log, and no persisted state. `ykb` is a
+one at a time, cites the map's `[binding]` rules, and stages only on explicit
+user request/approval (soft-prohibited) — you approve by staging, so a staged
+file is approved and anything else is not; there is no CLI, no log, and no
+persisted state. `ykb` is a
 visible `build` variant that asks nothing and is meant for unattended runs — it
 cannot ask questions (`question` denied), delegates exploration to the pool
 (direct `read`, `glob`, `grep` and `list` are denied), keeps `edit`, `bash`, web
@@ -417,8 +420,9 @@ the directory).
 
 Select `review` as the primary agent for a large mixed change. It groups the
 unapproved files into features, walks them one at a time, may fix findings only
-when you ask it to, never edits the context map or `AGENTS.md`, and never stages
-or runs `git add` — you approve by staging, so a staged file is approved and
+when you ask it to, never edits the context map or `AGENTS.md`, and stages only
+on explicit user request/approval (soft-prohibited; it does not run `git add`
+unless asked) — you approve by staging, so a staged file is approved and
 anything else is not. The agent keeps the session todo list updated automatically
 and ends each reply with a `Next step:` line. See [docs/REVIEW.md](docs/REVIEW.md).
 
@@ -437,9 +441,10 @@ comes back on stdout; diagnostics go to stderr.
 normalized window title to a local or SSH workspace and its vocabulary path
 (`<root>/.opencode/context/vocab.md`). `lacode workspaces sync` builds it from
 your open VS Code windows plus unambiguous recent folders; duplicate displays
-are recorded as ambiguous rather than guessed, and unknown or ambiguous titles
-are flagged through a notification. Manual entries you add are preserved across
-syncs and can clear an ambiguity.
+are recorded as ambiguous rather than guessed. Unknown or ambiguous titles are
+not guessed and do not raise a notification: the rewrite still runs with no
+project vocabulary, and the unresolved reason is preserved in the result.
+Manual entries you add are preserved across syncs and can clear an ambiguity.
 
 **Vocabulary loading** is local for a local workspace: terms come from
 `vocab.md`, falling back to project manifests when that file is absent, empty
@@ -449,11 +454,12 @@ missing cache triggers one background refresh over ssh, and the read never
 blocks on the network.
 
 **Model fallback and fail-soft.** The default model is tried first with no
-explicit `--model` flag. On a rate limit or cooldown the rewrite falls back to
-non-cooling `opencode-go` pool slots in declaration order. The whole run has a
-30-second deadline, and any failure — a non-limit error, a timeout, or every
-model exhausted — returns the original transcript unchanged. No partial or
-guessed output is ever emitted.
+explicit `--model` flag. On a rate limit or cooldown, or when the default
+attempt fails for another reason, the rewrite falls back to non-cooling
+`opencode-go` pool slots in declaration order. The whole run has a 30-second
+deadline. Any failure returns the original transcript; when the window was
+unresolved, the unresolved reason is preserved (including on success or
+failure). No partial or guessed output is emitted.
 
 The CLI:
 

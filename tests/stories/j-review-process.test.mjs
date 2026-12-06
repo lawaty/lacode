@@ -106,12 +106,12 @@ test("[US-49] edit is allowed for ordinary files but denied for the map and AGEN
   }
 })
 
-test("[US-49] task asks for every subagent, including explore", () => {
+test("[US-49] task allows subagents (costly ones gated by prompt, not permission)", () => {
   const perm = buildAgentSet().review.permission
-  assert.deepEqual(perm.task, { "*": "ask" })
+  assert.deepEqual(perm.task, { "*": "allow" })
 
   for (const name of ["explore", "implement", "context", "instructions"]) {
-    assert.equal(verdict(perm.task, name), "ask", `${name} must ask`)
+    assert.equal(verdict(perm.task, name), "allow", `${name} must be allowed`)
   }
 })
 
@@ -158,13 +158,16 @@ test("[US-49] the prompt permits fixes only on request and leaves them unstaged"
   assert.match(prompt, /Never edit `\.opencode\/context\/`; the cartographer updates it automatically, so do not report map findings to the user\./)
 })
 
-test("[US-49] the prompt makes staging the approval signal and forbids git add", () => {
+test("[US-49] the prompt makes staging the approval signal and soft-prohibits git add", () => {
   const prompt = buildAgentSet().review.prompt
   assert.match(prompt, /a file is approved exactly when it is staged/i)
-  assert.match(prompt, /You never stage and never run `git add`/)
-  assert.match(prompt, /Never run `git add` or otherwise modify the git index/)
+  assert.match(prompt, /Staging is soft-prohibited: do not run `git add` unless I explicitly ask for or approve staging\./)
+  assert.match(prompt, /Do not run `git add` unless I explicitly ask for or approve staging; reading the index/)
+  assert.match(prompt, /Do not run `git add` unless I explicitly ask for or approve staging: approving is my act of staging, not yours\./)
   assert.match(prompt, /I approve by staging, never you/)
   assert.doesNotMatch(prompt, /ask whether they count as already approved/)
+  assert.doesNotMatch(prompt, /You never stage and never run `git add`/)
+  assert.doesNotMatch(prompt, /Never run `git add` or otherwise modify the git index/)
 })
 
 test("[US-49] the prompt requires an auto-updated todo list and a Next step line", () => {
@@ -203,7 +206,7 @@ test("[US-49] with enabled:false no review agent is injected", async () => {
   await hooks.dispose()
 })
 
-test("[US-49] bash allows the listed read-only commands and denies staging", () => {
+test("[US-49] bash allows the listed read-only commands and asks for staging", () => {
   const allowed = [
     "git status --porcelain",
     "git diff --name-status -M",
@@ -223,7 +226,7 @@ test("[US-49] bash allows the listed read-only commands and denies staging", () 
   for (const cmd of allowed) {
     assert.equal(winningBash(cmd), "allow", `${cmd} must be allowed`)
   }
-  assert.equal(winningBash("git add -- src/a.ts"), "deny")
+  assert.equal(winningBash("git add -- src/a.ts"), "ask")
 })
 
 test("[US-49] bash asks for unlisted commands and every write path", () => {
@@ -257,7 +260,7 @@ test("[US-49] bash asks for unlisted commands and every write path", () => {
   assert.ok(parts.some((part) => winningBash(part) !== "allow"), "compound command must not be fully allowed")
 })
 
-test("[US-49] bash denies staging so approval stays the user's act", () => {
+test("[US-49] bash asks for staging so approval stays the user's explicit act", () => {
   for (const cmd of [
     "git add",
     "git add -- src/a.ts",
@@ -265,7 +268,7 @@ test("[US-49] bash denies staging so approval stays the user's act", () => {
     "git add -- -A",
     "git add -- -u",
   ]) {
-    assert.equal(winningBash(cmd), "deny", `${cmd} must be denied`)
+    assert.equal(winningBash(cmd), "ask", `${cmd} must ask (soft-prohibited)`)
   }
 })
 

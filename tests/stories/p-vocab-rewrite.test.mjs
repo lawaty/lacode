@@ -298,21 +298,27 @@ test("[US-50] any failure returns the original transcript", async () => {
   assert.equal(exhausted.calls.runOpenCode.length, 3) // default + two fallbacks
 })
 
-test("[US-50] an unknown or ambiguous title returns the original transcript and flags the window", async () => {
-  // Given a title that is unknown or ambiguous, When the rewrite runs, Then no
-  // model is called, the window is flagged through notify, and the transcript is
-  // returned unchanged.
+test("[US-50] an unknown or ambiguous title gets a generic rewrite without project vocabulary and is flagged as unguessed", async () => {
+  // Given a title that is unknown or ambiguous, When the rewrite runs, Then the
+  // generic rewrite still runs (no project vocabulary) and the rewritten text is
+  // returned, but no workspace is guessed, no vocab is loaded, and no noisy
+  // notification is emitted. The unresolved reason is preserved on the result.
   const unknown = makeRewriteDeps({
     loadMap: async () => ({ version: 1, workspaces: {}, ambiguous: {} }),
     syncMap: async () => ({ version: 1, workspaces: {}, ambiguous: {} }),
   })
   const a = await rewriteTranscript("raw transcript", "missing - Visual Studio Code", unknown.deps)
-  assert.equal(a.rewritten, false)
-  assert.equal(a.text, "raw transcript")
+  assert.equal(a.rewritten, true)
+  assert.equal(a.text, "cleaned text")
   assert.equal(a.reason, "unknown-workspace")
-  assert.equal(unknown.calls.runOpenCode.length, 0)
-  assert.equal(unknown.calls.notify.length, 1)
-  assert.match(unknown.calls.notify[0].message, /unknown-workspace/)
+  assert.equal(a.workspace, undefined)
+  assert.deepEqual(unknown.calls.loadVocab, [])
+  assert.equal(unknown.calls.runOpenCode.length, 1)
+  assert.equal(unknown.calls.runOpenCode[0].model, undefined)
+  assert.ok(!unknown.calls.runOpenCode[0].prompt.includes("Project vocabulary"))
+  assert.match(unknown.calls.runOpenCode[0].prompt, /raw transcript/)
+  assert.deepEqual(unknown.calls.notify, [])
+  assert.deepEqual(a.vocab, { terms: 0 })
 
   const ambiguousMap = {
     version: 1,
@@ -324,11 +330,54 @@ test("[US-50] an unknown or ambiguous title returns the original transcript and 
     syncMap: async () => ambiguousMap,
   })
   const b = await rewriteTranscript("raw transcript", TITLE, ambiguous.deps)
+  assert.equal(b.rewritten, true)
+  assert.equal(b.text, "cleaned text")
+  assert.equal(b.reason, "ambiguous-workspace")
+  assert.equal(b.workspace, undefined)
+  assert.deepEqual(ambiguous.calls.loadVocab, [])
+  assert.equal(ambiguous.calls.runOpenCode.length, 1)
+  assert.ok(!ambiguous.calls.runOpenCode[0].prompt.includes("Project vocabulary"))
+  assert.deepEqual(ambiguous.calls.notify, [])
+  assert.deepEqual(b.vocab, { terms: 0 })
+})
+
+test("[US-50] a generic rewrite failure for an unknown or ambiguous title returns the original and keeps the reason", async () => {
+  // Given an unknown/ambiguous title and a failing model, When the rewrite runs,
+  // Then the original transcript is returned, the unresolved reason is preserved,
+  // no workspace is guessed, and no notification is emitted.
+  const unknown = makeRewriteDeps({
+    loadMap: async () => ({ version: 1, workspaces: {}, ambiguous: {} }),
+    syncMap: async () => ({ version: 1, workspaces: {}, ambiguous: {} }),
+    runOpenCode: async (opts) => { unknown.calls.runOpenCode.push(opts); return { ok: false, limit: false, error: "boom" } },
+  })
+  const a = await rewriteTranscript("raw transcript", "missing - Visual Studio Code", unknown.deps)
+  assert.equal(a.rewritten, false)
+  assert.equal(a.text, "raw transcript")
+  assert.equal(a.reason, "unknown-workspace")
+  assert.equal(a.workspace, undefined)
+  assert.deepEqual(unknown.calls.loadVocab, [])
+  // default fails non-limit -> fallback tried; fallback fails non-limit -> stops.
+  assert.deepEqual(unknown.calls.runOpenCode.map((c) => c.model), [undefined, "opencode-go/a"])
+  assert.deepEqual(unknown.calls.notify, [])
+
+  const ambiguousMap = {
+    version: 1,
+    workspaces: { a: { ...LOCAL, root: "/a" }, b: { ...LOCAL, root: "/b" } },
+    ambiguous: {},
+  }
+  const ambiguous = makeRewriteDeps({
+    loadMap: async () => ambiguousMap,
+    syncMap: async () => ambiguousMap,
+    runOpenCode: async (opts) => { ambiguous.calls.runOpenCode.push(opts); return { ok: false, limit: false, error: "timeout after 20000ms" } },
+  })
+  const b = await rewriteTranscript("raw transcript", TITLE, ambiguous.deps)
   assert.equal(b.rewritten, false)
   assert.equal(b.text, "raw transcript")
   assert.equal(b.reason, "ambiguous-workspace")
-  assert.equal(ambiguous.calls.runOpenCode.length, 0)
-  assert.match(ambiguous.calls.notify[0].message, /ambiguous-workspace/)
+  assert.equal(b.workspace, undefined)
+  assert.deepEqual(ambiguous.calls.loadVocab, [])
+  assert.deepEqual(ambiguous.calls.runOpenCode.map((c) => c.model), [undefined, "opencode-go/a"])
+  assert.deepEqual(ambiguous.calls.notify, [])
 })
 
 // ---------------------------------------------------------------------------

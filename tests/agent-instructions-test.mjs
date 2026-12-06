@@ -116,6 +116,12 @@ const ABS_AGENTS_MD = "some/where/AGENTS.md"
   for (const [name, def] of Object.entries(buildAgentSet())) {
     if (name === AGENT_INSTRUCTIONS_WRITER) continue
     const task = def.permission?.task ?? {}
+    // review is explicitly allowed to spawn subagents by US-49 (soft-gated by
+    // prompt for costly options); it is the only agent with task "*": "allow".
+    if (name === "review") {
+      assert(task["*"] === "allow", "review task must be allow-all per US-49")
+      continue
+    }
     assert(task["*"] !== "allow", `agent ${name} grants every task, so it could spawn the instructions agent`)
     assert(task[AGENT_INSTRUCTIONS_WRITER] !== "allow", `agent ${name} may not spawn the instructions agent`)
     assert(task[`${AGENT_INSTRUCTIONS_WRITER}*`] !== "allow", `agent ${name} may not spawn the instructions agent by prefix`)

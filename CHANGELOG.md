@@ -7,6 +7,21 @@ All notable changes to LaCode are recorded here. The format follows
 Versions come from git release commits; the npm version is bumped in the same
 commit as the changelog entry it describes.
 
+## [2.8.0-beta.5] — vocab rewrite logging and generic unresolved-window rewrite (2026-12-06)
+
+### Added
+
+- `lacode rewrite-log path|list|tail` CLI and per-workspace rewrite logs (JSONL under the XDG state dir, including `_unresolved.jsonl`) recording outcome, attempts, vocabulary, and optional context/content.
+- `--context` option on `lacode vocab-rewrite` to attach machine context to a rewrite-log entry.
+- Rewrite results now carry `attempts`, `vocab`, and `durationMs` metadata.
+- `COST_SOFT_RULE` appended to injected agent prompts: `expert`/`basic` subagents, paid reserve models, and browser automation require explicit per-request permission (browser automation remains separately gated).
+
+### Changed
+
+- Unknown or ambiguous window titles now run a generic no-vocabulary rewrite with the unresolved reason preserved in the result (no notification, no workspace guess) instead of notifying and returning the original transcript.
+- A non-limit failure of the default vocab-rewrite attempt now falls back to fallback models.
+- Review agent staging is soft-prohibited: `git add` prompts and is allowed only on explicit user request or approval, while staging-output redirects and other mutating git commands remain denied.
+
 ## [2.8.0-beta.4] — one ordered pool list, paid last resort, vocab map (2026-12-06)
 
 ### Added
@@ -1533,6 +1548,7 @@ experimental; `latest` remains 0.4.2.
 - First published release: pooled subagents over a shared set of models.
 
 [Unreleased]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.4...HEAD
+[2.8.0-beta.5]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.4...v2.8.0-beta.5
 [2.8.0-beta.4]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.3...v2.8.0-beta.4
 [2.8.0-beta.3]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.2...v2.8.0-beta.3
 [2.8.0-beta.2]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.1...v2.8.0-beta.2

@@ -7,7 +7,7 @@ import { ROOT, cleanupAll, stubInput } from "./_harness.mjs"
 test.after(cleanupAll)
 
 const LaCode = (await import(join(ROOT, "src", "index.ts"))).default
-const { AGENTS, BROWSER_SOFT_RULE, buildAgentSet } = await import(join(ROOT, "src", "agents.ts"))
+const { AGENTS, BROWSER_SOFT_RULE, COST_SOFT_RULE, buildAgentSet } = await import(join(ROOT, "src", "agents.ts"))
 
 async function injected() {
   const stub = stubInput()
@@ -57,12 +57,31 @@ test("[US-44] every injected agent prompt carries the browser soft rule", async 
   }
 })
 
+test("[US-44] every injected agent prompt carries the cost soft rule", async () => {
+  const cfg = await injected()
+  for (const [name, agent] of Object.entries(cfg.agent)) {
+    assert.equal(typeof agent.prompt, "string", `${name} must have a prompt`)
+    assert.ok(agent.prompt.includes(COST_SOFT_RULE), `${name} must carry the cost soft rule`)
+    assert.equal(agent.prompt.split(COST_SOFT_RULE).length - 1, 1, `${name} must carry it exactly once`)
+  }
+})
+
 test("[US-44] appending the browser rule is idempotent and leaves AGENTS unchanged", () => {
   const before = AGENTS.build.prompt
   const first = buildAgentSet()
   const second = buildAgentSet()
   assert.equal(first.build.prompt, second.build.prompt, "repeated builds must not duplicate the rule")
   assert.ok(first.build.prompt.includes(BROWSER_SOFT_RULE))
+  assert.equal(AGENTS.build.prompt, before, "the source AGENTS tree must not be mutated")
+})
+
+test("[US-44] appending the cost rule is idempotent, ordered after browser, and leaves AGENTS unchanged", () => {
+  const before = AGENTS.build.prompt
+  const first = buildAgentSet()
+  const second = buildAgentSet()
+  assert.equal(first.build.prompt, second.build.prompt, "repeated builds must not duplicate the rule")
+  assert.ok(first.build.prompt.includes(COST_SOFT_RULE))
+  assert.ok(first.build.prompt.indexOf(BROWSER_SOFT_RULE) < first.build.prompt.indexOf(COST_SOFT_RULE), "browser rule must come before cost rule")
   assert.equal(AGENTS.build.prompt, before, "the source AGENTS tree must not be mutated")
 })
 

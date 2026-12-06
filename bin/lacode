@@ -39,6 +39,7 @@ import { DISCUSSIONS_URL, ISSUES_URL } from "../src/lib/feedback.ts"
 import { syncWorkspaces, listWorkspaces, addWorkspace, removeWorkspace } from "../src/lib/workspaces-cli.ts"
 import { rewriteTranscript } from "../src/lib/vocab-rewrite.ts"
 import { defaultVocabRewriteDeps } from "../src/lib/vocab-rewrite-defaults.ts"
+import { appendRewriteLog, listRewriteLogs, tailRewriteLog, rewriteLogPath } from "../src/lib/rewrite-log.ts"
 
 // Two forms of this file exist and both must work. Run from a checkout it IS
 // TypeScript-in-Node, exactly like the opencode plugins: node strips the types on
@@ -96,6 +97,18 @@ const USAGE = `lacode — portable notifications and remote exec for LaCode
       stderr. Falls back to the original transcript (exit 0) when no workspace
       resolves, no model is available, or the model fails. Empty stdin is valid.
 
+  lacode rewrite-log path
+      Print the rewrite log directory.
+
+  lacode rewrite-log list [--json]
+      Summarize per-workspace rewrite logs (key, last outcome/time, counts,
+      vocab terms). The unresolved log is shown separately.
+
+  lacode rewrite-log tail <title-or-key> [--lines N] [--json] [--content]
+      Show the last rewrite log entries for a workspace (resolved via the
+      workspace map by title, or by raw key). Content is included only when
+      --content is given and the entry stored it.
+
   lacode doctor
       Print what the environment resolves to. Diagnostics only.
 
@@ -138,6 +151,46 @@ function workspaceSummary(map) {
     return `  ${entry.title} — ${where}`
   })
   return `lacode workspaces: ${entries.length}\n${lines.join("\n")}`
+}
+
+function rewriteLogListSummary(summaries, unresolved) {
+  const items = Array.isArray(summaries) ? summaries : []
+  const lines = items.map((s) => {
+    const vocab = typeof s.vocabTerms === "number" ? ` vocab=${s.vocabTerms}` : ""
+    const reason = typeof s.lastReason === "string" && s.lastReason.length > 0 ? ` reason=${s.lastReason}` : ""
+    const reasonCounts = s.reasonCounts && typeof s.reasonCounts === "object"
+      ? ` reasons=${Object.entries(s.reasonCounts).map(([k, v]) => `${k}:${v}`).join(",")}`
+      : ""
+    return `  ${s.key} — ${s.lastOutcome} ${s.lastTs} runs=${s.runs} rewritten=${s.rewritten} errors=${s.errors}${vocab}${reason}${reasonCounts}`
+  })
+  if (unresolved) {
+    const u = unresolved
+    const reason = typeof u.lastReason === "string" && u.lastReason.length > 0 ? ` reason=${u.lastReason}` : ""
+    const reasonCounts = u.reasonCounts && typeof u.reasonCounts === "object"
+      ? ` reasons=${Object.entries(u.reasonCounts).map(([k, v]) => `${k}:${v}`).join(",")}`
+      : ""
+    lines.push(`  _unresolved — ${u.lastOutcome} ${u.lastTs} runs=${u.runs} rewritten=${u.rewritten} errors=${u.errors}${reason}${reasonCounts}`)
+  }
+  if (lines.length === 0) return "lacode rewrite-log: no workspace logs"
+  return `lacode rewrite-log: ${items.length} workspace(s)\n${lines.join("\n")}`
+}
+
+function rewriteLogTailSummary(entries, selector) {
+  if (!Array.isArray(entries) || entries.length === 0) return `lacode rewrite-log tail: no entries for ${selector}`
+  const lines = entries.map((e) => {
+    const attempts = Array.isArray(e.attempts) ? e.attempts.length : 0
+    const err = e.error ? ` error=${JSON.stringify(e.error)}` : ""
+    const reason = typeof e.reason === "string" && e.reason.length > 0 ? ` reason=${e.reason}` : ""
+    const ctx = e.context && typeof e.context === "object"
+      ? Object.entries(e.context)
+          .filter(([, v]) => typeof v === "string" && v.length > 0)
+          .map(([k, v]) => `${k}=${JSON.stringify(v)}`)
+          .join(" ")
+      : ""
+    const ctxPart = ctx ? ` context={${ctx}}` : ""
+    return `  ${e.ts} ${e.outcome} rewritten=${e.rewritten} attempts=${attempts} durationMs=${e.durationMs ?? ""}${reason}${err}${ctxPart}`
+  })
+  return `lacode rewrite-log tail ${selector}: ${entries.length}\n${lines.join("\n")}`
 }
 
 switch (command) {
@@ -376,12 +429,142 @@ switch (command) {
     break
   }
 
+  case "rewrite-log": {
+    const sub = argv.shift()
+    switch (sub) {
+      case "path": {
+        console.log(rewriteLogPath())
+        process.exitCode = 0
+        break
+      }
+      case "list": {
+        const json = argv.includes("--json")
+        // listRewriteLogs() may emit debug noise to stdout; keep JSON clean.
+        const _log = console.log
+        const _err = console.error
+        if (json) { console.log = () => {}; console.error = () => {} }
+        let summaries
+        let unresolved
+        try {
+          summaries = listRewriteLogs().map((s) => {
+            // key is workspaceLogKey output (transport__title__host) or sanitized map key; expose transport hint.
+            const transport = s.key.startsWith("ssh__") ? "ssh" : s.key.startsWith("local__") ? "local" : "unknown"
+            return { ...s, transport }
+          })
+          // Also surface _unresolved summary when present (shown separately).
+          try {
+            const unresolvedEntries = tailRewriteLog("_unresolved", { lines: 1000, includeContent: false })
+            if (Array.isArray(unresolvedEntries) && unresolvedEntries.length > 0) {
+              let lastOutcome = "unknown"
+              let lastTs = ""
+              let runs = 0
+              let rewritten = 0
+              let errors = 0
+              let lastReason
+              const reasonCounts = {}
+              for (const e of unresolvedEntries) {
+                runs++
+                if (e.outcome === "rewritten") rewritten++
+                if (e.outcome === "error") errors++
+                if (typeof e.reason === "string" && e.reason.length > 0) {
+                  reasonCounts[e.reason] = (reasonCounts[e.reason] ?? 0) + 1
+                }
+                if (!lastTs || e.ts > lastTs) {
+                  lastTs = e.ts
+                  lastOutcome = e.outcome
+                  lastReason = typeof e.reason === "string" ? e.reason : undefined
+                }
+              }
+              unresolved = {
+                key: "_unresolved",
+                lastOutcome,
+                lastTs,
+                runs,
+                rewritten,
+                errors,
+                lastReason,
+                reasonCounts: Object.keys(reasonCounts).length > 0 ? reasonCounts : undefined,
+              }
+            }
+          } catch {
+            unresolved = undefined
+          }
+        } finally {
+          console.log = _log
+          console.error = _err
+        }
+        if (json) console.log(JSON.stringify({ workspaces: summaries, unresolved: unresolved ?? null }, null, 2))
+        else console.error(rewriteLogListSummary(summaries, unresolved))
+        process.exitCode = 0
+        break
+      }
+      case "tail": {
+        const json = argv.includes("--json")
+        const includeContent = argv.includes("--content")
+        let lines = 20
+        const linesIndex = argv.indexOf("--lines")
+        if (linesIndex >= 0) {
+          const n = Number(argv[linesIndex + 1])
+          if (Number.isFinite(n) && n > 0) lines = Math.floor(n)
+        }
+        let sel
+        for (let i = 0; i < argv.length; i++) {
+          const a = argv[i]
+          if (a === "--json" || a === "--content") continue
+          if (a === "--lines") { i++; continue }
+          if (!a.startsWith("--")) { sel = a; break }
+        }
+        if (!sel) {
+          console.error("lacode rewrite-log tail: usage: lacode rewrite-log tail <title-or-key> [--lines N] [--json] [--content]")
+          process.exit(2)
+        }
+        const _log = console.log
+        const _err = console.error
+        if (json) { console.log = () => {}; console.error = () => {} }
+        let entries
+        try {
+          entries = tailRewriteLog(sel, { lines, includeContent })
+        } finally {
+          console.log = _log
+          console.error = _err
+        }
+        if (json) console.log(JSON.stringify(entries, null, 2))
+        else console.error(rewriteLogTailSummary(entries, sel))
+        process.exitCode = 0
+        break
+      }
+      default:
+        console.error("lacode rewrite-log: usage: lacode rewrite-log path|list|tail ...")
+        process.exit(2)
+    }
+    break
+  }
+
   case "vocab-rewrite": {
     let title
     let model
+    let context
     for (let i = 0; i < argv.length; i++) {
       if (argv[i] === "--title") title = argv[++i]
       else if (argv[i] === "--model") model = argv[++i]
+      else if (argv[i] === "--context") {
+        const raw = argv[++i]
+        if (typeof raw === "string" && raw.length > 0) {
+          try {
+            const parsed = JSON.parse(raw)
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              const next = {}
+              if (typeof parsed.application === "string") next.application = parsed.application
+              if (typeof parsed.browserHost === "string") next.browserHost = parsed.browserHost
+              if (typeof parsed.browserUrl === "string") next.browserUrl = parsed.browserUrl
+              if (typeof parsed.source === "string") next.source = parsed.source
+              if (Object.keys(next).length > 0) context = next
+            }
+          } catch {
+            // Malformed --context is ignored; it must never change output/exit.
+          }
+        }
+      }
     }
     let transcript = ""
     try {
@@ -390,7 +573,51 @@ switch (command) {
       // Closed or missing stdin is an empty transcript, which is still valid.
       transcript = ""
     }
+    const started = Date.now()
     const result = await rewriteTranscript(transcript, title, defaultVocabRewriteDeps({ model }))
+    try {
+      const attempts = Array.isArray(result.attempts) ? result.attempts : []
+      const lastFailed = [...attempts].reverse().find((a) => a && a.ok === false)
+      const outcome = result.rewritten ? "rewritten" : (result.reason ?? "error")
+      const workspace = result.workspace
+        ? {
+            key: `${result.workspace.transport}:${result.workspace.host ?? ""}:${result.workspace.title}`,
+            transport: result.workspace.transport,
+            host: result.workspace.host,
+            root: result.workspace.root,
+            vocab: result.workspace.vocab,
+            title: result.workspace.title,
+          }
+        : undefined
+      const entry = {
+        ts: new Date().toISOString(),
+        title: typeof title === "string" && title.length > 0 ? title : (workspace?.title ?? "(no window title)"),
+        workspace,
+        vocab: result.vocab
+          ? {
+              terms: result.vocab.terms,
+              source: result.vocab.source,
+              path: result.vocab.path,
+              stale: result.vocab.stale ?? false,
+            }
+          : undefined,
+        attempts,
+        outcome,
+        error: lastFailed && typeof lastFailed.error === "string" ? lastFailed.error : undefined,
+        durationMs: typeof result.durationMs === "number" ? result.durationMs : (Date.now() - started),
+        transcriptChars: transcript.length,
+        outputChars: typeof result.text === "string" ? result.text.length : 0,
+        rewritten: result.rewritten === true,
+        context,
+        reason: typeof result.reason === "string" ? result.reason : undefined,
+      }
+      if (process.env.LACODE_REWRITE_LOG === "content") {
+        entry.content = { transcript, output: typeof result.text === "string" ? result.text : "" }
+      }
+      appendRewriteLog(entry)
+    } catch {
+      // Logging must never change the command's output or exit code.
+    }
     if (!result.rewritten) {
       console.error(`lacode vocab-rewrite: kept original transcript (${result.reason ?? "unchanged"})`)
     }

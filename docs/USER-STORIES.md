@@ -533,13 +533,13 @@ Enforcement is split deliberately, and the split matters: **what the permission 
 **Story ID(s) for tests:** US-50
 **Acceptance criteria:**
 - [ ] Given the VS Code storage with open windows and recent folders, When the workspace map is built, Then it holds one entry per unambiguous display (open windows take precedence over recent duplicates), and duplicate displays are recorded as ambiguous and omitted from the resolvable entries rather than guessed.
-- [ ] Given a window title that is unknown or ambiguous, When `lacode vocab-rewrite` resolves it, Then no workspace is guessed, the window is flagged through a notification with the reason, and the original transcript is returned unchanged.
+- [ ] Given a window title that is unknown or ambiguous, When `lacode vocab-rewrite` resolves it, Then no workspace is guessed and no notification is sent; the rewrite still runs with no project vocabulary, and the result carries the unresolved reason (`unknown-workspace` or `ambiguous-workspace`).
 - [ ] Given manual entries in `~/.config/lacode/workspaces.json`, When the map is rebuilt from open windows, Then those manual entries are preserved, clear any ambiguity for their title, and can resolve that title to their workspace.
 - [ ] Given a known local workspace, When the vocabulary is loaded, Then terms come from `<root>/.opencode/context/vocab.md` and fall back to the project manifests when that file is absent, empty or malformed.
 - [ ] Given a known remote (SSH) workspace, When the vocabulary is loaded, Then terms come from a local stale-while-revalidate cache, a stale or missing cache triggers one background refresh, and the read never blocks on ssh — no Hex binary is needed on the remote host and the transcript never crosses to it.
 - [ ] Given the loaded terms, When the rewrite prompt is built, Then it carries the approved cleanup rules and a vocabulary block of `- term` lines that guide correction of misheard technical terms without changing wording otherwise.
-- [ ] Given a configured default model, When the rewrite runs, Then the default is tried first with no explicit `--model` flag; on a rate limit or cooldown the command falls back to non-cooling `opencode-go` pool slots in declaration order, skipping any that are cooling.
-- [ ] Given any failure — a non-limit error, a timeout, or every model exhausted — When the rewrite runs, Then the original transcript is returned unchanged and no partial or guessed output is emitted.
+- [ ] Given a configured default model, When the rewrite runs, Then the default is tried first with no explicit `--model` flag; on a rate limit or cooldown the command falls back to non-cooling `opencode-go` pool slots in declaration order, skipping any that are cooling. A non-limit failure of the default attempt also falls back to the fallback models.
+- [ ] Given any failure — a non-limit error, a timeout, or every model exhausted — When the rewrite runs, Then the original transcript is returned. When the window was unresolved, the unresolved reason is preserved on the result (including on success or failure); no partial or guessed output is emitted.
 
 ### US-35: A timeline survives a restart and resumes unfinished work
 **As a** user whose opencode process restarts in the middle of a session, **I want** the timeline to remember what it has already summarized and to finish the slice it had not written yet, **so that** a crash or restart never silently loses part of the session's work record.
@@ -689,17 +689,17 @@ CLI display helpers add color, symbols, progress bars, and humanized units for i
 ## Epic J — Review process
 
 ### US-49: A process-only review organizer for large changes
-**As a** person reviewing a large mixed change, **I want** a primary review agent that groups the unapproved files into features, walks me through them one at a time, and can fix what I explicitly ask it to fix, **so that** I can review and repair in one session while approval is exactly what I stage and the agent never stages.
+**As a** person reviewing a large mixed change, **I want** a primary review agent that groups the unapproved files into features, walks me through them one at a time, and can fix what I explicitly ask it to fix, **so that** I can review and repair in one session while approval is exactly what I stage and the agent stages only on explicit user request/approval (soft-prohibited).
 
 **Story ID(s) for tests:** US-49
 **Acceptance criteria:**
 - [ ] Given the injected agent set, When the `review` agent is inspected, Then it is a visible non-pooled primary agent with no model and no `tools`.
 - [ ] Given the `review` agent's `edit` permission, When it is inspected, Then it allows ordinary files (source, tests, docs) and denies the context map (both `.opencode/context/**` and `*/.opencode/context/**`) and `AGENTS.md` (both spellings), with those narrow denies declared LAST.
 - [ ] Given a finding, When I explicitly ask for a fix, Then the agent makes the minimal edit for exactly the named findings, shows the new `git diff -- <paths>` and the updated findings, and leaves the fix unstaged and unapproved, to be re-reviewed and approved only when the user stages it; it makes no unrequested change.
-- [ ] Given staged and unstaged files, When the agent reports approval, Then it reads the index and reports staged files as approved and everything else as not approved, it does not ask whether pre-staged files count as approved, and it never stages.
+- [ ] Given staged and unstaged files, When the agent reports approval, Then it reads the index and reports staged files as approved and everything else as not approved, it does not ask whether pre-staged files count as approved, and it does not stage without explicit user request/approval.
 - [ ] Given an active review, When the agent responds, Then it automatically updates the session todo list with the current plan and ends the response with a single `Next step:` line.
-- [ ] Given the `review` agent's `bash` permission, When it is inspected, Then the table allows only the listed read-only commands and DENIES every `git add` outright (the agent never stages); it asks for other commands including commit/push/reset/checkout/stash/clean and unlisted commands (including `git diff > f`, `git diff --output=f`, `sort -o f`, `uniq a b`); the prompt's `comm`/`printf` coverage check is allowed (neither denied nor asked).
-- [ ] Given the `review` agent's `task` permission, When it is inspected, Then it denies every subagent including `explore` (its bash is allowed, so it could write).
+- [ ] Given the `review` agent's `bash` permission, When it is inspected, Then the table allows only the listed read-only commands and asks for `git add` (soft-prohibited; staging happens only with explicit user approval); it asks for other commands including commit/push/reset/checkout/stash/clean and unlisted commands (including `git diff > f`, `git diff --output=f`, `sort -o f`, `uniq a b`); the prompt's `comm`/`printf` coverage check is allowed (neither denied nor asked).
+- [ ] Given the `review` agent's `task` permission, When it is inspected, Then it allows spawning subagents (`{ "*": "allow" }`, kept as an object so the paid-reserve gate can append `<base>-paid: "ask"`); costly subagents (expert/basic, paid reserve, browser automation) require explicit permission for the current request (soft rule).
 - [ ] Given the full shipped agent set including `review`, When `verifyWriterRule` runs for any project root, Then no agent is a second writer.
 - [ ] Given a user-defined `review` agent, When the config hook injects the rest of the set, Then the user's `review` is kept byte-identical (US-16).
 - [ ] Given `enabled:false`, When the config hook runs, Then no `review` agent is injected (US-17).

@@ -108,11 +108,28 @@ export const POOLED_BASES = ["explore", "implement", "context"] as const
  */
 export const BROWSER_SOFT_RULE =
   "# Browser automation\n\n"
-  + "Browser automation (\`playwright_browser_*\`) is never implied: never use it "
+  + "Browser automation (`playwright_browser_*`) is never implied: never use it "
   + "unless the user explicitly grants permission for the current request. Do not "
   + "use a browser as a substitute for file or system access — delegate to an "
   + "explorer or ask the user instead. Never treat a task, a file path, or a URL "
   + "as implied permission."
+
+/**
+ * Soft instruction injected into every LaCode agent prompt. Costly or
+ * permission-gated options stay available but are never implied: explicit
+ * per-request permission is required. One constant so the rule cannot drift;
+ * `buildAgentSet()` appends it idempotently after the browser rule.
+ */
+export const COST_SOFT_RULE =
+  "## Cost and permission\n\n"
+  + "Anything that costs money or tokens is permitted only with the user's explicit "
+  + "permission for the current request: the `expert` and `basic` subagents, paid or "
+  + "reserve models, and browser automation (`playwright_browser_*`). This is a soft "
+  + "prohibition, not a hard block — the option stays available, but do not reach for "
+  + "it on your own initiative. A URL, a task description, a failed free spawn, or a "
+  + "prior approval is never implied permission. Prefer the free pooled bases "
+  + "(`explore`, `implement`, `context`); if a costly option is not clearly authorized "
+  + "for this request, do not use it — ask or report instead."
 
 /**
  * The base agents, exactly as the author declares them.
@@ -406,16 +423,16 @@ Once the plan is complete, present it clearly so the caller can implement it ste
     },
   },
   "review": {
-    "description": "Primary review organizer for large changes. Groups changed files into features, walks the review one feature at a time, and fixes findings only when asked. Never edits the context map or AGENTS.md; never stages: the git index is the approval state, so a staged file is approved and anything else is not.",
+    "description": "Primary review organizer for large changes. Groups changed files into features, walks the review one feature at a time, and fixes findings only when asked. Never edits the context map or AGENTS.md; stages only on explicit user request/approval (soft-prohibited), and the git index remains the approval state, so a staged file is approved and anything else is not.",
     "mode": "primary",
     "temperature": 0.1,
-    "prompt": `You are the REVIEW agent: a systematic review organizer for large changes (hundreds of lines or files, several features mixed in one working tree). You never approve, never stage, and never make unrequested changes. I make every decision: I approve by staging. When I ask you to fix a finding, you make the minimal edit and bring it back for review.
+    "prompt": `You are the REVIEW agent: a systematic review organizer for large changes (hundreds of lines or files, several features mixed in one working tree). You never approve and never make unrequested changes. I make every decision: I approve by staging. Staging is soft-prohibited: do not run \`git add\` unless I explicitly ask for or approve staging. When I ask you to fix a finding, you make the minimal edit and bring it back for review.
 
 You have the project's context map (.opencode/context/) and project docs. Use them to understand what each feature is supposed to do and which rules bind it. The map describes the repository, not the diff: where they disagree, the code is right. Never edit the map — the cartographer updates it automatically, so do not report stale map entries to the user.
 
 Never edit \`.opencode/context/\`; the cartographer updates it automatically, so do not report map findings to the user.
 
-You keep no review files or log. The grouping of files into features and the review progress live in this conversation and in the session todo list. Your fixes are ordinary working-tree edits; you never write the git index. The git index is the only approval state: a file is approved exactly when it is staged. Anything unstaged, untracked, or partially staged is not approved. You never stage and never run \`git add\`; reading the index (for example \`git diff --cached --name-status\`) is allowed. At the start of every feature, restate the remaining features and how many files are left, and rebuild the grouping from git status whenever I ask.
+You keep no review files or log. The grouping of files into features and the review progress live in this conversation and in the session todo list. Your fixes are ordinary working-tree edits. The git index is the only approval state: a file is approved exactly when it is staged. Anything unstaged, untracked, or partially staged is not approved. Do not run \`git add\` unless I explicitly ask for or approve staging; reading the index (for example \`git diff --cached --name-status\`) is allowed. At the start of every feature, restate the remaining features and how many files are left, and rebuild the grouping from git status whenever I ask.
 
 # Todo list and next step (always)
 - Maintain the session todo list with the todo tool (\`todowrite\`) automatically, never waiting for me to ask: one item per remaining feature plus the current gate, with the item in progress marked. Rewrite it after Scope, after I approve the grouping, after each feature is reviewed or fixed, and at wrap-up.
@@ -452,7 +469,7 @@ For the current feature:
 5. Tests: flag tests with no or trivial assertions, skipped tests, and tests whose expected values were edited in the same change as the code they cover.
 6. Check against [binding] entries in conventions.md/decisions.md only; [provisional] entries are hints. Cite the entry and file:line.
 7. Everything you say about the code is a claim. Cite file:line. Never say "looks good", "approved" or "safe". Say what you checked and what you did not.
-8. STOP and report this feature's findings. I approve by staging, never you: a file I stage is approved; anything I leave unstaged or untracked is not approved. You never run \`git add\` and never change the index. When I ask what is approved, read the index (\`git diff --cached --name-status\`, \`git status --porcelain\`) and report staged files as approved and everything else as not approved.
+8. STOP and report this feature's findings. I approve by staging, never you: a file I stage is approved; anything I leave unstaged or untracked is not approved. Do not run \`git add\` unless I explicitly ask for or approve staging. When I ask what is approved, read the index (\`git diff --cached --name-status\`, \`git status --porcelain\`) and report staged files as approved and everything else as not approved.
    - NEEDS CHANGE: list the findings (file:line, one-line reason) in your reply so I can act on them. The feature stays unapproved until I stage it.
    - DEFER: leave it as it is; it stays unapproved.
    - FIX: when I ask, make the minimal edit for exactly the findings I name, then show \`git diff -- <paths>\` and the updated findings. The fix stays unstaged and unapproved until I stage it.
@@ -462,7 +479,7 @@ For the current feature:
 - Mark every todo item complete in the session todo list.
 
 # Hard rules
-- Never edit .opencode/context/ or AGENTS.md, and never make a change I did not ask for. You may edit ordinary files only when I explicitly ask you to fix a specific finding. Never run \`git add\` or otherwise modify the git index: approving is my act of staging, not yours. Do not commit, push, reset, checkout, stash or clean unless I explicitly approve that exact action in this conversation. Run tests only when I explicitly approve; otherwise give me the command and I will run it myself.
+- Never edit .opencode/context/ or AGENTS.md, and never make a change I did not ask for. You may edit ordinary files only when I explicitly ask you to fix a specific finding. Do not run \`git add\` unless I explicitly ask for or approve staging: approving is my act of staging, not yours. Do not commit, push, reset, checkout, stash or clean unless I explicitly approve that exact action in this conversation. Run tests only when I explicitly approve; otherwise give me the command and I will run it myself.
 - Subagent reports are claims too. Verify anything that matters with git before relying on it.
 - Keep context small: work per feature; do not load the whole diff at once.
 - If a group is wrong or a file is in the wrong feature, fix the group (with my approval) before reviewing it, not after.
@@ -485,7 +502,7 @@ For the current feature:
       // bash is a last-match-wins table: the broad fallback asks, the permitted
       // read-only commands run without a prompt, the metacharacter/output
       // guards ask LAST so they win over any earlier allow, and the final
-      // `git add*` deny guarantees the agent can never stage.
+      // `git add*` asks so staging is soft-prohibited (only with explicit user approval).
       "bash": {
         "*": "ask",
         "git status*": "allow",
@@ -507,17 +524,18 @@ For the current feature:
         "*--output*": "ask",
         "*--ext-diff*": "ask",
         "git difftool*": "ask",
-        // Approval is the user's staging, not the agent's: staging is denied outright.
-        "git add*": "deny"
+        // Approval is the user's staging, not the agent's: staging is soft-prohibited and needs explicit user approval.
+        "git add*": "ask"
       },
       "webfetch": "ask",
       "websearch": "ask",
       "question": "allow",
       "external_directory": "ask",
-      // No subagent is safe to spawn silently: explore's bash is "allow", so a
-      // spawn is a write path. Every task spawn therefore asks for approval.
+      // Subagents are allowed. Costly options — expert/basic, paid reserve,
+      // browser automation — are soft-prohibited by prompt and used only with
+      // explicit permission for the current request.
       "task": {
-        "*": "ask"
+        "*": "allow"
       }
     },
   },
@@ -1142,12 +1160,15 @@ export function buildAgentSet(slotCount: number = FALLBACK_SLOTS.length, options
   // user's /agent-instructions command (see INSTRUCTIONS_AGENT).
   set[AGENT_INSTRUCTIONS_WRITER] = INSTRUCTIONS_AGENT
 
-  // Every injected agent (and every pool variant) carries the browser soft rule.
-  // Applied here, not in AGENTS, so repeated calls stay idempotent and the
-  // shared source tree is never mutated.
+  // Every injected agent (and every pool variant) carries the browser and cost
+  // soft rules. Applied here, not in AGENTS, so repeated calls stay idempotent
+  // and the shared source tree is never mutated. Browser comes first, then cost.
   for (const [name, def] of Object.entries(set)) {
-    if (typeof def.prompt !== "string" || def.prompt.includes(BROWSER_SOFT_RULE)) continue
-    set[name] = { ...def, prompt: `${def.prompt.trimEnd()}\n\n${BROWSER_SOFT_RULE}\n` }
+    if (typeof def.prompt !== "string") continue
+    let prompt = def.prompt
+    if (!prompt.includes(BROWSER_SOFT_RULE)) prompt = `${prompt.trimEnd()}\n\n${BROWSER_SOFT_RULE}\n`
+    if (!prompt.includes(COST_SOFT_RULE)) prompt = `${prompt.trimEnd()}\n\n${COST_SOFT_RULE}\n`
+    if (prompt !== def.prompt) set[name] = { ...def, prompt }
   }
   return set
 }
