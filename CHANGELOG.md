@@ -7,6 +7,12 @@ All notable changes to LaCode are recorded here. The format follows
 Versions come from git release commits; the npm version is bumped in the same
 commit as the changelog entry it describes.
 
+## [2.8.0-beta.6] — soft ask approval per spawn for expert and basic subagents (2026-12-07)
+
+### Changed
+
+- Soft `ask` approval per spawn for the `expert` and `basic` subagents on all primary agents (`build`, `plan`, `ykb`, `review`); no hard deny. `basic` is now `ask` (was `allow`) and `review` adds `basic: ask` alongside its existing `expert: ask`.
+
 ## [2.8.0-beta.5] — vocab rewrite logging and generic unresolved-window rewrite (2026-12-06)
 
 ### Added
@@ -1547,7 +1553,8 @@ experimental; `latest` remains 0.4.2.
 
 - First published release: pooled subagents over a shared set of models.
 
-[Unreleased]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.4...HEAD
+[Unreleased]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.6...HEAD
+[2.8.0-beta.6]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.5...v2.8.0-beta.6
 [2.8.0-beta.5]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.4...v2.8.0-beta.5
 [2.8.0-beta.4]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.3...v2.8.0-beta.4
 [2.8.0-beta.3]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.2...v2.8.0-beta.3

@@ -621,12 +621,12 @@ Permission prompts are the main thing that breaks a long autonomous run, but not
 ### US-38: The ykb agent runs unattended without asking
 **As a** user who wants a task to run while I am away, **I want** a `ykb` primary agent that never asks questions and proceeds with its own judgement, **so that** unattended work completes or reports blockers instead of waiting for me.
 
-YKB is now a per-session primary agent rather than a global mode. It is a visible, non-pooled `build` variant with `question: "deny"` and no `"ask"` permission values, so it cannot prompt. Its prompt tells it to decide, keep going to completion, and report judgement calls and unverified work.
+YKB is now a per-session primary agent rather than a global mode. It is a visible, non-pooled `build` variant with `question: "deny"`, so it never asks the user questions; its `basic`/`expert` spawns are `ask` on all primaries, so those costly subagents still require explicit approval. Its prompt tells it to decide, keep going to completion, and report judgement calls and unverified work.
 
 **Story ID(s) for tests:** US-38
 **Acceptance criteria:**
 - [ ] Given the injected agent set, Then a visible non-pooled primary `ykb` exists, a `build` variant with `mode: "primary"`, description, prompt, permission and temperature.
-- [ ] Given the `ykb` permission block, Then `question` is `deny` and no permission value is `"ask"` (nested values included), so it cannot prompt.
+- [ ] Given the `ykb` permission block, Then `question` is `deny` (so it cannot ask the user questions), while `task.basic` and `task.expert` are `"ask"` (the new task gates on all primaries).
 - [ ] Given the `ykb` prompt, Then it tells the agent to never ask/wait, to make the call it judges best, to keep going to completion, and to report judgement calls and unverified work; the description mentions unattended runs.
 - [ ] Given the old global mode, Then the `ykb` plugin option, `/ykb` command, question auto-answer handler and YKB instruction injection are gone, and docs no longer advertise `/ykb` as a command.
 
@@ -699,7 +699,7 @@ CLI display helpers add color, symbols, progress bars, and humanized units for i
 - [ ] Given staged and unstaged files, When the agent reports approval, Then it reads the index and reports staged files as approved and everything else as not approved, it does not ask whether pre-staged files count as approved, and it does not stage without explicit user request/approval.
 - [ ] Given an active review, When the agent responds, Then it automatically updates the session todo list with the current plan and ends the response with a single `Next step:` line.
 - [ ] Given the `review` agent's `bash` permission, When it is inspected, Then the table allows only the listed read-only commands and asks for `git add` (soft-prohibited; staging happens only with explicit user approval); it asks for other commands including commit/push/reset/checkout/stash/clean and unlisted commands (including `git diff > f`, `git diff --output=f`, `sort -o f`, `uniq a b`); the prompt's `comm`/`printf` coverage check is allowed (neither denied nor asked).
-- [ ] Given the `review` agent's `task` permission, When it is inspected, Then it allows spawning subagents (`{ "*": "allow" }`, kept as an object so the paid-reserve gate can append `<base>-paid: "ask"`); costly subagents (expert/basic, paid reserve, browser automation) require explicit permission for the current request (soft rule).
+- [ ] Given the `review` agent's `task` permission, When it is inspected, Then it allows spawning subagents but gates `basic` and `expert` with `ask` (`{ "*": "allow", basic: "ask", expert: "ask" }`, kept as an object so the paid-reserve gate can append `<base>-paid: "ask"`); costly subagents (expert/basic, paid reserve, browser automation) require explicit approval (`ask`), not a prompt-only gate.
 - [ ] Given the full shipped agent set including `review`, When `verifyWriterRule` runs for any project root, Then no agent is a second writer.
 - [ ] Given a user-defined `review` agent, When the config hook injects the rest of the set, Then the user's `review` is kept byte-identical (US-16).
 - [ ] Given `enabled:false`, When the config hook runs, Then no `review` agent is injected (US-17).

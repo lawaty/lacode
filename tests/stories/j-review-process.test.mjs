@@ -106,9 +106,9 @@ test("[US-49] edit is allowed for ordinary files but denied for the map and AGEN
   }
 })
 
-test("[US-49] task allows subagents (costly ones gated by prompt, not permission)", () => {
+test("[US-49] task allows subagents; basic/expert require explicit approval (ask)", () => {
   const perm = buildAgentSet().review.permission
-  assert.deepEqual(perm.task, { "*": "allow" })
+  assert.deepEqual(perm.task, { "*": "allow", basic: "ask", expert: "ask" })
 
   for (const name of ["explore", "implement", "context", "instructions"]) {
     assert.equal(verdict(perm.task, name), "allow", `${name} must be allowed`)

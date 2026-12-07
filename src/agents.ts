@@ -336,8 +336,8 @@ missing). Never paste context file contents into the report.
         "*": "deny",
         "explore*": "allow",
         "implement*": "allow",
-        "basic": "allow",
-        "expert": "allow"
+        "basic": "ask",
+        "expert": "ask"
       }
     },
   },
@@ -417,8 +417,8 @@ Once the plan is complete, present it clearly so the caller can implement it ste
         "*": "deny",
         "explore*": "allow",
         "implement*": "allow",
-        "basic": "allow",
-        "expert": "allow"
+        "basic": "ask",
+        "expert": "ask"
       }
     },
   },
@@ -535,7 +535,9 @@ For the current feature:
       // browser automation — are soft-prohibited by prompt and used only with
       // explicit permission for the current request.
       "task": {
-        "*": "allow"
+        "*": "allow",
+        "basic": "ask",
+        "expert": "ask"
       }
     },
   },
@@ -763,8 +765,8 @@ missing). Never paste context file contents into the report.
         "*": "deny",
         "explore*": "allow",
         "implement*": "allow",
-        "basic": "allow",
-        "expert": "allow"
+        "basic": "ask",
+        "expert": "ask"
       }
     },
   },
