@@ -7,6 +7,22 @@ All notable changes to LaCode are recorded here. The format follows
 Versions come from git release commits; the npm version is bumped in the same
 commit as the changelog entry it describes.
 
+## [2.8.0-beta.7] — quota-aware probes, account-wide cooling, and protocol exclusions (2026-12-09)
+
+### Fixed
+
+- The cooldown probe now asks only a model whose window is within its final 15 minutes; daily quotas wait for their reset, and a failed probe can no longer shorten a quota window.
+- Daily quota resets use the provider's stated window when present; stated limits are honoured up to 24h, including a 12h rate limit and a 429 `Retry-After`.
+- Account-wide cooling applies to Cloudflare and to daily/quota errors on shared providers; `opencode-go` and `openrouter` stay per-model.
+- The pool no longer retains a slot below the learned-TPM floor, and it substitutes a healthy candidate for a transiently failed middle slot when full.
+- Models that reject the agent's model turn or are deprecated are recorded as hard failures and excluded from the next refresh.
+- Claim release is hardened for cancelled and silent-cancel tasks, and a successful release is logged.
+- The stable refresh/scorer now vendors `jsonc-parser`, so it runs outside the repo.
+
+### Changed
+
+- README probe/selection documentation updated for the 15-minute near-reset policy, daily-quota handling, account-wide cooling, and protocol exclusion.
+
 ## [2.8.0-beta.6] — soft ask approval per spawn for expert and basic subagents (2026-12-07)
 
 ### Changed

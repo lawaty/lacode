@@ -9,6 +9,7 @@ import {
   classifyFailure,
   isHardDeadRow,
   isTransientKind,
+  observedHardFailureModels,
   parsePoolDirectives,
   parsePoolSlots,
   poolStructureValid,
@@ -230,8 +231,42 @@ test("retryAfterMs honours stated windows, headers, daily resets, and credit", (
   assert.equal(retryAfterMs("resets in 2 hours", undefined, NOW), NOW + 7_200_000)
   assert.equal(retryAfterMs("free-models-per-day", undefined, Date.parse("2026-11-06T22:12:00Z")), Date.parse("2026-11-07T00:00:00Z"))
   assert.equal(retryAfterMs("Rate limit exceeded", "120", NOW), NOW + 120_000)
+  assert.equal(retryAfterMs("rate limit exceeded. Resets in 12 hours", undefined, NOW), NOW + 12 * 60 * 60 * 1000, "a stated 12h limit must be honoured")
+  assert.equal(retryAfterMs("rate limit exceeded", "43200", NOW), NOW + 12 * 60 * 60 * 1000, "a 12h Retry-After on a limit must be honoured")
   assert.equal(retryAfterMs("http 402: out of credits", undefined, NOW), CREDIT_RETRY)
   assert.equal(retryAfterMs("answered", undefined, NOW), undefined)
+})
+
+test("observedHardFailureModels excludes recent protocol/model failures only", () => {
+  const lines = [
+    JSON.stringify({ ts: NOW - 1000, model: "openrouter/bad", reason: "provider error", detail: "Requests ending with a model turn are not supported." }),
+    JSON.stringify({ ts: NOW - 1000, model: "opencode/old", reason: "provider error", detail: "Model old has been deprecated. Use new instead." }),
+    JSON.stringify({ ts: NOW - 1000, model: "openrouter/transient", reason: "provider error", detail: "timeout" }),
+    JSON.stringify({ ts: NOW - 8 * 24 * 60 * 60 * 1000, model: "openrouter/stale", reason: "provider error", detail: "model not found" }),
+    "not json",
+  ]
+  const excluded = observedHardFailureModels(lines, NOW)
+  assert.ok(excluded.has("openrouter/bad"), "the protocol mismatch must be excluded")
+  assert.ok(excluded.has("opencode/old"), "the deprecated alias must be excluded")
+  assert.ok(!excluded.has("openrouter/transient"), "a transient timeout must not be excluded")
+  assert.ok(!excluded.has("openrouter/stale"), "an old failure must expire")
+})
+
+test("selectPool does not select or retain an observed hard-failure model", () => {
+  const row = (model, score) => ({ model, ok: true, score, context: 131072 })
+  const providers = [
+    { provider: "opencode-go", rows: [row("opencode-go/a", 95)] },
+    { provider: "opencode", rows: [row("opencode/zen", 90)] },
+    { provider: "openrouter", rows: [row("openrouter/bad", 99), row("openrouter/good", 70)] },
+  ]
+  const { selection } = selectPool({
+    providers,
+    currentSlots: [{ model: "openrouter/bad", weight: 1 }],
+    excludedModels: ["openrouter/bad"],
+    poolSize: 5,
+  })
+  assert.ok(!selection.some((entry) => entry.model === "openrouter/bad"), "an excluded model must not be selected or retained")
+  assert.ok(selection.some((entry) => entry.model === "openrouter/good"), "the replacement is selected")
 })
 
 test("classifyFailure names the fault from the status, with prose as the fallback", () => {
@@ -463,6 +498,45 @@ test("selectPool skips a sub-floor learned TPM but keeps an at-floor or unknown 
   const { selection } = selectPool({ providers, learnedTpm: { "groq/low": 8000, "openrouter/edge": 20000 }, poolSize: 5 })
   assert.ok(!selection.some((row) => row.model === "groq/low"), "a sub-floor learned TPM must not be selected")
   assert.ok(selection.some((row) => row.model === "openrouter/edge"), "an at-floor learned TPM is kept")
+})
+
+test("selectPool does not retain a current slot below the learned TPM floor", () => {
+  const row = (model, score, ok = true) => ({ model, ok, score, context: 131072 })
+  const providers = [
+    { provider: "opencode-go", rows: [row("opencode-go/a", 95)] },
+    { provider: "groq", rows: [{ model: "groq/low", ok: false, score: 90, context: 131072, failStreak: 1 }] },
+    { provider: "openrouter", rows: [row("openrouter/replacement", 80)] },
+  ]
+  const { selection } = selectPool({
+    providers,
+    currentSlots: [{ model: "groq/low", weight: 2, context: 131072 }],
+    learnedTpm: { "groq/low": 8000 },
+    poolSize: 5,
+  })
+  assert.ok(!selection.some((entry) => entry.model === "groq/low"), "a current slot below the learned TPM floor must be dropped")
+  assert.ok(selection.some((entry) => entry.model === "openrouter/replacement"), "the freed slot must go to a replacement candidate")
+})
+
+test("selectPool substitutes a healthy candidate for a transiently failed middle slot when full", () => {
+  const row = (model, score, ok = true, extra = {}) => ({ model, ok, score, context: 131072, ...extra })
+  const providers = [
+    { provider: "opencode-go", rows: [row("opencode-go/a", 95), row("opencode-go/b", 94)] },
+    { provider: "opencode", rows: [row("opencode/zen", 90)] },
+    { provider: "groq", rows: [row("groq/failing", 80, false, { failStreak: 1 }), row("groq/healthy", 70)] },
+    { provider: "openrouter", rows: [row("openrouter/healthy", 60)] },
+  ]
+  const { selection } = selectPool({
+    providers,
+    currentSlots: [
+      { model: "opencode-go/a", weight: 4 },
+      { model: "opencode-go/b", weight: 4 },
+      { model: "opencode/zen", weight: 2 },
+      { model: "groq/failing", weight: 2 },
+    ],
+    poolSize: 5,
+  })
+  assert.ok(!selection.some((entry) => entry.model === "groq/failing"), "a failed middle slot must be replaced when the pool is full")
+  assert.ok(selection.some((entry) => entry.model === "groq/healthy"), "the healthy groq candidate takes the seat")
 })
 
 test("poolStructureValid accepts a full contract pool and names violations", () => {

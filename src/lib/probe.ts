@@ -3,8 +3,10 @@ import {
   AUTH_FAILURE_REASON,
   clearCooldowns,
   isAuthFailureText,
+  isDailyQuotaReason,
   isLimitText,
   isModelMissingText,
+  isQuotaReason,
   limitReason,
   markProbe,
   MODEL_MISSING_COOLDOWN_MS,
@@ -80,6 +82,9 @@ const PROBE_PROMPT = "ok"
  * one, which is why this bounds it and why the run is also guarded by `probing`.
  */
 export const PROBE_TIMEOUT_MS = 45_000
+
+/** Cooling records are only probed once they are within this many ms of expiry. */
+export const NEAR_RESET_PROBE_MS = 15 * 60_000
 
 export const REASON_UNRESPONSIVE = "no answer"
 
@@ -172,6 +177,14 @@ const shortReason = (text: string): string => {
 const probeOne = async (client: ProbeClient, opts: ProbeOptions, model: string, leftSeconds: number): Promise<ProbeOutcome> => {
   const { state: s, directory } = opts
   const { provider, id: modelID } = splitModel(model)
+  // A quota-exhausted model keeps its quota cooldown on a failed probe: the
+  // reset is a provider boundary, not a guess a probe may shorten.
+  const existingStrike = readLimits(s).get(model)
+  const wasQuota =
+    existingStrike?.cause === "quota" ||
+    existingStrike?.cause === "daily-quota" ||
+    isQuotaReason(existingStrike?.reason ?? "") ||
+    isDailyQuotaReason(existingStrike?.reason ?? "")
   const settle = (ok: boolean, reason: string, left: number, kind: "answered" | "benched" | "cooling", strikes?: number): ProbeOutcome => ({
     model,
     ok,
@@ -252,40 +265,54 @@ const probeOne = async (client: ProbeClient, opts: ProbeOptions, model: string, 
       // The provider does not serve this model id. Unlike a quota this does not
       // lift on its own, so bench it for the quota cap instead of leaving a dead
       // slot in the pool; a later probe re-admits it if it comes back.
-      const recorded = recordStrike(s, model, MODEL_MISSING_REASON, MODEL_MISSING_COOLDOWN_MS)
-      strikes = recorded?.strikes
-      kind = "benched"
+      // A daily-exhausted model keeps its daily cooldown: do not overwrite it.
+      if (!wasQuota) {
+        const recorded = recordStrike(s, model, MODEL_MISSING_REASON, MODEL_MISSING_COOLDOWN_MS)
+        strikes = recorded?.strikes
+        kind = "benched"
+      }
     } else if (isAuthFailureText(text)) {
       // A bad credential does not lift on its own; bench it for the cap like a
       // withdrawn model id, and let a later probe re-admit it once the key is fixed.
-      const recorded = recordStrike(s, model, AUTH_FAILURE_REASON, AUTH_FAILURE_COOLDOWN_MS)
-      strikes = recorded?.strikes
-      kind = "benched"
+      // A daily-exhausted model keeps its daily cooldown: do not overwrite it.
+      if (!wasQuota) {
+        const recorded = recordStrike(s, model, AUTH_FAILURE_REASON, AUTH_FAILURE_COOLDOWN_MS)
+        strikes = recorded?.strikes
+        kind = "benched"
+      }
     } else if (timedOut || text === "") {
       // No answer at all: there is no stated window to read and nothing that
       // expires on its own, so bench it with the generic backoff (60s, doubling,
       // 15min cap). Without this write an unresponsive model is never in the
       // cooling map, and the router re-selects it on every spawn forever.
-      const recorded = recordStrike(s, model, REASON_UNRESPONSIVE, 0)
-      strikes = recorded?.strikes
-      kind = "benched"
+      // A daily-exhausted model keeps its daily cooldown: do not overwrite it.
+      if (!wasQuota) {
+        const recorded = recordStrike(s, model, REASON_UNRESPONSIVE, 0)
+        strikes = recorded?.strikes
+        kind = "benched"
+      }
     } else {
       // A window the provider STATED is the provider correcting a guess, so it is
       // worth recording. Anything else leaves the existing window exactly as it was:
       // a probe must never lengthen a cooldown, or the model it is checking could
       // never pass the check.
+      // A daily-exhausted model keeps its daily cooldown: do not overwrite it.
       const stated = statedCooldown(text)
       if (stated !== undefined) {
-        const recorded = recordStrike(s, model, shortReason(text), stated)
-        strikes = recorded?.strikes
+        if (!wasQuota) {
+          const recorded = recordStrike(s, model, shortReason(text), stated)
+          strikes = recorded?.strikes
+        }
       } else if (opts.benchFailures) {
         // Route preflight: this slot refused a spawn-shaped request, so bench it
         // on the ordinary short curve. The cooling probe keeps the old window;
         // there is no window to keep here, and re-asking on the next spawn would
         // reintroduce the round trip preflight exists to remove.
-        const recorded = recordStrike(s, model, shortReason(text), 0)
-        strikes = recorded?.strikes
-        kind = "benched"
+        if (!wasQuota) {
+          const recorded = recordStrike(s, model, shortReason(text), 0)
+          strikes = recorded?.strikes
+          kind = "benched"
+        }
       }
     }
     const still = readLimits(s).get(model)
@@ -433,7 +460,15 @@ export async function probeCooling(client: ProbeClient, opts: ProbeOptions): Pro
   const at = now()
   const wanted = opts.models && opts.models.length > 0 ? new Set(opts.models) : undefined
   const candidates = [...cooling.values()].filter(
-    (strike) => strike.until > at && (wanted === undefined || wanted.has(strike.model)),
+    (strike) =>
+      strike.until > at &&
+      strike.until - at <= NEAR_RESET_PROBE_MS &&
+      (wanted === undefined || wanted.has(strike.model)) &&
+      // A daily-exhausted model must not be probed until its reset: probing it
+      // every 15m would just re-confirm the obvious and waste a request. The
+      // NEAR_RESET_PROBE_MS gate above already limits every other cooldown to its
+      // final 15 minutes; this additionally keeps daily records unprobed even then.
+      !((strike.cause === "daily-quota" || strike.daily === true) && at < strike.until),
   )
   if (candidates.length === 0) return empty
 

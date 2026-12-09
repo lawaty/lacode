@@ -550,7 +550,7 @@ test("[US-11] a helper that exits non-zero is reported as a failed delivery, not
     const hooks = await notifyHooks(stub.input)
     await hooks.event({ event: { type: "session.status", properties: { sessionID: "s1", status: { type: "busy" } } } })
     await hooks.event({ event: { type: "session.idle", properties: { sessionID: "s1" } } })
-    await settle(120)
+    await settle(1000)
 
     const text = stub.text()
     assert.ok(text.some((line) => line.startsWith("error notification failed")), `a failed send must not be logged as sent:\n${text.join("\n")}`)

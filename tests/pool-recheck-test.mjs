@@ -87,11 +87,11 @@ const stubClient = (answers) => {
   }
 }
 
-const cooling = (id, dir, models, ms) => {
+const cooling = (id, dir, models, ms, reason = "quota") => {
   const s = pool.state({ id, dir, modelsFile: PRESET })
   pool.init(s, () => {})
   pool.ensureSlots(s, () => {})
-  for (const model of models) pool.recordStrike(s, model, "quota", ms)
+  for (const model of models) pool.recordStrike(s, model, reason, ms)
   return s
 }
 
@@ -113,7 +113,9 @@ const cooling = (id, dir, models, ms) => {
   const dir = scratch()
   const model = SLOT_MODELS[0]
   const { provider, id: modelID } = pool.splitModel(model)
-  const s = cooling("probe-ok", dir, [model], 4 * 60 * 60 * 1000)
+  // probeCooling only probes within the final 15 minutes; seed a near-reset
+  // cooldown so the probe path itself is under test.
+  const s = cooling("probe-ok", dir, [model], 10 * 60 * 1000)
 
   const stub = stubClient({ [model]: async () => ({ role: "assistant", providerID: provider, modelID }) })
   const report = await probe.probeCooling(stub, { state: s, directory: "/tmp", models: [model] })
@@ -136,7 +138,7 @@ const cooling = (id, dir, models, ms) => {
 {
   const dir = scratch()
   const model = SLOT_MODELS[1]
-  const s = cooling("probe-limited", dir, [model], 90 * 60 * 1000)
+  const s = cooling("probe-limited", dir, [model], 10 * 60 * 1000)
   const before = pool.readLimits(s).get(model)
 
   const stub = stubClient({ [model]: "Rate limit exceeded" })
@@ -157,7 +159,7 @@ const cooling = (id, dir, models, ms) => {
 {
   const dir = scratch()
   const model = SLOT_MODELS[2]
-  const s = cooling("probe-stated", dir, [model], 6 * 60 * 60 * 1000)
+  const s = cooling("probe-stated", dir, [model], 10 * 60 * 1000, "no answer")
 
   const stub = stubClient({ [model]: "usage limit reached, Resets in 12min" })
   const report = await probe.probeCooling(stub, { state: s, directory: "/tmp", models: [model] })
@@ -173,7 +175,7 @@ const cooling = (id, dir, models, ms) => {
 {
   const dir = scratch()
   const model = SLOT_MODELS[3]
-  const s = cooling("probe-hang", dir, [model], 30 * 60 * 1000)
+  const s = cooling("probe-hang", dir, [model], 10 * 60 * 1000, "no answer")
   const before = pool.readLimits(s).get(model)
 
   const stub = stubClient({ [model]: "hang" })
@@ -441,7 +443,7 @@ const cooling = (id, dir, models, ms) => {
   // Not cooling when the watcher starts: it must see it become cooling first,
   // then notice the window lapse without any probe at all.
   cooling("expiry-watch", dir, [model], 800)
-  await new Promise((resolve) => setTimeout(resolve, 1_500))
+  await new Promise((resolve) => setTimeout(resolve, 3_000))
 
   assert(sent.length === 1, `a natural expiry must notify once, got ${sent.length}: ${sent.join(" | ")}`)
   assert(sent[0].startsWith("LaCode: rate limit reset:"), `the notice must have a fixed title: ${sent[0]}`)
@@ -501,7 +503,7 @@ const cooling = (id, dir, models, ms) => {
   const { join } = await import("node:path")
   const limitFileName = `limit.${model.replace(/[^a-zA-Z0-9._-]/g, "__")}.json`
   writeFileSync(join(dir, limitFileName), JSON.stringify({ model, until: Date.now() + 800, strikes: 1, reason: pool.AUTH_FAILURE_REASON, last: Date.now() }))
-  await new Promise((resolve) => setTimeout(resolve, 1_500))
+  await new Promise((resolve) => setTimeout(resolve, 3_000))
 
   assert(sent.length === 0, `an auth expiry must not notify, got ${sent.join(" | ")}`)
   await hooks.dispose?.()
@@ -714,7 +716,7 @@ const cooling = (id, dir, models, ms) => {
     join(dir, limitFileName),
     JSON.stringify({ model, until: Date.now() + 800, strikes: 1, reason: "overloaded", last: Date.now() }),
   )
-  await new Promise((resolve) => setTimeout(resolve, 1500))
+  await new Promise((resolve) => setTimeout(resolve, 3000))
   assert(sent.length === 1, `an overloaded cooldown must notify once, got ${sent.length}: ${sent.join(" | ")}`)
   assert(sent[0].startsWith("LaCode: overload cleared:"), `overload notice must have overload-cleared title: ${sent[0]}`)
   assert(sent[0].includes(model), `overload notice must name the model: ${sent[0]}`)
@@ -750,7 +752,7 @@ const cooling = (id, dir, models, ms) => {
     join(dir, limitFileName),
     JSON.stringify({ model, until: Date.now() + 800, strikes: 1, reason: "too-many-requests", last: Date.now() }),
   )
-  await new Promise((resolve) => setTimeout(resolve, 1500))
+  await new Promise((resolve) => setTimeout(resolve, 3000))
   assert(sent.length === 1, `a too-many-requests cooldown must notify once, got ${sent.length}: ${sent.join(" | ")}`)
   assert(sent[0].startsWith("LaCode: rate limit reset:"), `too-many-requests must keep rate-limit title: ${sent[0]}`)
   assert(/rate limit has reset/.test(sent[0]), `too-many-requests must say rate limit has reset: ${sent[0]}`)
@@ -784,7 +786,7 @@ const cooling = (id, dir, models, ms) => {
     join(dir, limitFileName),
     JSON.stringify({ model, until: Date.now() + 800, strikes: 1, reason: "limit", last: Date.now() }),
   )
-  await new Promise((resolve) => setTimeout(resolve, 1500))
+  await new Promise((resolve) => setTimeout(resolve, 3000))
   assert(sent.length === 0, `a bare "limit" expiry must stay silent, got ${sent.join(" | ")}`)
   await hooks.dispose?.()
   if (prevNotifyDir === undefined) delete process.env.LACODE_NOTIFY_DIR
@@ -870,7 +872,7 @@ const cooling = (id, dir, models, ms) => {
     join(claimsDir, limitFileName),
     JSON.stringify({ model, until: Date.now() + 800, strikes: 1, reason: "overloaded", last: Date.now() }),
   )
-  await new Promise((resolve) => setTimeout(resolve, 1500))
+  await new Promise((resolve) => setTimeout(resolve, 3000))
   assert(sent.length === 0, `notify:false must suppress overload-cleared notice too, got ${sent.join(" | ")}`)
   await hooks.dispose?.()
   if (prevNotifyDir === undefined) delete process.env.LACODE_NOTIFY_DIR

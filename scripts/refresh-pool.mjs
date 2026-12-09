@@ -18,17 +18,40 @@
 //
 // This file ships as source and must run with plain `node` (ESM, no TS).
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { execFileSync } from "node:child_process"
+import { createRequire } from "node:module"
 import { homedir, tmpdir, userInfo } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parse as parseJsonc } from "jsonc-parser"
 import { c, createSpinner, isTTY, symbols } from "./cli-display.mjs"
 import { fetchProviderStatus, statusDeprioritizedProviders } from "./provider-status.mjs"
-import { POOL_SIZE, isTransientFailure, parsePoolSlots, poolStructureValid, providerOf } from "./pool-selection.mjs"
+import {
+  POOL_SIZE,
+  isTransientFailure,
+  observedHardFailureModels,
+  parsePoolSlots,
+  poolStructureValid,
+  providerOf,
+} from "./pool-selection.mjs"
 
 const HOME = homedir()
+
+/**
+ * Models with a recent observed hard failure in the agent-pool failure log.
+ * The plain scan cannot see an agent-only protocol rejection, so this is the
+ * signal that keeps such a model from being selected again.
+ */
+export function observedExclusions(home = HOME, now = Date.now()) {
+  try {
+    const dataHome = process.env.XDG_DATA_HOME || join(home, ".local", "share")
+    const path = join(dataHome, "opencode", "agent-pool", "failures.jsonl")
+    return observedHardFailureModels(existsSync(path) ? readFileSync(path, "utf8").split("\n") : [], now)
+  } catch {
+    return new Set()
+  }
+}
 export const DEFAULT_SCORES_PATH = join(HOME, ".config", "lacode", "model-scores.json")
 export const DEFAULT_POOL_PATH = join(HOME, ".config", "lacode", "pool.txt")
 export const DEFAULT_OPENCODE_CONFIG = join(HOME, ".config", "opencode", "opencode.jsonc")
@@ -212,7 +235,8 @@ export function buildPool(input) {
     typeof entry.weight === "number" &&
     Number.isFinite(entry.weight) &&
     entry.weight > 0
-  const selection = scores.selection.filter(validSelection)
+  const excluded = new Set(input?.excludedModels ?? [])
+  const selection = scores.selection.filter((entry) => validSelection(entry) && !excluded.has(entry.model))
   if (selection.length === 0) {
     throw new Error("score file has no selected models; refusing to write pool.txt")
   }
@@ -222,6 +246,9 @@ export function buildPool(input) {
   const currentByModel = new Map(currentSlots.map((slot) => [slot.model, slot]))
   const ceilingOf = (entry) => entry.ceiling ?? currentByModel.get(entry.model)?.ceiling
   const warnings = Array.isArray(scores.warnings) ? scores.warnings : []
+  if (excluded.size > 0) {
+    warnings.push(`excluded ${excluded.size} observed hard-failure model(s): ${[...excluded].join(", ")}`)
+  }
   const { header } = splitHeaderAndSlots(input?.currentPoolText ?? "")
   const outSlots = selection.map((entry) => formatGeneratedLine(entry.model, entry.weight, entry.bucket, entry.context, ceilingOf(entry)))
   // A paid last-resort line is written only when the feature is enabled AND the
@@ -675,6 +702,16 @@ WantedBy=timers.target
   return { service, timer, servicePath, timerPath }
 }
 
+function copyJsoncParser(stableDir) {
+  const pkgJson = createRequire(import.meta.url).resolve("jsonc-parser/package.json")
+  const srcDir = dirname(pkgJson)
+  const destDir = join(stableDir, "node_modules", "jsonc-parser")
+  if (resolve(srcDir) === resolve(destDir)) return
+  rmSync(destDir, { recursive: true, force: true })
+  mkdirSync(dirname(destDir), { recursive: true })
+  cpSync(srcDir, destDir, { recursive: true })
+}
+
 function installTimerUnits(stable = false) {
   const live = fileURLToPath(import.meta.url)
   const scriptPath = stable ? STABLE_SCRIPT(HOME) : live
@@ -688,6 +725,7 @@ function installTimerUnits(stable = false) {
       copyFileSync(resolve(dirname(live), "provider-status.mjs"), STABLE_STATUS(HOME))
       copyFileSync(resolve(dirname(live), "cli-display.mjs"), STABLE_DISPLAY(HOME))
       copyFileSync(resolve(dirname(live), "probe-result.mjs"), STABLE_PROBE_RESULT(HOME))
+      copyJsoncParser(STABLE_LIB_DIR(HOME))
     }
     mkdirSync(dirname(units.servicePath), { recursive: true })
     writeFileAtomic(units.servicePath, units.service)
@@ -708,7 +746,7 @@ function installTimerUnits(stable = false) {
     process.exitCode = 1
     return false
   }
-  if (stable) console.log(`copied ${live}, score-models.mjs, pool-selection.mjs, provider-status.mjs, cli-display.mjs and probe-result.mjs to ${STABLE_LIB_DIR(HOME)}`)
+  if (stable) console.log(`copied ${live}, score-models.mjs, pool-selection.mjs, provider-status.mjs, cli-display.mjs, probe-result.mjs and jsonc-parser to ${STABLE_LIB_DIR(HOME)}`)
   console.log(`installed ${units.servicePath}`)
   console.log(`installed ${units.timerPath}`)
   console.log(`enabled ${REFRESH_TIMER_NAME}`)
@@ -858,7 +896,7 @@ async function main() {
 
   let built
   try {
-    built = buildPool({ scores, currentPoolText, now: new Date(), paidReserve: readPaidReserve() })
+    built = buildPool({ scores, currentPoolText, now: new Date(), paidReserve: readPaidReserve(), excludedModels: observedExclusions() })
   } catch (error) {
     console.error(c.red(`refresh refused (fail closed): ${String(error?.message ?? error)}`))
     if (!printOnly && !noRetry) {

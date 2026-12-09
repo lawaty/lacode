@@ -207,6 +207,7 @@ const STRIKE_DECAY_MS = 30 * 60 * 1000
  * back to the ordinary strike backoff instead of treating "at least 6h" as fact.
  */
 export const STATED_COOLDOWN_MAX_MS = QUOTA_COOLDOWN_MAX_MS
+export const MAX_QUOTA_COOLDOWN_MS = 24 * 60 * 60 * 1000
 
 /**
  * A failure reason that describes a provider quota/allowance rather than a
@@ -216,19 +217,23 @@ export const STATED_COOLDOWN_MAX_MS = QUOTA_COOLDOWN_MAX_MS
  * `hang` (the reaper) and `endpoint-unavailable` are deliberately NOT quota
  * reasons: neither is the provider saying "you are out of allowance".
  */
-export const isQuotaReason = (reason: string) => /quota|limit|rate|too-many|overloaded|budget|429/i.test(reason)
+export const isQuotaReason = (reason: string) =>
+  /quota|limit|rate|too-many|overloaded|budget|429|daily|neurons?|per[\s_-]?day|midnight|tomorrow/i.test(reason)
 
-export type StrikeCause = "quota" | "overload" | "other"
+export type StrikeCause = "quota" | "overload" | "other" | "daily-quota"
 
 // Announcement-honest classifier: "quota" only for explicit rate-limit/quota
 // causes. isQuotaReason above is the broad backoff/routing heuristic and is
-// NOT the notice classifier.
+// NOT the notice classifier. A daily quota is its own cause so callers can tell
+// a calendar reset from a rolling rate limit without parsing the reason string.
 export const strikeCause = (reason: string): StrikeCause =>
-  /quota|rate[\s_-]?limit|rate-limited|too-many|too many|usage[\s_-]?limit|\b429\b|budget|freelimiterror|free[\s_-]?tier|tier[\s_-]?limit|limits?[\s_-]?(?:reached|exceeded)/i.test(reason)
-    ? "quota"
-    : /overload|overcapacit/i.test(reason)
-      ? "overload"
-      : "other"
+  isDailyQuotaReason(reason)
+    ? "daily-quota"
+    : /quota|rate[\s_-]?limit|rate-limited|too-many|too many|usage[\s_-]?limit|\b429\b|budget|freelimiterror|free[\s_-]?tier|tier[\s_-]?limit|limits?[\s_-]?(?:reached|exceeded)/i.test(reason)
+      ? "quota"
+      : /overload|overcapacit/i.test(reason)
+        ? "overload"
+        : "other"
 
 /**
  * The reason a model id the provider does not serve is filed under.
@@ -278,6 +283,17 @@ export const isAbortText = (text: string) => ABORT_PATTERN.test(text)
  */
 export const INVALID_REQUEST_REASON = "invalid-request"
 export const INVALID_REQUEST_COOLDOWN_MS = MODEL_MISSING_COOLDOWN_MS
+
+/**
+ * A model that cannot accept the agent's assistant/tool turn is unusable for
+ * pooled work, even when a plain text completion succeeds. It is not a quota and
+ * will not fix itself, so bench it long enough for the refresh to stop selecting it.
+ */
+export const PROTOCOL_FAILURE_REASON = "protocol-incompatible"
+export const PROTOCOL_FAILURE_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000
+const PROTOCOL_FAILURE_PATTERN =
+  /requests?\s+ending\s+with\s+a\s+model\s+turn\s+are\s+not\s+supported|model\s+turn[^\n]{0,80}not\s+supported|does\s+not\s+support\s+(?:assistant|model)\s+(?:prefill|turn)/i
+export const isProtocolErrorText = (text: string) => PROTOCOL_FAILURE_PATTERN.test(text)
 
 // Deliberately narrow. A bare "invalid request" or a generic 400 may be our own
 // malformed payload, which would fail on every model; benching all of them over
@@ -329,7 +345,7 @@ export type Claim = {
   s?: string
   g?: string
 }
-export type Strike = { model: string; until: number; strikes: number; reason: string; last: number; cause?: StrikeCause }
+export type Strike = { model: string; until: number; strikes: number; reason: string; last: number; cause?: StrikeCause; daily?: boolean }
 export type Sibling = { id: string; claims: Claim[] }
 export type Snapshot = {
   counts: Map<number, number>
@@ -841,9 +857,65 @@ export function parseRateLimitHeaders(headers: unknown): number | undefined {
 // "daily limit reached" is named "limit-reached".
 const LIMIT_REASON_PATTERN = /rate[\s_-]?limit|usage limit|too many requests|quota|budget\s+exhausted|freelimiterror|overloaded|limits?[\s_-]?(?:reached|exceeded)/i
 
+// Daily provider quota markers. Conservative on purpose: "limit reached" alone is
+// NOT daily (that is a generic limit). These markers mean the window reopens on a
+// calendar boundary, so the cooldown must last until that reset, not 15m/6h backoff.
+// "neurons" is Cloudflare Workers AI's unit ("used the 10,000 neurons daily limit").
+const DAILY_QUOTA_PATTERN =
+  /\b(?:daily[\s_-]?(?:limit|quota|cap|usage|allowance)|per[\s_-]?day|try\s+again\s+tomorrow)\b|\bneurons?\b|\bresets?\s+(?:at|in)\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:am|pm|utc|gmt|z))?\b|\bmidnight\b/i
+
+export const isDailyQuotaText = (text: string): boolean => DAILY_QUOTA_PATTERN.test(text)
+
+export const isDailyQuotaReason = (reason: string): boolean => reason === "daily-quota" || isDailyQuotaText(reason)
+
+const CLOCK_RESET_PATTERN = /\bresets?\s+(?:at|in)\s+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(am|pm))?(?:\s*(utc|gmt|z|[+-]\d{2}:?\d{2}))?\b/i
+
+/**
+ * The next calendar reset for a daily quota.
+ *
+ * A daily quota reopens on the provider's schedule, not after a guessed backoff.
+ * We prefer an explicit clock time stated in the text (`reset at HH:MM`): UTC/GMT/Z
+ * or a numeric offset is converted to UTC, and a time with no zone is treated as
+ * UTC. When none is stated we fall back to the next UTC midnight. A 5-minute skew
+ * is added so we do not re-probe the instant the boundary flips and hit the
+ * still-closing window. The result is always in the future (>= now + skew).
+ */
+export const nextDailyReset = (textOrNow: string | number = "", nowArg = Date.now()): number => {
+  const text = typeof textOrNow === "number" ? "" : textOrNow
+  const now = typeof textOrNow === "number" ? textOrNow : nowArg
+  const skewMs = 5 * 60 * 1000
+  const match = CLOCK_RESET_PATTERN.exec(text)
+  if (match) {
+    let hour = Number(match[1])
+    const minute = Number(match[2])
+    const second = match[3] ? Number(match[3]) : 0
+    const meridiem = match[4]?.toLowerCase()
+    const zone = match[5]?.toLowerCase()
+    let offsetMinutes = 0
+    if (zone && zone !== "utc" && zone !== "gmt" && zone !== "z") {
+      const offset = /^([+-])(\d{2}):?(\d{2})$/.exec(zone)
+      if (offset) offsetMinutes = (offset[1] === "-" ? -1 : 1) * (Number(offset[2]) * 60 + Number(offset[3]))
+    }
+    if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59 && second >= 0 && second <= 59) {
+      if (meridiem === "pm" && hour < 12) hour += 12
+      if (meridiem === "am" && hour === 12) hour = 0
+      if (hour <= 23) {
+        const base = new Date(now)
+        let target = Date.UTC(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate(), hour, minute, second) - offsetMinutes * 60 * 1000
+        if (target <= now) target += 24 * 60 * 60 * 1000
+        return target + skewMs
+      }
+    }
+  }
+  const base = new Date(now)
+  const nextMidnight = Date.UTC(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate() + 1, 0, 0, 0)
+  return nextMidnight + skewMs
+}
+
 export const isLimitText = (text: string) =>
   LIMIT_PATTERNS.some((re) => re.test(text)) ||
-  (LIMIT_REACHED_PATTERN.test(text) && !CONTEXT_LIMIT_PATTERN.test(text))
+  (LIMIT_REACHED_PATTERN.test(text) && !CONTEXT_LIMIT_PATTERN.test(text)) ||
+  isDailyQuotaText(text)
 
 /**
  * The name of the limit a text reports, for a cooldown file's `reason`.
@@ -861,6 +933,7 @@ export const isLimitText = (text: string) =>
  */
 export const limitReason = (text: string): string | undefined => {
   if (!isLimitText(text)) return undefined
+  if (isDailyQuotaText(text)) return "daily-quota"
   return text.match(LIMIT_REASON_PATTERN)?.[0]?.toLowerCase().replace(/[\s_]/g, "-")
 }
 
@@ -887,9 +960,19 @@ export const isTransientGatewayText = (text: string) => TRANSIENT_GATEWAY_PATTER
 //     hour|hr|h, because "2hr 17min" otherwise matches the bare "h", leaves
 //     "r 17min" unparsed, and silently reports 2h00 where the provider said
 //     2h17 -- a window that is too SHORT by exactly the part it dropped.
-export const statedCooldown = (text: string): number | undefined => {
+export const statedCooldown = (text: string, maxMs?: number): number | undefined => {
+  // A limit-shaped window may be honoured up to MAX_QUOTA_COOLDOWN_MS (24h), so a
+  // provider-stated 12h rate limit is not treated as a 15m guess. The 6h cap is
+  // only for unclassified/absurd windows. A caller that knows the reason may pass
+  // an explicit cap.
+  let cap = STATED_COOLDOWN_MAX_MS
+  if (typeof maxMs === "number" && Number.isFinite(maxMs) && maxMs > 0) {
+    cap = maxMs
+  } else if (isLimitText(text)) {
+    cap = MAX_QUOTA_COOLDOWN_MS
+  }
   const bounded = (ms: number) =>
-    Number.isFinite(ms) && ms > 0 && ms <= STATED_COOLDOWN_MAX_MS ? ms : undefined
+    Number.isFinite(ms) && ms > 0 && ms <= cap ? ms : undefined
   const hm = /resets?\s+in\s+(\d+)\s*(?:hour|hr|h)s?\s*(\d+)?\s*(?:minute|min|m)?s?/i.exec(text)
   if (hm) return bounded((Number(hm[1]) * 60 + (hm[2] ? Number(hm[2]) : 0)) * 60 * 1000)
   const m = /resets?\s+in\s+(\d+)\s*(?:minute|min|m)s?/i.exec(text)
@@ -899,20 +982,21 @@ export const statedCooldown = (text: string): number | undefined => {
   return undefined
 }
 
-export const retryAfterMs = (headers?: Record<string, string>): number | undefined => {
+export const retryAfterMs = (headers?: Record<string, string>, maxMs?: number): number | undefined => {
+  const cap = typeof maxMs === "number" && Number.isFinite(maxMs) && maxMs > 0 ? maxMs : STATED_COOLDOWN_MAX_MS
   if (!headers) return undefined
   for (const [key, value] of Object.entries(headers)) {
     if (key.toLowerCase() !== "retry-after") continue
     const seconds = Number(value)
     if (Number.isFinite(seconds) && seconds > 0) {
       const ms = seconds * 1000
-      if (ms > STATED_COOLDOWN_MAX_MS) return undefined
+      if (ms > cap) return undefined
       return ms
     }
     const when = Date.parse(value)
     if (Number.isFinite(when)) {
       const delay = when - Date.now()
-      if (delay > STATED_COOLDOWN_MAX_MS) return undefined
+      if (delay > cap) return undefined
       return Math.max(delay, 1000)
     }
   }
@@ -1443,8 +1527,11 @@ export function readLimits(s: State): Map<string, Strike> {
     try {
       const strike = JSON.parse(readFileSync(path, "utf8")) as Strike
       if (typeof strike.until !== "number" || typeof strike.model !== "string") continue
-      if (strike.cause !== "quota" && strike.cause !== "overload" && strike.cause !== "other") {
+      if (strike.cause !== "quota" && strike.cause !== "overload" && strike.cause !== "other" && strike.cause !== "daily-quota") {
         strike.cause = strikeCause(strike.reason ?? "")
+      }
+      if (typeof strike.daily !== "boolean") {
+        strike.daily = strike.cause === "daily-quota" || isDailyQuotaReason(strike.reason ?? "")
       }
       // An outage is not a strike: it benches the model for one flat window and
       // must not count towards the streak, or the next real failure on this
@@ -1489,13 +1576,14 @@ export function readLimits(s: State): Map<string, Strike> {
  * REAL limit on that model would start at strike 2 and take twice the window --
  * a healthy provider benched for the quota window over a moment's outage.
  */
-export function recordStrike(s: State, model: string, reason: string, stated?: number, causeOverride?: StrikeCause) {
+export function recordStrike(s: State, model: string, reason: string, stated?: number, causeOverride?: StrikeCause, exactUntil?: number) {
   if (!s.dirReady) return
   // An outage is cooled flat and is never a strike, whatever window the caller
   // stated: one short window says "not right now", and the strike memory is
   // left alone so the next real failure on this model starts at strike 1.
   if (FLAT_OUTAGE_REASONS.has(reason)) return coolUnavailable(s, model, stated, reason)
   const cause = causeOverride ?? strikeCause(reason)
+  const daily = cause === "daily-quota" || isDailyQuotaReason(reason)
   const now = Date.now()
   // A bucket is a shared quota: a limit on one line is evidence about every
   // line in it, so the whole group is benched with the same window. Without a
@@ -1516,16 +1604,28 @@ export function recordStrike(s: State, model: string, reason: string, stated?: n
     .filter((candidate): candidate is Strike => Boolean(candidate))
     .reduce<Strike | undefined>((worst, candidate) => (!worst || candidate.strikes > worst.strikes ? candidate : worst), undefined)
   const strikes = prior && now - prior.last < STRIKE_DECAY_MS ? prior.strikes + 1 : 1
-  const quota = isQuotaReason(reason)
+  const quota = cause === "quota" || isQuotaReason(reason)
   const emptyAnswer = reason === "empty response"
   const base = quota ? QUOTA_COOLDOWN_BASE_MS : emptyAnswer ? EMPTY_RESPONSE_COOLDOWN_BASE_MS : COOLDOWN_BASE_MS
   const cap = quota ? QUOTA_COOLDOWN_MAX_MS : emptyAnswer ? EMPTY_RESPONSE_COOLDOWN_MAX_MS : COOLDOWN_MAX_MS
   const backoff = Math.min(cap, base * 2 ** (strikes - 1))
-  const statedOk = typeof stated === "number" && Number.isFinite(stated) && stated > 0 && stated <= STATED_COOLDOWN_MAX_MS
-  const until = now + (statedOk ? stated : backoff)
+  // A quota window may be stated up to 24h; a generic rate-limit window keeps the
+  // 6h cap. This must agree with statedCooldown(), or a 12h quota would be parsed
+  // correctly and then discarded here.
+  const statedCap = quota ? MAX_QUOTA_COOLDOWN_MS : STATED_COOLDOWN_MAX_MS
+  const statedOk = typeof stated === "number" && Number.isFinite(stated) && stated > 0 && stated <= statedCap
+  // A daily quota reopens on a calendar boundary (UTC midnight or a stated UTC clock
+  // time), not on a guessed backoff. When the provider states a relative reset
+  // ("Resets in 5h"), prefer that exact window: it can be sooner than the next
+  // calendar boundary and is the whole point of honouring the reset. The 5-minute
+  // skew in nextDailyReset covers the no-relative-reset case.
+  const computedUntil = daily
+    ? (statedOk ? now + stated : nextDailyReset(reason, now))
+    : now + (statedOk ? stated : backoff)
+  const until = typeof exactUntil === "number" && Number.isFinite(exactUntil) && exactUntil > now ? exactUntil : computedUntil
   let strike: Strike | undefined
   for (const target of targets) {
-    const record: Strike = { model: target, until, strikes, reason, last: now, cause }
+    const record: Strike = { model: target, until, strikes, reason, last: now, cause: daily ? "daily-quota" : cause, ...(daily ? { daily: true } : {}) }
     s.cooling.set(target, record)
     s.strikes.set(target, record)
     s.verifiedAt.delete(target)
@@ -2030,13 +2130,16 @@ export const providerOf = (model: string) => splitModel(model).provider
 // status.type "retry" with action.reason "free_tier_limit", the provider, and
 // a `next` timestamp. That is a provider-wide signal, so every slot on that
 // provider is cooled until the stated reset rather than one model at a time.
-export function coolProvider(s: State, provider: string, until: number, reason: string) {
+export function coolProvider(s: State, provider: string, until: number, reason: string, skip?: ReadonlySet<string>) {
   const affected: Strike[] = []
   for (const slot of s.slots.length > 0 ? s.slots : FALLBACK_SLOTS) {
     if (providerOf(slot.model) !== provider) continue
+    // The caller may have already recorded the model that produced the error; do
+    // not strike it a second time just because the rest of the provider is cooled.
+    if (skip?.has(slot.model)) continue
     const existing = s.cooling.get(slot.model)
     const untilMs = Math.max(until, existing?.until ?? 0)
-    const strike = recordStrike(s, slot.model, reason, untilMs - Date.now())
+    const strike = recordStrike(s, slot.model, reason, untilMs - Date.now(), undefined, untilMs)
     if (strike) affected.push(strike)
   }
   return affected

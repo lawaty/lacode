@@ -151,6 +151,14 @@ const dirB = scratch()
   assert(pool.statedCooldown("retry in 90s") === 90 * 1000, "a seconds stated window must still be honoured")
   assert(pool.statedCooldown("no window here") === undefined, "text with no stated window must stay undefined")
 
+  // 3c. quota-exhausted windows are honoured up to the 24h quota cap, while a
+  // generic rate-limit window still hits the 6h generic cap.
+  assert(pool.statedCooldown("5-hour usage limit reached. Resets in 12h.", pool.MAX_QUOTA_COOLDOWN_MS) === 12 * 60 * 60 * 1000, "a 12h quota window must be honoured with an explicit quota cap")
+  assert(pool.statedCooldown("5-hour usage limit reached. Resets in 12h.") === 12 * 60 * 60 * 1000, "a 12h quota/usage-limit text must be honoured even without an explicit cap")
+  assert(pool.statedCooldown("5-hour usage limit reached. Resets in 5h.") === 5 * 60 * 60 * 1000, "a 5h quota window must still be honoured")
+  assert(pool.statedCooldown("rate limit exceeded. Resets in 12h.") === 12 * 60 * 60 * 1000, "a stated 12h rate-limit window must be honoured within the 24h limit")
+  assert(pool.statedCooldown("rate limit exceeded. Resets in 12h.", 6 * 60 * 60 * 1000) === undefined, "a generic 12h rate-limit with an explicit 6h cap must be discarded")
+
   const c = await mk("p3b", scratch())
   await c.limitEvent(FOREIGN.provider, FOREIGN.modelID, rateError("account_rate_limit: retry in 329917s"))
   const seconds = Number(new RegExp(`${FOREIGN.modelID} for (\\d+)s`).exec(await c.status())?.[1])
@@ -478,10 +486,11 @@ const dirB = scratch()
       `"${text}" must ${isLimit ? "" : "not "}be given a limit reason, got ${pool.limitReason(text)}`,
     )
   }
-  // And the names themselves are unchanged: a cooldown file spells the fault
-  // the way it always has.
+  // And the names themselves are stable: a cooldown file spells the fault
+  // the way it always has. A daily quota is named as such (calendar reset),
+  // not as a generic limit-reached.
   assert(pool.limitReason("limit reached") === "limit-reached", `got ${pool.limitReason("limit reached")}`)
-  assert(pool.limitReason("daily limit reached") === "limit-reached", `got ${pool.limitReason("daily limit reached")}`)
+  assert(pool.limitReason("daily limit reached") === "daily-quota", `got ${pool.limitReason("daily limit reached")}`)
   assert(pool.limitReason("usage limit exceeded") === "usage-limit", `got ${pool.limitReason("usage limit exceeded")}`)
   assert(pool.limitReason("context limit reached") === undefined, `got ${pool.limitReason("context limit reached")}`)
 }
@@ -674,6 +683,101 @@ const dirB = scratch()
     pool.TRANSIENT_UPSTREAM_COOLDOWN_MS === 60_000,
     "the flaky upstream must cool for one short minute, never the six-hour capability cap",
   )
+}
+
+// 24. daily provider quotas are recognized and cooled until the next UTC reset,
+//     not on the 15m/6h backoff curve. Regression: generic limits unchanged.
+{
+  const daily = "used the 10,000 neurons daily limit"
+  assert(pool.isLimitText(daily) === true, "daily neurons limit must be recognized as limit")
+  assert(pool.isDailyQuotaText(daily) === true, "daily neurons limit must be recognized as daily")
+  assert(pool.isDailyQuotaReason(daily) === true, "daily neurons limit reason text must be daily")
+  assert(pool.limitReason(daily) === "daily-quota", "daily limit reason name must be stable")
+  assert(pool.isQuotaReason(daily) === true, "daily quota must count as quota for broad backoff heuristic")
+  assert(pool.strikeCause(daily) === "daily-quota", "daily quota cause must be daily-quota")
+
+  // conservative: generic limit wording is NOT daily
+  assert(pool.isDailyQuotaText("rate limit exceeded") === false, "generic rate limit is not daily")
+  assert(pool.isDailyQuotaText("too many requests") === false, "generic 429 text is not daily")
+  assert(pool.isDailyQuotaText("usage limit reached") === false, "generic usage limit reached is not daily without daily marker")
+  assert(pool.limitReason("rate limit exceeded") === "rate-limit", "generic rate limit reason unchanged")
+
+  const now = Date.UTC(2026, 5, 8, 12, 30, 0) // 2026-06-08T12:30:00Z
+  const expected = Date.UTC(2026, 5, 9, 0, 5, 0) // next UTC midnight + 5m skew
+  assert(pool.nextDailyReset("", now) === expected, `nextDailyReset must return next UTC midnight+5m, got ${new Date(pool.nextDailyReset("", now)).toISOString()}`)
+  assert(pool.nextDailyReset("reset at 00:00 UTC", now) === expected, "explicit UTC midnight reset must be honored")
+  const at1530 = Date.UTC(2026, 5, 8, 15, 30, 0) + 5 * 60 * 1000
+  assert(pool.nextDailyReset("quota resets at 15:30 UTC", now) === at1530, "explicit UTC clock reset must be honored")
+  const at1330Offset = Date.UTC(2026, 5, 8, 13, 30, 0) + 5 * 60 * 1000
+  assert(pool.nextDailyReset("quota resets at 15:30 +02:00", now) === at1330Offset, "a numeric-offset clock reset must be converted to UTC")
+
+  // recordStrike writes a daily record ending near next UTC midnight, not 15m/6h.
+  const dir = scratch()
+  const model = SLOTS[0].model
+  const s = pool.state({ id: "daily-1", dir, modelsFile: PRESET })
+  pool.ensureSlots(s, () => {})
+  s.dirReady = true
+  const realNow = Date.now
+  Date.now = () => now
+  try {
+    const rec = pool.recordStrike(s, model, daily)
+    assert(rec?.cause === "daily-quota", `daily strike cause must be daily-quota, got ${rec?.cause}`)
+    assert(rec?.daily === true, "daily strike must carry daily:true")
+    assert(rec?.until === expected, `daily strike until must be next UTC midnight+5m, got ${rec ? new Date(rec.until).toISOString() : rec}`)
+    assert(rec?.strikes === 1, `daily strike count should be 1, got ${rec?.strikes}`)
+
+    // persisted record is readable and backward-compatible fields present
+    const files = readdirSync(dir).filter((f) => f.startsWith("limit.") && f.endsWith(".json"))
+    assert(files.length === 1, `one cooldown file expected, got ${files.length}`)
+    const stored = JSON.parse(readFileSync(join(dir, files[0]), "utf8"))
+    assert(stored.daily === true, "stored daily record must have daily:true")
+    assert(stored.cause === "daily-quota", "stored daily record must have cause daily-quota")
+    assert(stored.until === expected, "stored daily record until must be next UTC midnight+5m")
+
+    // readLimits preserves it
+    const cooling = pool.readLimits(s)
+    const got = cooling.get(model)
+    assert(got?.daily === true, "readLimits must preserve daily flag")
+    assert(got?.cause === "daily-quota", "readLimits must preserve daily-quota cause")
+
+    // Old cooldown files without new fields still load.
+    const oldPath = join(dir, "limit.old-provider__old-model.json")
+    writeFileSync(oldPath, JSON.stringify({ model: "old-provider/old-model", until: now + 60_000, strikes: 2, reason: "rate-limit", last: now }))
+    const cooling2 = pool.readLimits(s)
+    const old = cooling2.get("old-provider/old-model")
+    assert(old?.model === "old-provider/old-model", "old cooldown record must load")
+    assert(old?.cause === "quota", `old cooldown record cause should default via strikeCause, got ${old?.cause}`)
+    assert(old?.daily === false, `old non-daily record should default daily:false, got ${old?.daily}`)
+
+    // Regression: generic rate limit still uses existing backoff (not daily reset).
+    const dir2 = scratch()
+    const s2 = pool.state({ id: "daily-2", dir: dir2, modelsFile: PRESET })
+    pool.ensureSlots(s2, () => {})
+    s2.dirReady = true
+    const rec2 = pool.recordStrike(s2, model, "rate limit exceeded")
+    assert(rec2?.cause === "quota", `generic rate limit cause stays quota, got ${rec2?.cause}`)
+    assert(rec2?.daily !== true, "generic rate limit must not be marked daily")
+    assert(rec2?.until === now + 15 * 60 * 1000, `generic rate limit first strike should use 15m quota backoff, got delta ${(rec2.until - now) / 1000}s`)
+
+    // A stated 12h quota window must survive recordStrike, not be discarded by
+    // the 6h generic cap.
+    const dir3 = scratch()
+    const s3 = pool.state({ id: "quota-12h", dir: dir3, modelsFile: PRESET })
+    pool.ensureSlots(s3, () => {})
+    s3.dirReady = true
+    const twelve = 12 * 60 * 60 * 1000
+    const statedQuota = pool.statedCooldown("5-hour usage limit reached. Resets in 12h.")
+    assert(statedQuota === twelve, `statedCooldown must return 12h for a quota, got ${statedQuota}`)
+    const rec3 = pool.recordStrike(s3, model, "5-hour usage limit reached. Resets in 12h.", statedQuota)
+    assert(rec3?.cause === "quota", `12h quota cause must be quota, got ${rec3?.cause}`)
+    assert(rec3?.until === now + twelve, `12h quota must be honoured, got delta ${(rec3.until - now) / 1000}s`)
+
+    // A stated relative reset on a daily quota must win over next UTC midnight.
+    const recStatedDaily = pool.recordStrike(s, model, daily, 5 * 60 * 60 * 1000)
+    assert(recStatedDaily?.until === now + 5 * 60 * 60 * 1000, `daily stated 5h must be honoured, got delta ${(recStatedDaily.until - now) / 1000}s`)
+  } finally {
+    Date.now = realNow
+  }
 }
 
 globalThis.fetch = realFetch

@@ -297,13 +297,17 @@ test("[US-43] playSound on win32 spawns powershell.exe with a detached PlaySync 
   try {
     playSound("done", "win32")
     const deadline = Date.now() + 2000
-    while (Date.now() < deadline && !existsSync(log)) {
+    let lines = []
+    while (Date.now() < deadline) {
+      if (existsSync(log)) {
+        lines = readFileSync(log, "utf8").split("\n").filter(Boolean)
+        if (lines.length >= 4) break
+      }
       await new Promise((resolve) => setTimeout(resolve, 25))
     }
-    assert.ok(existsSync(log), "powershell.exe stub should have been invoked")
-    const lines = readFileSync(log, "utf8").split("\n").filter(Boolean)
+    assert.ok(lines.length >= 4, `powershell.exe stub should have been invoked with the full script, got ${JSON.stringify(lines)}`)
     assert.deepEqual(lines.slice(0, 3), ["-NoProfile", "-NonInteractive", "-Command"])
-    const script = lines[3] ?? ""
+    const script = lines[3]
     assert.match(script, /System\.Media\.SoundPlayer|System\.Media\.SystemSounds/, "script should play sound")
     assert.match(script, /sounds[\\/]+done\.wav|System\.Media\.SystemSounds::Asterisk\.Play\(\)/)
   } finally {

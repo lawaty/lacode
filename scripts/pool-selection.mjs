@@ -24,6 +24,7 @@ export const DEFAULT_QUOTA_RETRY_MS = 15 * 60 * 1000
 export const CREDIT_RETRY_MS = 6 * 60 * 60 * 1000
 export const MAX_RETRY_DELAY_MS = 24 * 60 * 60 * 1000
 export const STATED_COOLDOWN_MAX_MS = 6 * 60 * 60 * 1000
+export const MAX_LIMIT_COOLDOWN_MS = 24 * 60 * 60 * 1000
 // A transient failure with no stated reset gets a bounded retry instead of
 // vanishing from the pool until the next full scan. 45 minutes is long enough
 // for a gateway hiccup or a short provider outage to clear, short enough that a
@@ -37,6 +38,39 @@ export const SYNTHETIC_RETRY_MS = 45 * 60 * 1000
 // times out on every single request from being retained forever because the
 // failure kind is nominally "transient".
 export const MAX_TRANSIENT_STREAK = 3
+
+// Hard failures observed in real agent traffic that a plain completion scan
+// cannot see: a model that answers a text prompt but rejects the agent's
+// assistant/tool turn, a withdrawn id, or a deprecated alias. These must not be
+// re-selected just because the scorer's simple probe passes.
+export const OBSERVED_HARD_FAILURE_PATTERN =
+  /ending\s+with\s+a\s+model\s+turn\s+are\s+not\s+supported|model\s+turn[^\n]{0,80}not\s+supported|does\s+not\s+support\s+(?:assistant|model)\s+(?:prefill|turn)|has\s+been\s+deprecated|no\s+longer\s+available|no\s+longer\s+supported|model\s+not\s+found|does\s+not\s+exist|unknown\s+model/i
+
+/**
+ * Models with a recent observed hard failure in `failures.jsonl`.
+ *
+ * `lines` are the raw JSONL lines; a malformed line is ignored. The age bound keeps
+ * a retired alias or a one-off protocol mismatch from excluding a model forever.
+ */
+export function observedHardFailureModels(lines, now = Date.now(), maxAgeMs = 7 * 24 * 60 * 60 * 1000) {
+  const out = new Set()
+  for (const line of Array.isArray(lines) ? lines : []) {
+    if (!line) continue
+    let row
+    try {
+      row = JSON.parse(line)
+    } catch {
+      continue
+    }
+    const model = String(row?.model ?? "")
+    if (!model.includes("/")) continue
+    const at = Number(row?.ts)
+    if (Number.isFinite(at) && now - at > maxAgeMs) continue
+    const text = `${row?.reason ?? ""} ${row?.detail ?? ""}`
+    if (OBSERVED_HARD_FAILURE_PATTERN.test(text)) out.add(model)
+  }
+  return out
+}
 
 // Scan order, not selection order: the pool's core providers are probed first so
 // a wall-clock budget can never starve them behind a slow paid catalogue. This is
@@ -110,29 +144,33 @@ const isDailyLimit = (text) => /per[\s-]?day|daily|free-models-per-day|requests?
 
 const isCreditText = /out of credits|insufficient credits|credit balance|requires more credits|payment required|billing|purchase|\b402\b/i
 
-const bounded = (ms) => (Number.isFinite(ms) && ms > 0 && ms <= STATED_COOLDOWN_MAX_MS ? ms : undefined)
+const limitCap = (text) => (isLimitText(text) ? MAX_LIMIT_COOLDOWN_MS : STATED_COOLDOWN_MAX_MS)
+const bounded = (ms, cap = STATED_COOLDOWN_MAX_MS) =>
+  Number.isFinite(ms) && ms > 0 && ms <= cap ? ms : undefined
 
 export const statedCooldownMs = (text) => {
   const value = String(text ?? "")
+  const cap = limitCap(value)
   const hm = /resets?\s+in\s+(\d+)\s*(?:hour|hr|h)s?\s*(\d+)?\s*(?:minute|min|m)?s?/i.exec(value)
-  if (hm) return bounded((Number(hm[1]) * 60 + (hm[2] ? Number(hm[2]) : 0)) * 60 * 1000)
+  if (hm) return bounded((Number(hm[1]) * 60 + (hm[2] ? Number(hm[2]) : 0)) * 60 * 1000, cap)
   const m = /resets?\s+in\s+(\d+)\s*(?:minute|min|m)s?/i.exec(value)
-  if (m) return bounded(Number(m[1]) * 60 * 1000)
+  if (m) return bounded(Number(m[1]) * 60 * 1000, cap)
   const s = /retry[\s-]?in\s+(\d+)\s*(?:second|sec|s)s?/i.exec(value)
-  if (s) return bounded(Number(s[1]) * 1000)
+  if (s) return bounded(Number(s[1]) * 1000, cap)
   return undefined
 }
 
-const retryAfterHeaderMs = (value) => {
+const retryAfterHeaderMs = (value, cap = STATED_COOLDOWN_MAX_MS) => {
   if (!value) return undefined
   const text = String(value).trim()
-  if (/^\d+$/.test(text)) return bounded(Number(text) * 1000)
+  if (/^\d+$/.test(text)) return bounded(Number(text) * 1000, cap)
   const at = Date.parse(text)
-  return Number.isFinite(at) ? bounded(at - Date.now()) : undefined
+  return Number.isFinite(at) ? bounded(at - Date.now(), cap) : undefined
 }
 
 export function retryAfterMs(text, header, now = Date.now()) {
-  const headerMs = retryAfterHeaderMs(header)
+  const cap = limitCap(text)
+  const headerMs = retryAfterHeaderMs(header, cap)
   if (headerMs) return now + headerMs
   const stated = statedCooldownMs(text)
   if (stated) return now + stated
@@ -295,9 +333,11 @@ export function selectPool({
   poolSize = POOL_SIZE,
   maxZen = MAX_ZEN,
   learnedTpm,
+  excludedModels = [],
   goStructure,
   now = Date.now,
 } = {}) {
+  const excluded = new Set(excludedModels)
   // Learned TPM is the runtime's own measurement (`learned-tpm.json`). A value
   // below the slot floor means the model cannot serve a pooled request, so it is
   // not rankable; absent means no evidence and stays rankable.
@@ -321,6 +361,7 @@ export function selectPool({
     // failure streak is short. Once the model has failed MAX_TRANSIENT_STREAK
     // scans in a row, the old score stops being evidence about the present.
     Number(row?.failStreak ?? 0) < MAX_TRANSIENT_STREAK &&
+    !excluded.has(String(row?.model ?? "")) &&
     learnedOk(String(row?.model ?? ""))
   const byScore = (a, b) => b.score - a.score || String(a.model).localeCompare(String(b.model))
   const nowMs = typeof now === "function" ? Number(now()) : Number(now)
@@ -444,6 +485,9 @@ export function selectPool({
   const pickedZen = zen.slice(0, zenReserve)
 
   const warnings = []
+  if (excluded.size > 0) {
+    warnings.push(`excluded ${excluded.size} observed hard-failure model(s): ${[...excluded].join(", ")}`)
+  }
 
   // Pool-level retention: a current member stays unless this run proved it
   // hard-dead. A healthy-but-unselected model (caps, score floors) is NOT
@@ -457,13 +501,29 @@ export function selectPool({
     return scannedProviders.has(provider) && !truncatedProviders.has(provider) && !erroredProviders.has(provider)
   }
   const placedModels = new Set([...go, ...cappedSmall, ...cappedLarge, ...pickedZen].map((row) => row.model))
+  // What actually fills the pool, as opposed to every capped candidate. A failed
+  // middle slot may be kept only while this leaves spare capacity; otherwise a
+  // healthy candidate should take the seat. Structural head/tail slots are kept.
+  const pickedModels = new Set([...go, ...pickedSmall, ...pickedLarge, ...pickedZen].map((row) => row.model))
+  let retentionBudget = Math.max(0, poolSize - pickedModels.size)
+  const isStructural = (model) => useGoStructure && (providerOf(model) === "opencode-go" || providerOf(model) === "opencode")
   const shouldRetain = (model) => {
     if (!model.includes("/") || placedModels.has(model)) return false
+    if (excluded.has(model)) return false
+    // A below-floor learned TPM is a runtime fact: the model cannot serve a pooled
+    // request, so retaining it writes a seat the router immediately drops.
+    if (!learnedOk(model)) return false
     const row = rowByModel.get(model)
     // Retain a failed member only while its consecutive-failure streak is short.
     // Past the cap the slot has proved it cannot serve; leaving it in the pool
     // just benches a seat every refresh and hands work to it between refreshes.
-    if (row) return row.ok === false && !isHardDeadRow(row) && Number(row.failStreak ?? 0) < MAX_TRANSIENT_STREAK
+    if (row) {
+      if (row.ok !== false || isHardDeadRow(row) || Number(row.failStreak ?? 0) >= MAX_TRANSIENT_STREAK) return false
+      if (isStructural(model)) return true
+      if (retentionBudget <= 0) return false
+      retentionBudget--
+      return true
+    }
     return !cleanlyScanned(model)
   }
   const retainedHead = []

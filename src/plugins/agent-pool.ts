@@ -105,6 +105,17 @@ function noRoutableSlotMessage(s: pool.State, snap: pool.Snapshot): string {
 
 const SERVICE = "agent-pool"
 const REAP_INTERVAL_MS = 30_000
+// Providers known to spend one account-level free window across their slots. An
+// unknown provider is NOT assumed account-wide: a custom pool's two models may be
+// independent, and cooling both on one 429 would empty it. A daily/quota reason
+// is account-wide unless the provider is explicitly per-model; account/shared
+// wording is also honoured.
+const ACCOUNT_QUOTA_PROVIDERS = new Set(["cloudflare-workers-ai"])
+const PER_MODEL_QUOTA_PROVIDERS = new Set(["opencode-go", "openrouter"])
+const ACCOUNT_QUOTA_TEXT = /account[^.]{0,60}(?:quota|limit|daily|per[\s_-]?day)|(?:free[-\s]?tier|daily)[^.]{0,60}(?:account|shared)/i
+const isAccountQuotaProvider = (provider: string, reason: string, text = "") =>
+  !PER_MODEL_QUOTA_PROVIDERS.has(provider) &&
+  (ACCOUNT_QUOTA_PROVIDERS.has(provider) || pool.isDailyQuotaReason(reason) || ACCOUNT_QUOTA_TEXT.test(`${reason} ${text}`))
 const HANG_FALLBACK_MS = 10 * 60 * 1000
 /**
  * How often the cooled models are checked by actually using them.
@@ -572,8 +583,10 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
   }
 
   // Cancelled spawns never reach tool.execute.after: opencode's task tool throws
-  // before the hook runs, so the inline card keeps the bare thrown message. The
-  // only lever is to rewrite the persisted tool part once opencode emits it.
+  // before the hook runs, so the inline card keeps the bare thrown message and
+  // the claim is not released there. The card is rewritten once opencode emits
+  // the persisted tool part (see the message.part.updated handling below); that
+  // path also calls pool.release(s, key) so the slot is not held until the reaper.
   const pendingCancelledParts = new Map<string, CancelledTaskPart>()
   const patchedCancelledParts = new Set<string>()
   const fallbackPatched = new Set<string>()
@@ -1767,7 +1780,8 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
             if (own) {
               const detail = haystack.slice(0, 400)
               const aborted = pool.isAbortText(haystack)
-              const reason = unsupported ? pool.INVALID_REQUEST_REASON : "provider error"
+              const protocol = pool.isProtocolErrorText(haystack)
+              const reason = unsupported ? pool.INVALID_REQUEST_REASON : protocol ? pool.PROTOCOL_FAILURE_REASON : "provider error"
               if (!aborted) {
                 pool.recordFailure(s, {
                   ts: Date.now(),
@@ -1798,6 +1812,8 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
                   own.claim.m,
                   reason,
                   unsupported ? pool.INVALID_REQUEST_COOLDOWN_MS : undefined,
+                  undefined,
+                  protocol ? Date.now() + pool.PROTOCOL_FAILURE_COOLDOWN_MS : undefined,
                 )
                 if (strike) {
                   await log(
@@ -1845,7 +1861,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
               }
               await markProviderDegradation(log, own.claim.m, "endpoint-unavailable")
             } else {
-              stated = pool.statedCooldown(haystack) ?? pool.retryAfterMs(error?.data?.responseHeaders)
+              stated = (status === 429 ? pool.statedCooldown(haystack, pool.MAX_QUOTA_COOLDOWN_MS) : pool.statedCooldown(haystack)) ?? pool.retryAfterMs(error?.data?.responseHeaders, status === 429 ? pool.MAX_QUOTA_COOLDOWN_MS : undefined)
               const strike = pool.recordStrike(s, own.claim.m, named, stated, status === 429 ? "quota" : undefined)
               if (strike) {
                 await log("warn", `limit on ${own.claim.m} (${named}); cooling it for ${Math.round((strike.until - Date.now()) / 1000)}s from a terminal session.error`, {
@@ -1853,6 +1869,9 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
                   slot: own.claim.k,
                   session: sessionID,
                 })
+              }
+              if (strike && isAccountQuotaProvider(pool.providerOf(own.claim.m), named, haystack)) {
+                pool.coolProvider(s, pool.providerOf(own.claim.m), strike.until, named, new Set([own.claim.m]))
               }
             }
           }
@@ -1927,7 +1946,10 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
               }
               await patchCancelledPart(full, key, failureReport)
               observedErrors.delete(key)
+              pendingCancelledParts.delete(key)
+              clearFallbackTimer(key)
               spawns.delete(key)
+              pool.release(s, key)
             } else {
               pendingCancelledParts.set(key, full)
               if (pendingCancelledParts.size > 32) {
@@ -1942,8 +1964,11 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
                   fallbackTimers.delete(key)
                   const pending = pendingCancelledParts.get(key)
                   if (!pending) return
+                  pendingCancelledParts.delete(key)
                   const spawn = spawns.get(key)
                   recordNoCause(key, pending.sessionID, pending.callID, spawn, pending.state.error)
+                  spawns.delete(key)
+                  pool.release(s, key)
                   const report: AbortReport = {
                     slot: spawn?.slot ?? 0,
                     model: spawn?.model ?? "?",
@@ -2043,6 +2068,8 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           if (ownMsgUnclassified) {
             const aborted = pool.isAbortText(haystack)
             if (!aborted) {
+              const protocol = pool.isProtocolErrorText(haystack)
+              const reason = protocol ? pool.PROTOCOL_FAILURE_REASON : "provider error"
               pool.recordFailure(s, {
                 ts: Date.now(),
                 source: "observed",
@@ -2050,13 +2077,13 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
                 slot: ownMsgUnclassified.claim.k,
                 model: ownMsgUnclassified.claim.m,
                 session: info.sessionID,
-                reason: "provider error",
+                reason,
                 elapsedMs: Date.now() - ownMsgUnclassified.claim.t,
                 released: true,
                 detail: haystack.slice(0, 400),
               })
               if (!observedErrors.has(ownMsgUnclassified.key)) {
-                observedErrors.set(ownMsgUnclassified.key, { reason: "provider error", detail: haystack.slice(0, 400) })
+                observedErrors.set(ownMsgUnclassified.key, { reason, detail: haystack.slice(0, 400) })
                 if (observedErrors.size > 32) {
                   const oldest = observedErrors.keys().next().value
                   if (oldest !== undefined) observedErrors.delete(oldest)
@@ -2066,7 +2093,14 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
               // Bench it rather than logging it and routing to the same slot again;
               // release the claim so `session.error` cannot count the same failure
               // a second time.
-              const strike = pool.recordStrike(s, ownMsgUnclassified.claim.m, "provider error")
+              const strike = pool.recordStrike(
+                s,
+                ownMsgUnclassified.claim.m,
+                reason,
+                undefined,
+                undefined,
+                protocol ? Date.now() + pool.PROTOCOL_FAILURE_COOLDOWN_MS : undefined,
+              )
               if (strike) {
                 await log(
                   "warn",
@@ -2181,10 +2215,13 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           await failOver(info.sessionID, model, transient?.reason ?? pool.UNAVAILABLE_REASON, { cool: false })
           return
         }
-        const stated = auth ? pool.AUTH_FAILURE_COOLDOWN_MS : (pool.statedCooldown(haystack) ?? pool.retryAfterMs((info.error as { data?: { responseHeaders?: Record<string, string> } }).data?.responseHeaders))
         const reason = auth ? pool.AUTH_FAILURE_REASON : pool.limitReason(haystack)
+        const stated = auth ? pool.AUTH_FAILURE_COOLDOWN_MS : ((status === 429 ? pool.statedCooldown(haystack, pool.MAX_QUOTA_COOLDOWN_MS) : pool.statedCooldown(haystack)) ?? pool.retryAfterMs((info.error as { data?: { responseHeaders?: Record<string, string> } }).data?.responseHeaders, status === 429 ? pool.MAX_QUOTA_COOLDOWN_MS : undefined))
         const strike = pool.recordStrike(s, model, reason ?? "rate-limited", stated, status === 429 ? "quota" : undefined)
         if (strike) await log("warn", `cooling ${model} for ${Math.round((strike.until - Date.now()) / 1000)}s (${reason ?? "rate-limited"}, strike ${strike.strikes})`)
+        if (strike && isAccountQuotaProvider(pool.providerOf(model), reason ?? "rate-limited", haystack)) {
+          pool.coolProvider(s, pool.providerOf(model), strike.until, reason ?? "rate-limited", new Set([model]))
+        }
         // The model is benched; the task already in flight on it is not. Abort it
         // so the caller re-routes now instead of after the ~5-minute hang reaper.
         await failOver(info.sessionID, model, reason ?? "rate-limited", { stated, cool: !ownMsg })
@@ -2312,7 +2349,14 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       if (input.tool !== "task") return
       const key = pool.claimKey(input.sessionID, input.callID)
       const spawn = spawns.get(key)
+      const claim = s.own.get(key)
       pool.release(s, key)
+      if (claim) await log("info", `released ${claim.v} claim on ${claim.m} after task completion`, {
+        base: claim.v,
+        model: claim.m,
+        slot: claim.k,
+        session: input.sessionID,
+      })
       const text = typeof output.output === "string" ? output.output : ""
       const cancelled = abortReports.has(key) || isCancelledText(text)
       // A completed task with no text is a model failure, not a success. The

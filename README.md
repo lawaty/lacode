@@ -165,7 +165,7 @@ option is optional:
 | `modelsFile` | — | An explicit slot file; short-circuits the [resolution chain](docs/CONFIGURATION.md#pool-preset-resolution). |
 | `notifyProviders` | `["opencode","opencode-go"]` | Default provider set for the slot re-admission notice. Accepts provider ids, `"all"` or `"none"`; a per-slot `notify:on`/`notify:off` still overrides it. |
 | `reapMs` | `30000` | Hang-reaper interval. |
-| `probeMs` | `900000` | How often benched models are checked by actually using them. `0` turns the periodic check off and leaves the `pool_recheck` tool as the only way to ask. |
+| `probeMs` | `900000` | How often benched models are checked by actually using them. Only a cooldown within its final 15 minutes is eligible; daily/quota windows wait for their reset. `0` turns the periodic check off and leaves the `pool_recheck` tool as the only way to ask. |
 | `idleGateMs` | `900000` | The periodic cooldown probe runs only while a real session was active this recently. `0` removes the gate. An idle host does not re-probe cooling models; the first activity after the window triggers one pass. |
 | `selfUpdate` | `true` | Check for a newer release at most once per ~6h and install it in the background; it applies on the next opencode start. `false` — or `LACODE_NO_SELFUPDATE=1` — turns the check off. |
 | `feedbackHint` | `true` | Show the one-time feedback note on the first interactive run. `false` — or `LACODE_NO_FEEDBACK_HINT=1` — turns it off. The flag lives in `~/.local/share/opencode/lacode/feedback.json`; nothing is sent anywhere. |
@@ -312,18 +312,26 @@ native approval dialog. It is off by default, so nothing is spent unless you
 enable it.
 
 A model that rate-limits or runs out of quota is benched until its window ends,
-so one sick provider does not take the pool with it.
+so one sick provider does not take the pool with it. A daily/quota error on a
+shared account window (Cloudflare by default; any provider that reports a daily
+quota) cools every slot on that provider; `opencode-go` and `openrouter` stay
+per-model.
 Those windows are computed backoff rather than a promise from the provider,
 and a quota-shaped one can run for hours — long enough for a provider that has
 since recovered, or whose quota you reset in its own console, to stay excluded
 while every delegated spawn queues behind the survivors. So LaCode asks instead
 of guessing: every fifteen minutes, on demand via the `pool_recheck` tool, and
 the moment a pool file changes (where it validates every slot, cooling or not),
-it probes each benched model with one real request on that exact model. A model
-that answers is re-admitted immediately — nothing restarts, nothing reloads — and
-a model that is still limited keeps exactly the window it had, because a check
-must never be the thing that extends the wait. A model the provider does not
-serve at all is benched for the quota cap and named in the report.
+it probes the benched models whose cooldown is within its final 15 minutes with
+one real request on that exact model. A longer window waits for its reset; a
+daily quota is not probed at all. A model that answers is re-admitted
+immediately — nothing restarts, nothing reloads — and a model that is still
+limited keeps exactly the window it had, because a check must never be the thing
+that extends the wait. A model the provider does not serve at all is benched for
+the quota cap and named in the report. A model that rejects the agent's model
+turn is benched for a week and its recent observed failure is excluded from the
+next refresh; the refresh also replaces a transiently failed middle slot with a
+healthy candidate when the pool is full.
 A change is reported as a toast and a log line; a pass that finds nothing changed says
 nothing at all.
 

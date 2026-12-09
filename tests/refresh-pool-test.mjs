@@ -9,7 +9,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
-import { applyScanBench, buildPool, bumpCanaryAttempts, canaryBackoffSeconds, canaryRetryFile, computeScanBench, coolingPoolMembers, degradedRetryDelay, degradedRetryPlan, poolSlotCount, readCanaryAttempts, readPaidReserve, renderTimerUnits, resetCanaryAttempts, scanBenchFile, scheduleRetry, scheduleRetrySoon, shouldKeepPool, updateCanaryAttempts } from "../scripts/refresh-pool.mjs"
+import { applyScanBench, buildPool, bumpCanaryAttempts, canaryBackoffSeconds, canaryRetryFile, computeScanBench, coolingPoolMembers, degradedRetryDelay, degradedRetryPlan, observedExclusions, poolSlotCount, readCanaryAttempts, readPaidReserve, renderTimerUnits, resetCanaryAttempts, scanBenchFile, scheduleRetry, scheduleRetrySoon, shouldKeepPool, updateCanaryAttempts } from "../scripts/refresh-pool.mjs"
 
 const NOW = new Date("2026-11-06T12:00:00.000Z")
 const GENERATED = "2026-11-06T03:41:14.089Z"
@@ -58,6 +58,17 @@ test("buildPool omits ceil: when the ceiling equals the weight", () => {
   assert.deepEqual(slots, ["openrouter/x:free  2"])
 })
 
+
+test("buildPool drops models with recent observed hard failures", () => {
+  const { slots, warnings } = buildPool({
+    scores: makeScores(),
+    currentPoolText: CURRENT_POOL,
+    now: NOW,
+    excludedModels: new Set(["opencode-go/beam-free"]),
+  })
+  assert.ok(!slots.some((slot) => slot.startsWith("opencode-go/beam-free ")), "an excluded model must not be written")
+  assert.ok(warnings.some((line) => line.includes("observed hard-failure")), "the exclusion must be reported")
+})
 
 test("buildPool never writes a fallback section", () => {
   const { text } = buildPool({
@@ -377,6 +388,7 @@ test("--install-timer --stable copies every module and points ExecStart at the s
   for (const name of copied) {
     assert.ok(existsSync(join(stableLib, name)), `stable copy must exist: ${name}`)
   }
+  assert.ok(existsSync(join(stableLib, "node_modules", "jsonc-parser", "package.json")), "stable copy must include jsonc-parser package.json")
 
   const service = readFileSync(join(home, ".config", "systemd", "user", "lacode-refresh-pool.service"), "utf8")
   assert.ok(service.includes(`ExecStart=${process.execPath} ${stable}`), service)
@@ -392,7 +404,37 @@ test("--install-timer --stable copies every module and points ExecStart at the s
   assert.equal(help.status, 0, `stable scorer --help failed:\n${help.stderr}\n${help.stdout}`)
   assert.match(help.stdout + help.stderr, /--probe-models|Usage:/)
 
+  // Regression guard: the stable refresh-pool entry must resolve its bare
+  // package imports when run from outside the repo (no repo node_modules).
+  const stableHelp = spawnSync(process.execPath, [stable, "--help"], {
+    cwd: tmpdir(),
+    env: { ...process.env, HOME: home },
+    encoding: "utf8",
+  })
+  assert.equal(stableHelp.status, 0, `stable refresh-pool --help failed outside repo:\n${stableHelp.stderr}\n${stableHelp.stdout}`)
+  assert.match(stableHelp.stdout + stableHelp.stderr, /--from-scores|Usage:/)
+
   rmSync(home, { recursive: true, force: true })
+})
+
+test("observedExclusions reads recent protocol failures from the data dir", () => {
+  const home = mkdtempSync(join(tmpdir(), "refresh-pool-exclude-"))
+  const oldDataHome = process.env.XDG_DATA_HOME
+  process.env.XDG_DATA_HOME = join(home, ".local", "share")
+  try {
+    const dir = join(process.env.XDG_DATA_HOME, "opencode", "agent-pool")
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(
+      join(dir, "failures.jsonl"),
+      JSON.stringify({ ts: Date.now(), model: "openrouter/bad", reason: "provider error", detail: "Requests ending with a model turn are not supported." }) + "\n",
+    )
+    const excluded = observedExclusions(home)
+    assert.ok(excluded.has("openrouter/bad"), "a recent protocol failure must be excluded")
+  } finally {
+    if (oldDataHome === undefined) delete process.env.XDG_DATA_HOME
+    else process.env.XDG_DATA_HOME = oldDataHome
+    rmSync(home, { recursive: true, force: true })
+  }
 })
 
 test("a second refresh skips while one holds the lock, and a dead PID's lock is reclaimed", () => {

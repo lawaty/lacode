@@ -46,6 +46,7 @@ import {
   classifyFailure,
   isTransientFailure,
   isTransientKind,
+  observedHardFailureModels,
   parsePoolDirectives,
   parsePoolSlots,
   providerRank,
@@ -878,7 +879,16 @@ async function main() {
       return undefined
     }
   })()
+  const observedFailures = (() => {
+    try {
+      const dataHome = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share")
+      return observedHardFailureModels(readFileSync(join(dataHome, "opencode", "agent-pool", "failures.jsonl"), "utf8").split("\n"))
+    } catch {
+      return new Set()
+    }
+  })()
   const { selection, warnings, retry } = selectPool({
+    excludedModels: observedFailures,
     providers: results
       .filter((entry) => !excludedProviders.has(entry.provider))
       .map((entry) => ({
