@@ -13,14 +13,16 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
-import { SYNTHETIC_RETRY_MS, poolStructureValid, selectPool } from "../../scripts/pool-selection.mjs"
-import { degradedRetryDelay, renderTimerUnits, shouldKeepPool } from "../../scripts/refresh-pool.mjs"
+import { SYNTHETIC_RETRY_MS, parsePoolSlots, poolStructureValid, selectPool, selectStandbys } from "../../scripts/pool-selection.mjs"
+import { SCORES_TTL_MS, buildPool, clearAnsweredQuarantine, degradedRetryDelay, poolSlotCount, quarantineEntries, refreshPlan, renderTimerUnits, scoresFresh, shouldKeepPool } from "../../scripts/refresh-pool.mjs"
 import { statusDegradedProviders } from "../../scripts/provider-status.mjs"
+
+const runtimePool = await import("../../src/lib/pool.ts")
 
 const NOW = Date.parse("2026-11-10T20:00:00.000Z")
 
@@ -269,4 +271,120 @@ test("[US-40] recovery is always allowed: a fuller scan replaces a thin pool", (
   const fuller = ["opencode-go/a  4", "opencode-go/b  4", "groq/a  2", "groq/b  2", "google/a  1", "opencode/zen  2  b:opencode"]
   assert.equal(shouldKeepPool({ currentPoolText: thin, newSlots: fuller }).keep, false)
   assert.equal(shouldKeepPool({ currentPoolText: "", newSlots: fuller.slice(0, 2) }).keep, false)
+})
+
+test("[US-53] a reactive refresh reuses recent scores instead of re-scanning", () => {
+  const fresh = {
+    generatedAt: new Date(NOW - 2 * 60 * 60 * 1000).toISOString(),
+    selection: new Array(10).fill({ model: "x/y" }),
+  }
+  assert.equal(scoresFresh(fresh, NOW, SCORES_TTL_MS), true, "scores inside the TTL are fresh")
+  assert.equal(refreshPlan({ scores: fresh, now: NOW, ttlMs: SCORES_TTL_MS, reason: "capacity" }).scan, false)
+  assert.equal(refreshPlan({ scores: fresh, now: NOW, ttlMs: SCORES_TTL_MS, reason: "degraded" }).scan, false)
+
+  const stale = {
+    generatedAt: new Date(NOW - (SCORES_TTL_MS + 60_000)).toISOString(),
+    selection: fresh.selection,
+  }
+  assert.equal(scoresFresh(stale, NOW, SCORES_TTL_MS), false, "scores past the TTL are stale")
+  assert.equal(refreshPlan({ scores: stale, now: NOW, ttlMs: SCORES_TTL_MS, reason: "capacity" }).scan, true)
+
+  // Membership-correctness and explicit runs always scan, even when fresh.
+  for (const reason of ["scheduled", "manual", "model-missing"]) {
+    assert.equal(
+      refreshPlan({ scores: fresh, now: NOW, ttlMs: SCORES_TTL_MS, reason }).scan,
+      true,
+      `${reason} must always scan`,
+    )
+  }
+  assert.equal(scoresFresh(fresh, NOW, 0), false, "ttl 0 disables the cache")
+})
+
+test("[US-53] bad or thin score metadata is treated as stale", () => {
+  const good = { generatedAt: new Date(NOW).toISOString(), selection: new Array(10).fill({ model: "x/y" }) }
+  assert.equal(scoresFresh({ selection: good.selection }, NOW), false, "missing generatedAt must scan")
+  assert.equal(scoresFresh({ generatedAt: "not-a-date", selection: good.selection }, NOW), false, "invalid generatedAt must scan")
+  assert.equal(
+    scoresFresh({ generatedAt: new Date(NOW + 60 * 60 * 1000).toISOString(), selection: good.selection }, NOW),
+    false,
+    "a future generatedAt must scan",
+  )
+  assert.equal(
+    scoresFresh({ generatedAt: good.generatedAt, selection: good.selection.slice(0, 3) }, NOW),
+    false,
+    "a selection below the pool floor must scan",
+  )
+})
+
+const standbyFixture = () => {
+  const primaries = Array.from({ length: 10 }, (_, i) => `unit/p${i + 1}  1`)
+  return {
+    text: [
+      "# pool",
+      ...primaries,
+      "",
+      "# --- standby ---",
+      "google/s1  1",
+      "google/s2  1",
+      "",
+    ].join("\n"),
+    primaries,
+  }
+}
+
+test("[US-52] the refresh counts primaries only and preserves the standby block", () => {
+  const { text } = standbyFixture()
+  assert.equal(poolSlotCount(text), 10, "standby lines must not count as primary slots")
+  assert.equal(poolStructureValid(text, { go: false }).count, 10, "structure must see primaries only")
+
+  const scores = {
+    generatedAt: new Date(NOW).toISOString(),
+    providers: [],
+    selection: Array.from({ length: 10 }, (_, i) => ({ model: `unit/p${i + 1}`, weight: 1 })),
+  }
+  const built = buildPool({ scores, currentPoolText: text, paidReserve: false })
+  assert.ok(built.text.includes("# --- standby ---"), "the standby marker must survive a rewrite")
+  assert.ok(built.text.includes("google/s1  1") && built.text.includes("google/s2  1"), "standby lines must survive a rewrite")
+  assert.equal(built.text.indexOf("# --- standby ---") > built.text.indexOf("unit/p10"), true, "standbys stay after the primaries")
+})
+
+test("[US-52] the runtime and the refresh script agree on the standby marker", () => {
+  const marker = "# --- standby ---"
+  assert.equal(runtimePool.isStandbyMarker(marker), true)
+  const parsed = parsePoolSlots(`${marker}\nunit/s  1\n`)
+  assert.equal(parsed.find((slot) => slot.model === "unit/s")?.standby, true)
+})
+
+test("[US-52] the refresh clears quarantine only for models that answer", () => {
+  const dir = mkdtempSync(join(tmpdir(), "quarantine-clear-"))
+  try {
+    writeFileSync(join(dir, "quarantine.a__b.json"), JSON.stringify({ model: "a/b", at: NOW, strikes: 4, reason: "x" }))
+    writeFileSync(join(dir, "quarantine.c__d.json"), JSON.stringify({ model: "c/d", at: NOW, strikes: 4, reason: "x" }))
+    const entries = quarantineEntries(dir)
+    assert.equal(entries.length, 2, "both quarantine files must be found")
+    const cleared = clearAnsweredQuarantine(entries, new Set(["a/b"]))
+    assert.deepEqual(cleared, ["a/b"], "only the answering model is cleared")
+    assert.equal(existsSync(join(dir, "quarantine.a__b.json")), false, "the answered model's file is deleted")
+    assert.equal(existsSync(join(dir, "quarantine.c__d.json")), true, "a non-answering model stays quarantined")
+    assert.deepEqual(clearAnsweredQuarantine(entries, new Set(["a/b"]), true), ["a/b"], "print-only reports but does not delete")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("[US-52] standby population respects provider caps and excludes primaries", () => {
+  const scores = {
+    providers: [
+      { provider: "a", rows: ["a/1", "a/2", "a/3", "a/4"].map((model, i) => ({ model, ok: true, score: 90 - i, context: 200000 })) },
+      { provider: "b", rows: ["b/1", "b/2"].map((model, i) => ({ model, ok: true, score: 80 - i, context: 200000 })) },
+      { provider: "opencode", rows: [{ model: "opencode/z", ok: true, score: 70, context: 200000 }] },
+    ],
+  }
+  const picked = selectStandbys(scores)
+  assert.equal(picked.filter((entry) => entry.model.startsWith("a/")).length, 2, "two per provider")
+  assert.equal(picked.filter((entry) => entry.model.startsWith("b/")).length, 2)
+  assert.equal(picked.filter((entry) => entry.model === "opencode/z").length, 1, "one zen standby")
+  assert.equal(picked.every((entry) => entry.weight === 1), true, "standbys are weight 1")
+  assert.equal(selectStandbys(scores, { exclude: new Set(["a/1"]) }).some((entry) => entry.model === "a/1"), false)
+  assert.equal(selectStandbys(scores, { limit: 2 }).length, 2, "the limit is respected")
 })

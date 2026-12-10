@@ -189,7 +189,21 @@ export const EMPTY_RESPONSE_COOLDOWN_MAX_MS = 60 * 60 * 1000
 // 35min" -- still win outright, which is the exact "until the quota restores" case.
 export const QUOTA_COOLDOWN_BASE_MS = 15 * 60 * 1000
 export const QUOTA_COOLDOWN_MAX_MS = 6 * 60 * 60 * 1000
-const STRIKE_DECAY_MS = 30 * 60 * 1000
+export const STRIKE_DECAY_MS = 30 * 60 * 1000
+
+/**
+ * Trigger 1 threshold: a primary slot cooling this long cannot come back soon,
+ * so a standby slot may stand in for its capacity until it recovers. One hour is
+ * the quota escalation step at strike 3, which matches the "1-2 hours" intent.
+ */
+export const LONG_COOLDOWN_MS = 60 * 60 * 1000
+
+/**
+ * Trigger 2 threshold: this many failures inside the strike-decay window means
+ * a model repeatedly fails with short cooldowns. It is quarantined for the cycle
+ * rather than re-admitted on its next 15-minute expiry.
+ */
+export const QUARANTINE_STRIKES = 4
 
 /**
  * Ceiling on a provider-STATED reset ("retry in 45min"), whatever it claims.
@@ -295,6 +309,24 @@ const PROTOCOL_FAILURE_PATTERN =
   /requests?\s+ending\s+with\s+a\s+model\s+turn\s+are\s+not\s+supported|model\s+turn[^\n]{0,80}not\s+supported|does\s+not\s+support\s+(?:assistant|model)\s+(?:prefill|turn)/i
 export const isProtocolErrorText = (text: string) => PROTOCOL_FAILURE_PATTERN.test(text)
 
+/**
+ * A cross-protocol reasoning replay.
+ *
+ * A subagent replays the caller session's assistant history, including the
+ * `reasoning_details` blocks its model produced. opencode refuses to carry those
+ * blocks onto a model served by a different protocol, reporting a
+ * `provider_metadata` mismatch. This is not evidence about the target model's
+ * capability or quota -- it is evidence about the caller/target protocol pair --
+ * so it must NOT be strike-counted or benched: on retry the pool would route to
+ * another provider, fail the same way, and eventually bench every slot. The
+ * caller instead fails over without cooling (and routing prefers the caller's
+ * own provider so the replay stays inside one protocol).
+ */
+export const CROSS_PROTOCOL_REASON = "cross-protocol"
+const CROSS_PROTOCOL_PATTERN =
+  /cannot preserve this message field across protocols|stateful assistant history requires matching provider_metadata/i
+export const isCrossProtocolText = (text: string) => CROSS_PROTOCOL_PATTERN.test(text)
+
 // Deliberately narrow. A bare "invalid request" or a generic 400 may be our own
 // malformed payload, which would fail on every model; benching all of them over
 // that would take the pool down. Only a parameter/value-unsupported message is
@@ -325,7 +357,7 @@ export const isTransientUpstreamText = (text: string) => TRANSIENT_UPSTREAM_PATT
  * A pool slot. `notify` defaults to on for `opencode`/`opencode-go` models and
  * off for every other provider; an explicit value overrides.
  */
-export type Slot = { index: number; model: string; weight: number; ceiling?: number; bucket?: string; notify?: boolean; context?: number; tpm?: number; lastResort?: boolean }
+export type Slot = { index: number; model: string; weight: number; ceiling?: number; bucket?: string; notify?: boolean; context?: number; tpm?: number; lastResort?: boolean; standby?: boolean; paidInput?: number; paidOutput?: number }
 
 export type Claim = {
   v: string
@@ -346,6 +378,9 @@ export type Claim = {
   g?: string
 }
 export type Strike = { model: string; until: number; strikes: number; reason: string; last: number; cause?: StrikeCause; daily?: boolean }
+/** A model flagged by trigger 2 (repeated short failures). It stays out of
+ * routing until the next scheduled refresh clears the flag. */
+export type Quarantine = { model: string; at: number; strikes: number; reason: string }
 export type Sibling = { id: string; claims: Claim[] }
 export type Snapshot = {
   counts: Map<number, number>
@@ -441,6 +476,14 @@ const FALLBACK_MARKER = /^(?:#\s*-*\s*fallback(?:\s+slots)?\s*-*|\[fallback\])$/
 /** Whether a raw `pool.txt` line is the legacy fallback-section marker. */
 export const isFallbackMarker = (line: string): boolean => FALLBACK_MARKER.test(String(line).trim())
 
+// Standby slots live after this marker. They carry real models but are NOT normal
+// capacity: routing uses them only to replace primary capacity that a trigger
+// took offline (a long cooldown, or a quarantine), and stops using them the
+// moment the primary is usable again. This keeps a failed slot from shrinking the
+// pool without rewriting pool.txt at runtime.
+const STANDBY_MARKER = /^(?:#\s*-*\s*standby(?:\s+slots)?\s*-*|\[standby\])$/i
+export const isStandbyMarker = (line: string): boolean => STANDBY_MARKER.test(String(line).trim())
+
 function parseSlotEntry(entry: unknown, at: string, problems: string[], policy: NotifyPolicy = BUILTIN_NOTIFY_POLICY): Slot | undefined {
   const model = typeof (entry as { model?: unknown })?.model === "string" ? ((entry as { model: string }).model).trim() : ""
   // The only per-model rule there is: a slot must be addressable. Whether it
@@ -481,16 +524,23 @@ function parseSlotEntry(entry: unknown, at: string, problems: string[], policy: 
     return undefined
   }
   const lastResort = (entry as { lastResort?: unknown })?.lastResort === true
-  return { index: 0, model, weight, ...(ceiling === undefined ? {} : { ceiling }), ...(bucket ? { bucket } : {}), notify, ...(context === undefined ? {} : { context }), ...(tpm === undefined ? {} : { tpm }), ...(lastResort ? { lastResort: true } : {}) }
+  const standby = (entry as { standby?: unknown })?.standby === true
+  const rawPaidInput = (entry as { paidInput?: unknown })?.paidInput
+  const rawPaidOutput = (entry as { paidOutput?: unknown })?.paidOutput
+  const paidInput = Number.isFinite(Number(rawPaidInput)) && Number(rawPaidInput) >= 0 ? Number(rawPaidInput) : undefined
+  const paidOutput = Number.isFinite(Number(rawPaidOutput)) && Number(rawPaidOutput) >= 0 ? Number(rawPaidOutput) : undefined
+  return { index: 0, model, weight, ...(ceiling === undefined ? {} : { ceiling }), ...(bucket ? { bucket } : {}), notify, ...(context === undefined ? {} : { context }), ...(tpm === undefined ? {} : { tpm }), ...(lastResort ? { lastResort: true } : {}), ...(standby ? { standby: true } : {}), ...(paidInput === undefined ? {} : { paidInput }), ...(paidOutput === undefined ? {} : { paidOutput }) }
 }
 
 export function parseSlots(parsed: unknown, origin: string, policy: NotifyPolicy = BUILTIN_NOTIFY_POLICY): SlotFile {
   const problems: string[] = []
   const primaryEntries = (parsed as { slots?: unknown })?.slots
   const fallbackEntries = (parsed as { fallbackSlots?: unknown })?.fallbackSlots
+  const standbyEntries = (parsed as { standbySlots?: unknown })?.standbySlots
   const primaryList = Array.isArray(primaryEntries) ? primaryEntries : []
   const fallbackList = Array.isArray(fallbackEntries) ? fallbackEntries : []
-  if (primaryList.length === 0 && fallbackList.length === 0) {
+  const standbyList = Array.isArray(standbyEntries) ? standbyEntries : []
+  if (primaryList.length === 0 && fallbackList.length === 0 && standbyList.length === 0) {
     return { slots: FALLBACK_SLOTS, problems: [`${origin} has no non-empty "slots" array; using built-in defaults`] }
   }
   // The pool is ONE ordered list now. A legacy `fallbackSlots` array is folded
@@ -507,7 +557,7 @@ export function parseSlots(parsed: unknown, origin: string, policy: NotifyPolicy
     })
     return out
   }
-  const slots = [...parseList(primaryList, "slot"), ...parseList(fallbackList, "fallback slot")].map((slot, i) => ({
+  const slots = [...parseList(primaryList, "slot"), ...parseList(fallbackList, "fallback slot"), ...parseList(standbyList, "standby slot").map((slot) => ({ ...slot, standby: true }))].map((slot, i) => ({
     ...slot,
     index: i + 1,
   }))
@@ -535,9 +585,14 @@ export function parseSlots(parsed: unknown, origin: string, policy: NotifyPolicy
  * split, weight in range, repeats allowed, no slot cap) are identical everywhere.
  */
 export function parseTextSlots(text: string, origin: string, policy: NotifyPolicy = BUILTIN_NOTIFY_POLICY): SlotFile {
-  const entries: Array<{ model: string; weight?: string; ceiling?: number; bucket?: string; notify?: string; context?: number; tpm?: number }> = []
+  const entries: Array<{ model: string; weight?: string; ceiling?: number; bucket?: string; notify?: string; context?: number; tpm?: number; standby?: boolean; paidInput?: number; paidOutput?: number }> = []
   let sawLegacyFallback = false
+  let inStandby = false
   for (const raw of text.split(/\r?\n/)) {
+    if (isStandbyMarker(raw)) {
+      inStandby = true
+      continue
+    }
     if (isFallbackMarker(raw)) {
       sawLegacyFallback = true
       continue
@@ -551,8 +606,20 @@ export function parseTextSlots(text: string, origin: string, policy: NotifyPolic
     let notify: string | undefined
     let context: number | undefined
     let tpm: number | undefined
+    let paidInput: number | undefined
+    let paidOutput: number | undefined
     let lastResort = false
     for (const token of rest) {
+      if (token.startsWith("in:")) {
+        const parsed = Number(token.slice(3))
+        if (Number.isFinite(parsed) && parsed >= 0 && paidInput === undefined) paidInput = parsed
+        continue
+      }
+      if (token.startsWith("out:")) {
+        const parsed = Number(token.slice(4))
+        if (Number.isFinite(parsed) && parsed >= 0 && paidOutput === undefined) paidOutput = parsed
+        continue
+      }
       if (token.toLowerCase() === "lastresort") {
         lastResort = true
         continue
@@ -588,7 +655,7 @@ export function parseTextSlots(text: string, origin: string, policy: NotifyPolic
         weight = token
       }
     }
-    const entry = { model, ...(weight === undefined ? {} : { weight }), ...(ceiling === undefined ? {} : { ceiling }), ...(bucket === undefined ? {} : { bucket }), ...(notify === undefined ? {} : { notify }), ...(context === undefined ? {} : { context }), ...(tpm === undefined ? {} : { tpm }), ...(lastResort ? { lastResort: true } : {}) }
+    const entry = { model, ...(weight === undefined ? {} : { weight }), ...(ceiling === undefined ? {} : { ceiling }), ...(bucket === undefined ? {} : { bucket }), ...(notify === undefined ? {} : { notify }), ...(context === undefined ? {} : { context }), ...(tpm === undefined ? {} : { tpm }), ...(lastResort ? { lastResort: true } : {}), ...(inStandby ? { standby: true } : {}), ...(paidInput === undefined ? {} : { paidInput }), ...(paidOutput === undefined ? {} : { paidOutput }) }
     entries.push(entry)
   }
   const out = parseSlots({ slots: entries }, origin, policy)
@@ -1020,6 +1087,15 @@ export type State = {
    * strike 1. See readLimits.
    */
   strikes: Map<string, Strike>
+  /** Models quarantined by trigger 2 until the next scheduled refresh. */
+  quarantine: Map<string, Quarantine>
+  /**
+   * Per-parent-model set of slot models that failed the stateful replay for that
+   * parent (cross-protocol). Not a bench: the slot is fine for other parents, but
+   * this parent must stop being routed to it or it re-picks the same failing pair
+   * forever.
+   */
+  crossPairs: Map<string, Set<string>>
   activity: Map<string, number>
   /**
    * Sessions this process opened to PROBE a cooled model (see ./probe.ts).
@@ -1112,6 +1188,8 @@ export function state(opts: { id?: string; dir?: string; modelsFile?: string; mo
       catalogAt: 0,
       cooling: new Map(),
       strikes: new Map(),
+      quarantine: new Map(),
+      crossPairs: new Map(),
       activity: new Map(),
       probes: new Set(),
       probing: false,
@@ -1162,7 +1240,7 @@ export function ensureSlots(s: State, onWarn: (m: string) => void) {
  * changes where the table came from, and the status line must say so.
  */
 const slotSignature = (origin: string, slots: Slot[]) =>
-  `${origin}\u0000${slots.map((slot) => `${slot.index}:${slot.model}:${slot.weight}:${slot.ceiling ?? ""}:${slot.bucket ?? ""}:${slotNotify(slot) ? "1" : "0"}:${slot.tpm ?? ""}:${slot.lastResort ? "r" : "n"}`).join("|")}`
+  `${origin}\u0000${slots.map((slot) => `${slot.index}:${slot.model}:${slot.weight}:${slot.ceiling ?? ""}:${slot.bucket ?? ""}:${slotNotify(slot) ? "1" : "0"}:${slot.tpm ?? ""}:${slot.lastResort ? "r" : "n"}:${slot.standby ? "s" : "p"}:${slot.paidInput ?? ""}:${slot.paidOutput ?? ""}`).join("|")}`
 
 export type SlotReload = { changed: boolean; slots: Slot[]; origin: string }
 
@@ -1269,6 +1347,7 @@ export function noteTpm(s: State, model: string, tpm: number): boolean {
 export const claimKey = (sessionID: string, callID: string) => `${sessionID}:${callID}`
 export const selfFile = (id: string) => `claims.${id}.json`
 const limitFile = (model: string) => `limit.${model.replace(/[^a-zA-Z0-9._-]/g, "__")}.json`
+export const quarantineFile = (model: string) => `quarantine.${model.replace(/[^a-zA-Z0-9._-]/g, "__")}.json`
 
 export function init(s: State, onWarn: (m: string) => void) {
   ensureSlots(s, onWarn)
@@ -1375,6 +1454,12 @@ export function sweepStateDir(s: State): string[] {
       } catch {
         drop(entry) // unreadable or corrupt: the same policy readLimits applies
       }
+    }
+    if (entry.startsWith("paid-spend.") && entry.endsWith(".json")) {
+      // Per-pid spend ledgers: prune anything older than a day so the directory
+      // does not accumulate one file per process forever.
+      if (age > 24 * 60 * 60 * 1000) drop(entry)
+      continue
     }
   }
   return removed
@@ -1557,6 +1642,180 @@ export function readLimits(s: State): Map<string, Strike> {
   s.cooling = cooling
   s.strikes = memory
   return cooling
+}
+
+/**
+ * Rebuild the quarantine map from disk. The plugin is the only writer; the
+ * refresh script only deletes a file after the model answers a retry probe, so
+ * rebuilding here is how a lifted quarantine propagates back into routing.
+ */
+export function readQuarantine(s: State): Map<string, Quarantine> {
+  const out = new Map<string, Quarantine>()
+  if (!s.dirReady) return out
+  let entries: string[]
+  try {
+    entries = readdirSync(s.dir)
+  } catch {
+    return out
+  }
+  for (const entry of entries) {
+    if (!entry.startsWith("quarantine.") || !entry.endsWith(".json")) continue
+    try {
+      const rec = JSON.parse(readFileSync(join(s.dir, entry), "utf8")) as Quarantine
+      if (rec && typeof rec.model === "string" && rec.model.includes("/")) out.set(rec.model, rec)
+    } catch {
+      /* an unreadable quarantine record is ignored, never fatal */
+    }
+  }
+  return out
+}
+
+/** Persist a quarantine flag. Best effort: routing also keeps it in `s.quarantine`. */
+export function writeQuarantine(s: State, model: string, rec: Omit<Quarantine, "model">) {
+  if (!s.dirReady) return
+  // Update the in-memory map immediately so routing this process sees it even
+  // before the next snapshot() rebuild.
+  s.quarantine?.set(model, { model, ...rec })
+  try {
+    const target = join(s.dir, quarantineFile(model))
+    const tmp = `${target}.tmp`
+    writeFileSync(tmp, JSON.stringify({ model, ...rec }))
+    renameSync(tmp, target)
+  } catch {
+    /* best effort */
+  }
+}
+
+/**
+ * Trigger 2: a model that keeps failing with short cooldowns. `strikes >= 4`
+ * inside the 30-minute decay window is impossible for a genuinely quota-limited
+ * model (it would be cooling long enough not to re-strike) and is exactly the
+ * "claims 15 minutes, fails again" signature.
+ */
+export const shouldQuarantine = (strike: Strike | undefined, now = Date.now()) =>
+  !!strike && strike.strikes >= QUARANTINE_STRIKES && now - strike.last < STRIKE_DECAY_MS
+
+/**
+ * Paid-reserve configuration is a CASH budget in cents per paid slot per rolling
+ * hour. `0` disables the tier; absent or `true` uses the default 5¢ per slot (so
+ * two paid slots = 10¢/h). `false` disables.
+ */
+export function normalizePaidCents(value: unknown): number {
+  if (typeof value === "number" && Number.isFinite(value)) return Math.max(0, value)
+  if (value === true) return 5
+  return 0
+}
+
+/** Total hourly budget: cents-per-slot × paid slot count. */
+export function paidBudgetCents(perSlotCents: number, paidSlotCount: number): number {
+  return Math.max(0, Number(perSlotCents) || 0) * Math.max(0, Math.floor(Number(paidSlotCount) || 0))
+}
+
+/**
+ * Cost of a paid session in cents, from per-1M-token prices and token usage.
+ * Returns undefined when any input is not a non-negative number.
+ */
+export function paidCostCents({
+  inputTokens,
+  outputTokens,
+  inputPrice,
+  outputPrice,
+}: {
+  inputTokens: number
+  outputTokens: number
+  inputPrice: number
+  outputPrice: number
+}): number | undefined {
+  const i = Number(inputTokens)
+  const o = Number(outputTokens)
+  const ip = Number(inputPrice)
+  const op = Number(outputPrice)
+  if (![i, o, ip, op].every((n) => Number.isFinite(n) && n >= 0)) return undefined
+  return Number((((i * ip + o * op) / 1e6) * 100).toFixed(4))
+}
+
+/**
+ * Tokens charged for a paid session, summed from its assistant messages.
+ *
+ * Reasoning tokens are included in the output term: most providers bill them as
+ * output, and overestimating is the safe direction for a spend guard. `models`
+ * lets the caller verify the charged session really is the paid model (a claim
+ * can bind the wrong child under concurrent spawns).
+ */
+export function assistantUsage(
+  messages: Array<{
+    info?: { role?: string; providerID?: string; modelID?: string; tokens?: { input?: number; output?: number; reasoning?: number } }
+  }>,
+): { input: number; output: number; models: Set<string> } {
+  let input = 0
+  let output = 0
+  const models = new Set<string>()
+  for (const message of Array.isArray(messages) ? messages : []) {
+    if (message?.info?.role !== "assistant") continue
+    const tokens = message.info.tokens
+    if (tokens) {
+      input += Number(tokens.input) || 0
+      output += (Number(tokens.output) || 0) + (Number(tokens.reasoning) || 0)
+    }
+    if (message.info.providerID && message.info.modelID) models.add(`${message.info.providerID}/${message.info.modelID}`)
+  }
+  return { input, output, models }
+}
+
+const PAID_SPEND_PREFIX = "paid-spend."
+const PAID_WINDOW_MS = 60 * 60 * 1000
+
+const paidSpendFile = (s: State) => `${PAID_SPEND_PREFIX}${String(s.id).replace(/[^a-zA-Z0-9._-]/g, "__")}.json`
+
+function readSpendRecord(path: string, now: number): { windowStart: number; cents: number } {
+  try {
+    const rec = JSON.parse(readFileSync(path, "utf8")) as { windowStart?: unknown; cents?: unknown }
+    const windowStart = Number(rec?.windowStart)
+    const cents = Number(rec?.cents)
+    if (!Number.isFinite(windowStart) || !Number.isFinite(cents) || cents < 0) return { windowStart: now, cents: 0 }
+    if (now - windowStart >= PAID_WINDOW_MS) return { windowStart: now, cents: 0 }
+    return { windowStart, cents }
+  } catch {
+    return { windowStart: now, cents: 0 }
+  }
+}
+
+/** This process's rolling-hour spend, used as the base when adding a charge. */
+export function readOwnPaidSpend(s: State, now = Date.now()): { windowStart: number; cents: number } {
+  return readSpendRecord(join(s.dir, paidSpendFile(s)), now)
+}
+
+/** Sum every process's rolling-hour spend (per-pid files, so no lost updates). */
+export function readPaidSpend(s: State, now = Date.now()): { windowStart: number; cents: number } {
+  let entries: string[]
+  try {
+    entries = readdirSync(s.dir)
+  } catch {
+    return { windowStart: now, cents: 0 }
+  }
+  let cents = 0
+  for (const name of entries) {
+    if (!name.startsWith(PAID_SPEND_PREFIX) || !name.endsWith(".json")) continue
+    cents += readSpendRecord(join(s.dir, name), now).cents
+  }
+  return { windowStart: now, cents }
+}
+
+export function recordPaidSpend(s: State, cents: number, now = Date.now()): { windowStart: number; cents: number } {
+  const own = readOwnPaidSpend(s, now)
+  const delta = Math.max(0, Number(cents) || 0)
+  const next = { windowStart: own.cents === 0 ? now : own.windowStart, cents: own.cents + delta }
+  try {
+    if (s.dirReady) {
+      const target = join(s.dir, paidSpendFile(s))
+      const tmp = `${target}.tmp`
+      writeFileSync(tmp, JSON.stringify(next))
+      renameSync(tmp, target)
+    }
+  } catch {
+    /* best effort */
+  }
+  return { windowStart: now, cents: readPaidSpend(s, now).cents }
 }
 
 /**
@@ -1799,6 +2058,9 @@ export function refreshCatalog(s: State, serverUrl?: URL) {
 export function isAvailable(s: State, model: string, cooling: Map<string, Strike>) {
   if (!providerReady(s, model)) return false
   if (cooling.has(model)) return false
+  // A quarantined model is out until the next scheduled refresh clears the flag,
+  // even after its short cooldown expires.
+  if (s.quarantine?.has(model)) return false
   const status = s.catalog.get(model)
   return status === undefined || status === "active" || status === "unknown"
 }
@@ -1808,6 +2070,7 @@ export function snapshot(s: State): Snapshot {
   pruneSessions(s)
   const siblings = readSiblings(s)
   const cooling = readLimits(s)
+  s.quarantine = readQuarantine(s)
   const counts = new Map<number, number>()
   const bump = (k: number) => counts.set(k, (counts.get(k) ?? 0) + 1)
   for (const claim of s.own.values()) bump(claim.k)
@@ -1862,16 +2125,64 @@ const pickByPass = (
  */
 export type PoolPass = number | "overflow" | "none"
 
-export function pickSlot(s: State, snap: Snapshot, neededContext?: number): Slot | undefined {
+/**
+ * The slots routing may use right now, in one ordered list, plus the paid
+ * `lastResort` tier that is touched only when that list is empty.
+ *
+ * Standbys are not ordinary capacity. They are admitted only to cover primary
+ * capacity removed by a long cooldown (trigger 1) or a quarantine (trigger 2).
+ * Unit K: when NO primary is usable at all (for example every primary is on a
+ * short cooldown), standbys are admitted regardless of the trigger budget, so a
+ * short collapse does not idle them ahead of the paid tier. Capacity is measured
+ * in `ceiling ?? weight`, matching the pool-wide concurrency contract.
+ */
+function routingSlots(s: State, snap: Snapshot, now = Date.now()): { usable: Slot[]; fallback: Slot[] } {
   const slots = s.slots.length > 0 ? s.slots : FALLBACK_SLOTS
-  // One ordered list of free slots. A `lastResort` slot is a paid emergency: it
-  // is consulted only when ZERO normal slot is usable, never for overflow (a
-  // normal slot at its ceiling is still usable, so the reserve stays untouched).
   const normal = slots.filter((slot) => !slot.lastResort)
   const reserve = slots.filter((slot) => slot.lastResort)
-  const usableNormal = normal.filter((slot) => isAvailable(s, slot.model, snap.cooling))
-  const usable = usableNormal.length > 0 ? usableNormal : reserve.filter((slot) => isAvailable(s, slot.model, snap.cooling))
-  if (usable.length === 0) return undefined
+  const available = normal.filter((slot) => isAvailable(s, slot.model, snap.cooling))
+  const usablePrimaries = available.filter((slot) => !slot.standby)
+  const standbyUsable = available.filter((slot) => slot.standby)
+  const triggerBlocked = (slot: Slot) =>
+    s.quarantine?.has(slot.model) === true ||
+    (() => {
+      const strike = snap.cooling.get(slot.model)
+      return !!strike && strike.until - now >= LONG_COOLDOWN_MS
+    })()
+  let standbyBudget =
+    usablePrimaries.length === 0
+      ? Number.POSITIVE_INFINITY
+      : normal
+          .filter((slot) => !slot.standby)
+          .filter(triggerBlocked)
+          .reduce((sum, slot) => sum + (slot.ceiling ?? slot.weight), 0)
+  const allowedStandbys: Slot[] = []
+  for (const slot of standbyUsable) {
+    if (standbyBudget <= 0) break
+    allowedStandbys.push(slot)
+    standbyBudget -= slot.ceiling ?? slot.weight
+  }
+  const usable = [...usablePrimaries, ...allowedStandbys]
+  const fallback = usable.length === 0 ? reserve.filter((slot) => isAvailable(s, slot.model, snap.cooling)) : []
+  return { usable, fallback }
+}
+
+export function pickSlot(s: State, snap: Snapshot, neededContext?: number, preferProvider?: string, exclude?: ReadonlySet<string>): Slot | undefined {
+  const { usable, fallback } = routingSlots(s, snap)
+  const base = usable.length > 0 ? usable : fallback
+  if (base.length === 0) return undefined
+  // A parent that already failed against a slot model must not be routed to it
+  // again. If every candidate is excluded, fall back to the full set: a bad pair
+  // is better than refusing a spawn outright.
+  const filtered = exclude && exclude.size > 0 ? base.filter((slot) => !exclude.has(slot.model)) : base
+  const pool = filtered.length > 0 ? filtered : base
+  // A subagent replays the caller session's assistant history (including its
+  // reasoning blocks), and opencode refuses to carry those across protocols. When
+  // the caller's provider is known, prefer slots on that same provider so the
+  // replay stays inside one protocol; fall back to the normal ordered fill when
+  // none is usable, so an unknown/absent caller provider never blocks a spawn.
+  const preferred = preferProvider ? pool.filter((slot) => providerOf(slot.model) === preferProvider) : pool
+  const pickFrom = preferred.length > 0 ? preferred : pool
   const effective = (slot: Slot) => Math.min(slot.context ?? Number.POSITIVE_INFINITY, slot.tpm ?? Number.POSITIVE_INFINITY)
   const leastLoaded = (best: Slot, slot: Slot) =>
     loadOf(snap.counts, slot.index) < loadOf(snap.counts, best.index) ? slot : best
@@ -1879,11 +2190,11 @@ export function pickSlot(s: State, snap: Snapshot, neededContext?: number): Slot
     // Every usable slot is at its ceiling: spread the burst over the least-loaded
     // usable slot rather than refusing the work. The condition is not "every slot
     // is full" -- a cooling slot frees the others.
-    return pickByPass(usable, snap.counts) ?? usable.reduce(leastLoaded, usable[0])
+    return pickByPass(pickFrom, snap.counts) ?? pickFrom.reduce(leastLoaded, pickFrom[0])
   }
-  const adequate = usable.filter((slot) => effective(slot) >= neededContext)
+  const adequate = pickFrom.filter((slot) => effective(slot) >= neededContext)
   const adequateKnown = adequate.filter((slot) => Number.isFinite(effective(slot)))
-  const candidates = adequate.length > 0 ? adequate : usable
+  const candidates = adequate.length > 0 ? adequate : pickFrom
   const smallest = (best: Slot, slot: Slot) =>
     Number.isFinite(effective(slot)) && effective(slot) < effective(best) ? slot : best
   if (adequateKnown.length === 0) {
@@ -1891,7 +2202,7 @@ export function pickSlot(s: State, snap: Snapshot, neededContext?: number): Slot
     // candidates (best chance of fitting), then normal pass/load rules. Unknown
     // slots are not preferred over known ones, so an adequate pool of only
     // unknown slots still lands here.
-    const known = usable.filter((slot) => Number.isFinite(effective(slot)))
+    const known = pickFrom.filter((slot) => Number.isFinite(effective(slot)))
     if (known.length > 0) {
       const largest = Math.max(...known.map((slot) => effective(slot)))
       const largestSlots = known.filter((slot) => effective(slot) === largest)
@@ -1917,15 +2228,12 @@ export function pickSlot(s: State, snap: Snapshot, neededContext?: number): Slot
 export function pickSlots(s: State, snap: Snapshot, neededContext?: number): Slot[] {
   const first = pickSlot(s, snap, neededContext)
   if (!first) return []
-  const slots = s.slots.length > 0 ? s.slots : FALLBACK_SLOTS
-  const normal = slots.filter((slot) => !slot.lastResort)
-  const reserve = slots.filter((slot) => slot.lastResort)
-  const usableNormal = normal.filter((slot) => isAvailable(s, slot.model, snap.cooling))
-  const usable = usableNormal.length > 0 ? usableNormal : reserve.filter((slot) => isAvailable(s, slot.model, snap.cooling))
+  const { usable, fallback } = routingSlots(s, snap)
+  const pool = usable.length > 0 ? usable : fallback
   const effective = (slot: Slot) => Math.min(slot.context ?? Number.POSITIVE_INFINITY, slot.tpm ?? Number.POSITIVE_INFINITY)
   const fits = (slot: Slot) =>
     neededContext === undefined || !Number.isFinite(effective(slot)) || effective(slot) >= neededContext
-  const rest = usable.filter((slot) => slot.index !== first.index)
+  const rest = pool.filter((slot) => slot.index !== first.index)
   rest.sort((a, b) => {
     const fit = Number(!fits(a)) - Number(!fits(b))
     if (fit !== 0) return fit
@@ -1937,15 +2245,12 @@ export function pickSlots(s: State, snap: Snapshot, neededContext?: number): Slo
 /** Which fill pass routing is in: the next pass number while any usable slot is
  * below its ceiling, otherwise overflow (the pool is at its summed capacity). */
 export function poolPass(s: State, snap: Snapshot, neededContext?: number): PoolPass {
-  const slots = s.slots.length > 0 ? s.slots : FALLBACK_SLOTS
-  const normal = slots.filter((slot) => !slot.lastResort)
-  const reserve = slots.filter((slot) => slot.lastResort)
-  const usableNormal = normal.filter((slot) => isAvailable(s, slot.model, snap.cooling))
-  const usable = usableNormal.length > 0 ? usableNormal : reserve.filter((slot) => isAvailable(s, slot.model, snap.cooling))
-  if (usable.length === 0) return "none"
+  const { usable, fallback } = routingSlots(s, snap)
+  const resolved = usable.length > 0 ? usable : fallback
+  if (resolved.length === 0) return "none"
   const effective = (slot: Slot) => Math.min(slot.context ?? Number.POSITIVE_INFINITY, slot.tpm ?? Number.POSITIVE_INFINITY)
-  const candidates = neededContext === undefined ? usable : usable.filter((slot) => effective(slot) >= neededContext)
-  const pool = candidates.length > 0 ? candidates : usable
+  const candidates = neededContext === undefined ? resolved : resolved.filter((slot) => effective(slot) >= neededContext)
+  const pool = candidates.length > 0 ? candidates : resolved
   const open = pool.filter((slot) => underCeiling(slot, snap.counts))
   if (open.length === 0) return "overflow"
   return Math.min(...open.map((slot) => fillPassIndex(slot, snap.counts))) + 1

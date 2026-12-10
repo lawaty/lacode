@@ -56,7 +56,7 @@ test("requestQuickRefresh spawns once then debounces at same now", () => {
     assert.deepEqual(first, { spawned: true, reason: "spawned" })
     assert.equal(calls.length, 1)
     assert.equal(calls[0].cmd, process.execPath)
-    assert.deepEqual(calls[0].args, ["/fake/refresh-pool.mjs", "--max", "20", "--no-retry"])
+    assert.deepEqual(calls[0].args, ["/fake/refresh-pool.mjs", "--max", "20", "--no-retry", "--reason", "model-missing"])
     assert.equal(calls[0].options.detached, true)
     assert.equal(calls[0].options.stdio, "ignore")
 
@@ -69,6 +69,29 @@ test("requestQuickRefresh spawns once then debounces at same now", () => {
     })
     assert.deepEqual(second, { spawned: false, reason: "debounced" })
     assert.equal(calls.length, 1)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("requestQuickRefresh carries a capacity reason when asked", () => {
+  const dir = makeDir()
+  try {
+    const calls = []
+    const fakeSpawn = (cmd, args) => {
+      calls.push({ cmd, args })
+      return { unref() {} }
+    }
+    const result = requestQuickRefresh({
+      dir,
+      now: 3_000_000,
+      env: {},
+      reason: "capacity",
+      resolve: () => "/fake/refresh-pool.mjs",
+      spawn: fakeSpawn,
+    })
+    assert.deepEqual(result, { spawned: true, reason: "spawned" })
+    assert.deepEqual(calls[0].args.slice(-2), ["--reason", "capacity"])
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

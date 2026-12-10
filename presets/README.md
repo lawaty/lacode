@@ -68,9 +68,11 @@ The refresh selector caps a **shared provider** (Google, Groq, Cloudflare, …) 
 two slots: its free models spend one quota window, so a limit on one is a limit
 on all. `opencode-go` publishes per-model windows; `openrouter` is treated as
 per-model too (asserted, not formally verified), so neither is capped. The paid
-last resort (`paidReserve`, default off) is a single weight-2 `lastresort` slot
-for the cheapest paid opencode-go model, used only after approval when no free
-slot is routable.
+last resort is a **cash budget** in cents per slot per rolling hour
+(`paidReserve`; default 0 = opt-in, `true` = 5¢/slot, `0` = off). The refresh
+keeps the two cheapest paid opencode-go models as weight-2 `lastresort` slots
+after the standbys; they are auto-allowed and used only when no free slot is
+routable, and each spawn is charged from its token usage.
 
 ## Schema
 

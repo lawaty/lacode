@@ -464,6 +464,12 @@ export async function probeCooling(client: ProbeClient, opts: ProbeOptions): Pro
       strike.until > at &&
       strike.until - at <= NEAR_RESET_PROBE_MS &&
       (wanted === undefined || wanted.has(strike.model)) &&
+      // A quarantined model is out until the next refresh; probing it every 15m
+      // would burn a request each cycle and record strike noise for nothing.
+      s.quarantine?.has(strike.model) !== true &&
+      // Never spend money on a proactive probe of a paid reserve model; it is
+      // verified by preflight only when it is actually chosen.
+      !s.slots.some((slot) => slot.lastResort && slot.model === strike.model) &&
       // A daily-exhausted model must not be probed until its reset: probing it
       // every 15m would just re-confirm the obvious and waste a request. The
       // NEAR_RESET_PROBE_MS gate above already limits every other cooldown to its

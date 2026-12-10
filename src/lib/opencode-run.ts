@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process"
-import { existsSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, unlinkSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { isLimitText, limitReason } from "./pool.ts"
@@ -17,6 +17,10 @@ export type OpenCodeRunOptions = {
     args: string[],
     opts: { input: string; timeoutMs: number; cwd?: string },
   ) => Promise<{ code: number; stdout: string; stderr: string }>
+  /** Override for tests: directory to persist the run transcript in. */
+  transcriptDir?: string
+  /** Override for tests: delete a session row, returning its exit code. */
+  deleteSession?: (sessionID: string) => Promise<number>
 }
 
 type CommandResult = { code: number; stdout: string; stderr: string }
@@ -185,11 +189,116 @@ export function parseOpenCodeJson(stdout: string): { text?: string; error?: stri
   return parsed
 }
 
+/**
+ * Pull the session id out of an `opencode run --format json` NDJSON stream.
+ *
+ * opencode emits a top-level `sessionID` on every event (and `part.sessionID`
+ * on part events). The first non-empty string wins; malformed lines are ignored.
+ */
+export function extractSessionID(stdout: string): string | undefined {
+  for (const line of String(stdout ?? "").split(/\r?\n/)) {
+    if (!line.trim()) continue
+    let record: unknown
+    try {
+      record = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (!record || typeof record !== "object" || Array.isArray(record)) continue
+    const obj = record as Record<string, unknown>
+    if (typeof obj.sessionID === "string" && obj.sessionID.trim()) return obj.sessionID
+    const rawPart = obj.part
+    if (rawPart && typeof rawPart === "object" && !Array.isArray(rawPart)) {
+      const part = rawPart as Record<string, unknown>
+      if (typeof part.sessionID === "string" && part.sessionID.trim()) return part.sessionID
+    }
+  }
+  return undefined
+}
+
 function fail(combined: string, fallback: string): OpenCodeRunResult {
   const detail = combined.trim() || fallback
   const limit = isLimitText(detail)
   const reason = limit ? limitReason(detail) : undefined
   return { ok: false, limit, error: reason ? `${reason}: ${detail}` : detail }
+}
+
+const RETAIN_TRANSCRIPTS = 50
+
+const transcriptRoot = (): string =>
+  process.env.LACODE_REWRITE_TRANSCRIPT_DIR ?? join(homedir(), ".local", "share", "opencode", "lacode", "rewrite")
+
+function pruneTranscripts(dir: string): void {
+  try {
+    const entries = readdirSync(dir)
+      .filter((name) => name.endsWith(".ndjson"))
+      .sort()
+    for (const name of entries.slice(0, Math.max(0, entries.length - RETAIN_TRANSCRIPTS))) {
+      try {
+        unlinkSync(join(dir, name))
+      } catch {
+        // ignore
+      }
+    }
+  } catch {
+    // no transcripts yet
+  }
+}
+
+function defaultDeleteSession(sessionID: string): Promise<number> {
+  return new Promise((resolve) => {
+    let child: ReturnType<typeof spawn>
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const finish = (code: number) => {
+      if (settled) return
+      settled = true
+      if (timer) clearTimeout(timer)
+      resolve(code)
+    }
+    try {
+      child = spawn(resolveBinary(), ["session", "delete", sessionID, "--pure"], { stdio: "ignore" })
+    } catch {
+      finish(-1)
+      return
+    }
+    child.on("error", () => finish(-1))
+    child.on("close", (code: number | null) => finish(typeof code === "number" ? code : -1))
+    timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL")
+      } catch {
+        // already gone
+      }
+      finish(-1)
+    }, 10000)
+  })
+}
+
+async function retireSession(rawStdout: string, sessionID: string | undefined, opts: OpenCodeRunOptions): Promise<void> {
+  if (!sessionID) return
+  try {
+    const dir = opts.transcriptDir ?? transcriptRoot()
+    try {
+      mkdirSync(dir, { recursive: true })
+      const filename = `${new Date().toISOString().replace(/[:.]/g, "-")}-${sessionID}.ndjson`
+      writeFileSync(join(dir, filename), rawStdout)
+      pruneTranscripts(dir)
+    } catch {
+      // persist failure is non-fatal
+    }
+    const del = opts.deleteSession ?? defaultDeleteSession
+    let code = await del(sessionID).catch(() => -1)
+    if (code !== 0) {
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      code = await del(sessionID).catch(() => -1)
+    }
+    if (code !== 0) {
+      console.error(`lacode: could not retire rewrite session ${sessionID}`)
+    }
+  } catch {
+    // never throw
+  }
 }
 
 /**
@@ -207,6 +316,11 @@ export async function runOpenCode(opts: OpenCodeRunOptions): Promise<OpenCodeRun
     })
     const parsed = parseOpenCodeJson(result.stdout)
     const combined = `${result.stdout}\n${result.stderr}`.trim()
+    try {
+      await retireSession(result.stdout, extractSessionID(result.stdout), opts)
+    } catch {
+      // retiring is housekeeping; never change the run result
+    }
     if (result.code === 0 && parsed.text && !parsed.error) {
       return { ok: true, text: parsed.text }
     }

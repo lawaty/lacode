@@ -4,8 +4,11 @@
 // filesystem state. Run with: node --test tests/opencode-run-test.mjs
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { mkdtempSync, rmSync, readdirSync, readFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
-import { parseOpenCodeJson, runOpenCode } from "../src/lib/opencode-run.ts"
+import { extractSessionID, parseOpenCodeJson, runOpenCode } from "../src/lib/opencode-run.ts"
 
 const BASE = { dir: "/tmp/lacode-opencode-run", timeoutMs: 1000, prompt: "rewrite this" }
 
@@ -171,4 +174,155 @@ test("parseOpenCodeJson ignores malformed lines and trims text", () => {
 
 test("parseOpenCodeJson returns an empty object for empty input", () => {
   assert.deepEqual(parseOpenCodeJson(""), {})
+})
+
+test("extractSessionID reads top-level sessionID", () => {
+  const stdout = [JSON.stringify({ type: "step_start", sessionID: "ses_top" }), JSON.stringify({ type: "text", part: { text: "hi" } })].join("\n")
+  assert.equal(extractSessionID(stdout), "ses_top")
+})
+
+test("extractSessionID reads nested part.sessionID", () => {
+  const stdout = JSON.stringify({ type: "text", part: { sessionID: "ses_nested", text: "hi" } })
+  assert.equal(extractSessionID(stdout), "ses_nested")
+})
+
+test("extractSessionID returns undefined on malformed/empty input", () => {
+  assert.equal(extractSessionID(""), undefined)
+  assert.equal(extractSessionID("not json\n{broken\n[]\nnull"), undefined)
+  assert.equal(extractSessionID(JSON.stringify({ type: "text", part: { text: "hi" } })), undefined)
+})
+
+test("retires session on success: deletes and persists transcript", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "lacode-tr-"))
+  try {
+    const sid = "ses_success"
+    const stdout = [JSON.stringify({ type: "step_start", sessionID: sid }), textEvent("hello")].join("\n")
+    const calls = []
+    const del = async (id) => {
+      calls.push(id)
+      return 0
+    }
+    const result = await runOpenCode({
+      ...BASE,
+      runCommand: fake({ code: 0, stdout, stderr: "" }),
+      transcriptDir: dir,
+      deleteSession: del,
+    })
+    assert.deepEqual(result, { ok: true, text: "hello" })
+    assert.deepEqual(calls, [sid])
+    const files = readdirSync(dir).filter((f) => f.endsWith(".ndjson"))
+    assert.equal(files.length, 1)
+    const content = readFileSync(join(dir, files[0]), "utf8")
+    assert.ok(content.includes(stdout))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("no sessionID: deleteSession is not called", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "lacode-tr-"))
+  try {
+    const stdout = textEvent("hello")
+    const calls = []
+    const del = async (id) => {
+      calls.push(id)
+      return 0
+    }
+    const result = await runOpenCode({
+      ...BASE,
+      runCommand: fake({ code: 0, stdout, stderr: "" }),
+      transcriptDir: dir,
+      deleteSession: del,
+    })
+    assert.deepEqual(result, { ok: true, text: "hello" })
+    assert.deepEqual(calls, [])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("failure path (error event) with sessionID: deleteSession is called", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "lacode-tr-"))
+  try {
+    const sid = "ses_fail_err"
+    const stdout = [JSON.stringify({ type: "step_start", sessionID: sid }), textEvent("draft"), errorEvent("model exploded")].join("\n")
+    const calls = []
+    const del = async (id) => {
+      calls.push(id)
+      return 0
+    }
+    const result = await runOpenCode({
+      ...BASE,
+      runCommand: fake({ code: 0, stdout, stderr: "" }),
+      transcriptDir: dir,
+      deleteSession: del,
+    })
+    assert.equal(result.ok, false)
+    assert.match(result.error, /model exploded/)
+    assert.deepEqual(calls, [sid])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("failure path (nonzero exit) with sessionID: deleteSession is called", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "lacode-tr-"))
+  try {
+    const sid = "ses_fail_exit"
+    const stdout = JSON.stringify({ type: "step_start", sessionID: sid })
+    const calls = []
+    const del = async (id) => {
+      calls.push(id)
+      return 0
+    }
+    const result = await runOpenCode({
+      ...BASE,
+      runCommand: fake({ code: 1, stdout, stderr: "boom" }),
+      transcriptDir: dir,
+      deleteSession: del,
+    })
+    assert.equal(result.ok, false)
+    assert.match(result.error, /boom/)
+    assert.deepEqual(calls, [sid])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("deleteSession throwing does not change run result", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "lacode-tr-"))
+  try {
+    const sid = "ses_throw"
+    const stdout = [JSON.stringify({ type: "step_start", sessionID: sid }), textEvent("hello")].join("\n")
+    const del = async () => {
+      throw new Error("kaboom delete")
+    }
+    const result = await runOpenCode({
+      ...BASE,
+      runCommand: fake({ code: 0, stdout, stderr: "" }),
+      transcriptDir: dir,
+      deleteSession: del,
+    })
+    assert.deepEqual(result, { ok: true, text: "hello" })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("deleteSession returning nonzero does not change run result", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "lacode-tr-"))
+  try {
+    const sid = "ses_nonzero"
+    const stdout = [JSON.stringify({ type: "step_start", sessionID: sid }), textEvent("hello")].join("\n")
+    const del = async () => 7
+    const result = await runOpenCode({
+      ...BASE,
+      runCommand: fake({ code: 0, stdout, stderr: "" }),
+      transcriptDir: dir,
+      deleteSession: del,
+    })
+    assert.deepEqual(result, { ok: true, text: "hello" })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

@@ -25,7 +25,7 @@ is also on disk at `node_modules/@lawaty/lacode/CHANGELOG.md`.
 | --- | --- |
 | Weighted model pool | An expensive main model burns through its quota doing file listing. |
 | Per-model cooldowns and failover | A provider rate-limits mid-session and the whole thing hard-fails, while other providers sit idle. |
-| Ordered fallback slots | Earlier slots are cooling or full, so later slots in the same ordered list (plus an optional approval-gated paid last resort) absorb the work. |
+| Ordered fallback slots | Earlier slots are cooling or full, so later slots in the same ordered list (plus an optional cash-capped paid last resort) absorb the work. |
 | Pool refresh resilience | A reboot, a scan timeout or a provider outage used to bench slots and shrink the pool, so a cold start began degraded. |
 | Idle-host probe gate | An idle machine kept re-probing cooling models and spending quota for nothing. |
 | Deduplicated gateway scans | Gateway aliases mirror the same catalogue, so a refresh paid to scan the same models several times. |

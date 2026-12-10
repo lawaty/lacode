@@ -171,6 +171,53 @@ A limit does not always arrive as an error. Sometimes the provider accepts the r
 - [ ] Given a provider reports a transient upstream outage rather than a limit, When the status is handled, Then the model is cooled for one short flat window instead of the quota window, and the session is still aborted, because an outage lifts on its own and must not bench a healthy model.
 - [ ] Given a transient outage was cooled, When the same model later fails with a real limit, Then the cooldown starts at the first strike rather than an escalated one, because an outage lifts on its own and must not make the next quota window longer.
 
+### US-51: A subagent stays on its caller's provider, and a cross-protocol replay never benches the pool
+**As a** user whose main model streams reasoning, **I want** a subagent spawn to stay on the caller's provider and a cross-protocol replay to fail over without benching the model, **so that** a delegated task does not die on a `reasoning_details`/`provider_metadata` mismatch and cannot poison the whole pool.
+
+A subagent replays the caller session's assistant history, including the reasoning blocks its model produced. opencode refuses to carry those blocks onto a model served by a different protocol. A plain load-based pick can therefore fail on every slot that is not on the caller's provider — and if that failure were treated like an ordinary provider error, each retry would bench another model until the whole pool was down. The fix is two-sided: prefer a slot on the caller's provider, and never strike a model for a cross-protocol rejection.
+
+**Story ID(s) for tests:** US-51
+**Acceptance criteria:**
+- [ ] Given the caller runs on provider P and the pool has a usable slot on P, When a pooled spawn is routed, Then the chosen slot is on P even when an earlier-declared slot is on another provider.
+- [ ] Given the caller runs on P but every slot on P is cooling, When the spawn is routed, Then routing falls back to the normal ordered fill instead of refusing the spawn.
+- [ ] Given the caller's provider cannot be determined, When the spawn is routed, Then routing is identical to the ordinary load-based pick.
+- [ ] Given the pool has no usable slot at all, When the spawn is routed, Then it still refuses with `undefined` regardless of any provider preference.
+- [ ] Given a `reasoning_details`/`provider_metadata` cross-protocol error is observed for a spawn, When it is classified, Then it is filed as `cross-protocol` and the target model is neither struck nor cooled.
+- [ ] Given a cross-protocol error released a spawn, When the caller retries, Then the model is still routable and the retry prefers a slot on the caller's provider.
+
+### US-52: Standby slots replace triggered capacity without rewriting the pool
+**As a** user whose pool loses slots to long cooldowns or repeated short failures, **I want** a set of standby slots that are used only to replace the lost capacity, **so that** the pool stays useful without rewriting `pool.txt` at runtime and the primary returns by itself when it recovers.
+
+The primary slots are followed by a standby section in the same file (`# --- standby ---`, or `standbySlots` in JSON). Standby models are injected as ordinary hidden variants at startup, so they are routable with no restart. They are **not** normal capacity: routing uses them only for the deficit left by a primary that is trigger-blocked — cooling for at least an hour (trigger 1), or quarantined for the cycle after repeated short failures (trigger 2). A short cooldown does not spend a standby. Because standbys come later in the one ordered list, the primary wins again the moment it is usable. Nothing rewrites the file at runtime.
+
+**Story ID(s) for tests:** US-52
+**Acceptance criteria:**
+- [ ] Given a flat pool with a `# --- standby ---` section, When it is parsed, Then the entries after the marker are standby slots and the earlier entries are not.
+- [ ] Given a JSON pool with a `standbySlots` array, When it is parsed, Then those entries are standby slots.
+- [ ] Given healthy primaries at their weight, When routing picks, Then it never chooses a standby, because standbys are not extra normal capacity.
+- [ ] Given a primary cooling for at least the long-cooldown threshold, When routing picks, Then a standby replaces the lost capacity.
+- [ ] Given a primary cooling for only a short window, When routing picks, Then no standby is spent.
+- [ ] Given a quarantined primary, When routing picks, Then a standby replaces its capacity.
+- [ ] Given a primary that has recovered, When routing picks, Then the primary is preferred over the standby again.
+- [ ] Given a pool with a standby block, When the refresh rewrites the primaries, Then the standby block is preserved and excluded from the structure and slot counts.
+- [ ] Given a quarantined model, When the next refresh's retry probe answers it, Then the quarantine is lifted; if it does not answer, it stays for another cycle.
+
+### US-54: The paid last resort is two cheap opencode-go models, truly last and cash-capped
+**As a** user who does not want to pay often but also does not want a task delayed, **I want** two cheap paid opencode-go models as the final fallback with a cash budget, **so that** a total free-pool collapse still completes while paid spend stays bounded.
+
+The paid tier sits after the standby block in the one ordered list; it is consulted only when no free primary or standby is usable, never for overflow. The scan keeps the two cheapest eligible opencode-go models (blended input+output per 1M, context ≥100k, chat+tool) as weight-2 `lastresort` lines, always written so the tier stays warm. `paidReserve` is **cents per paid slot per rolling hour** (default **0 = opt-in**; `true` = 5¢/slot; `0` disables). Each paid spawn is charged from the tokens the session used times the model's price carried on the line, so the budget is real spend. Paid variants are auto-allowed; the cash budget is the gate. A budget change takes effect on the next opencode restart.
+
+**Story ID(s) for tests:** US-54
+**Acceptance criteria:**
+- [ ] Given the scan found at least two eligible paid opencode-go models, When the pool is built, Then two `lastresort` lines are written after the standby block, each weight 2, carrying the model's input/output price, regardless of the budget.
+- [ ] Given only one eligible model, When the pool is built, Then exactly one paid line is written.
+- [ ] Given the free primary and standby tiers are unusable, When a spawn is routed, Then the paid tier is used only after them.
+- [ ] Given one paid slot, When variants are bound, Then `<base>-paid` is auto-allowed; given two, Then `<base>-paid` and `<base>-paid2` are both auto-allowed.
+- [ ] Given `paidReserve` is `0` or absent, When a spawn would need the paid tier, Then it is refused with a "paid reserve is disabled" error.
+- [ ] Given a budget of 5¢ per slot and two paid slots (10¢/h), When the accumulated spend reaches 10¢ in the rolling hour, Then the next paid spawn is refused until the window rolls over.
+- [ ] Given a paid session's token usage and the model's per-1M price, When it completes, Then its cost in cents is added to the rolling spend.
+- [ ] Given the rolling hour elapses, When the spend is read again, Then the budget is reset.
+
 ### US-39: The pool refresh completes, retries what failed, and never starves
 **As a** user relying on the scored pool, **I want** the refresh to finish even when the machine reboots, **so that** the pool is never stranded on stale scores and a transient provider failure does not erase a model I was using.
 
@@ -219,6 +266,21 @@ Selection retains current members unless the run proved them hard-dead (gone, cr
 - [ ] Given a degraded page, When the refresh runs, Then sick providers only probe last; nothing is skipped or benched because of the page.
 - [ ] Given a degraded retry, When it runs, Then it probes only the current members first and scans fully only when one stops answering.
 - [ ] Given cooling slots, When `pool_status` renders, Then each shows its absolute expiry, plus the structural verdict, last refresh age, and status hint.
+
+### US-53: Reactive refreshes reuse recent scores instead of re-scanning
+**As a** user whose pool is mostly cooling, **I want** reactive refreshes to reuse a recent scan rather than re-probe the whole catalogue, **so that** recovery does not burn minutes and requests on an expensive scan that cannot find anything new.
+
+The full catalogue scan is the expensive part of a refresh. Recovery speed comes from the targeted cooldown probe and the canary (every 15 minutes), not from the scan, so a capacity- or degradation-triggered refresh with fresh scores can rebuild the pool from them. Scheduled, manual, and model-missing runs always scan; only capacity/degraded runs may reuse. A missing, invalid, future, or thin score file is treated as stale, and `0` disables the cache.
+
+**Story ID(s) for tests:** US-53
+**Acceptance criteria:**
+- [ ] Given a score file generated within the TTL (default 3h), When a capacity or degraded refresh runs, Then the scorer is not invoked and the pool is rebuilt from the cached scores.
+- [ ] Given a score file older than the TTL, When a capacity or degraded refresh runs, Then a full scan runs.
+- [ ] Given a fresh score file, When a scheduled, manual, or model-missing refresh runs, Then a full scan still runs, because membership correctness and explicit runs always scan.
+- [ ] Given a score file with a missing, invalid, or future `generatedAt`, When any refresh runs, Then it is treated as stale and a full scan runs.
+- [ ] Given a selection below the pool-size floor, When a reactive refresh runs, Then it is treated as stale and a full scan runs.
+- [ ] Given a TTL of `0` (or `LACODE_SCORES_TTL_MS=0`), When a reactive refresh runs, Then the cache is disabled and a full scan runs.
+- [ ] Given a skip, When the pool is rendered, Then pool.txt is written only if the rendered text differs, so a skip never churns the file or lies about freshness.
 
 ---
 
@@ -699,7 +761,7 @@ CLI display helpers add color, symbols, progress bars, and humanized units for i
 - [ ] Given staged and unstaged files, When the agent reports approval, Then it reads the index and reports staged files as approved and everything else as not approved, it does not ask whether pre-staged files count as approved, and it does not stage without explicit user request/approval.
 - [ ] Given an active review, When the agent responds, Then it automatically updates the session todo list with the current plan and ends the response with a single `Next step:` line.
 - [ ] Given the `review` agent's `bash` permission, When it is inspected, Then the table allows only the listed read-only commands and asks for `git add` (soft-prohibited; staging happens only with explicit user approval); it asks for other commands including commit/push/reset/checkout/stash/clean and unlisted commands (including `git diff > f`, `git diff --output=f`, `sort -o f`, `uniq a b`); the prompt's `comm`/`printf` coverage check is allowed (neither denied nor asked).
-- [ ] Given the `review` agent's `task` permission, When it is inspected, Then it allows spawning subagents but gates `basic` and `expert` with `ask` (`{ "*": "allow", basic: "ask", expert: "ask" }`, kept as an object so the paid-reserve gate can append `<base>-paid: "ask"`); costly subagents (expert/basic, paid reserve, browser automation) require explicit approval (`ask`), not a prompt-only gate.
+- [ ] Given the `review` agent's `task` permission, When it is inspected, Then it allows spawning subagents but gates `basic` and `expert` with `ask` (`{ "*": "allow", basic: "ask", expert: "ask" }`, kept as an object so the paid-reserve variants can be appended); the paid reserve appends `<base>-paid`/`<base>-paid2` with `allow` (it is cash-budget-gated, not dialog-gated), while costly subagents (`expert`/`basic`) require explicit approval (`ask`).
 - [ ] Given the full shipped agent set including `review`, When `verifyWriterRule` runs for any project root, Then no agent is a second writer.
 - [ ] Given a user-defined `review` agent, When the config hook injects the rest of the set, Then the user's `review` is kept byte-identical (US-16).
 - [ ] Given `enabled:false`, When the config hook runs, Then no `review` agent is injected (US-17).
@@ -731,6 +793,10 @@ table was filled in.
 | US-39 | B | `tests/stories/l-pool-refresh.test.mjs` |
 | US-40 | B | `tests/stories/l-pool-refresh.test.mjs`, `tests/refresh-pool-test.mjs`, `tests/provider-status-test.mjs` |
 | US-41 | B | `tests/stories/l-pool-refresh.test.mjs`, `tests/pool-selection-test.mjs`, `tests/refresh-pool-test.mjs`, `tests/pool-shared-test.mjs`, `tests/provider-status-test.mjs` |
+| US-51 | B | `tests/pool-cross-protocol-test.mjs` |
+| US-52 | B | `tests/pool-standby-test.mjs` |
+| US-53 | B | `tests/stories/l-pool-refresh.test.mjs` |
+| US-54 | B | `tests/pool-standby-test.mjs` |
 | US-8 | C | `tests/stories/c-hang-recovery.test.mjs`, `tests/pool-hang-test.mjs` |
 | US-9 | C | `tests/stories/c-hang-recovery.test.mjs`, `tests/pool-hang-test.mjs`, `tests/pool-shared-test.mjs` |
 | US-10 | C | `tests/stories/c-hang-recovery.test.mjs`, `tests/pool-hang-test.mjs`, `tests/pool-timer-test.mjs` |
@@ -770,6 +836,6 @@ The root-level suites under `tests/` are unit-style; the `tests/stories/` suites
 the behavioural layer, written one epic per file with every test name carrying
 its story id. Run everything with `npm test`.
 
-47/47 stories covered by 454 test case(s); thinnest story has 1.
+51/51 stories covered by 488 test case(s); thinnest story has 1.
 No story is untested. The scan covers the `tests/stories/` suites and the root-level
 `tests/*-test.mjs` suites.

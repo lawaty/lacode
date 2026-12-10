@@ -42,8 +42,13 @@ export function requestQuickRefresh(deps: {
   env?: NodeJS.ProcessEnv
   spawn?: typeof spawn
   resolve?: typeof resolveRefreshScript
+  reason?: string
 }): { spawned: boolean; reason: string } {
   const env = deps.env ?? process.env
+  // Provenance for the refresh script: model-missing must always scan; capacity
+  // may reuse fresh scores. Defaulting to model-missing preserves the original
+  // call sites' behavior.
+  const trigger = deps.reason ?? "model-missing"
   if (env.NODE_TEST_CONTEXT !== undefined || env[QUICK_REFRESH_NO_AUTO_ENV] === "1") {
     return { spawned: false, reason: "test-or-disabled" }
   }
@@ -62,13 +67,13 @@ export function requestQuickRefresh(deps: {
 
   try {
     mkdirSync(deps.dir, { recursive: true })
-    writeFileSync(stampPath, JSON.stringify({ at: now, reason: "model-missing" }))
+    writeFileSync(stampPath, JSON.stringify({ at: now, reason: trigger }))
   } catch {
     // best-effort stamp write
   }
 
   try {
-    const child = (deps.spawn ?? spawn)(process.execPath, [script, "--max", "20", "--no-retry"], {
+    const child = (deps.spawn ?? spawn)(process.execPath, [script, "--max", "20", "--no-retry", "--reason", trigger], {
       detached: true,
       stdio: "ignore",
       env,

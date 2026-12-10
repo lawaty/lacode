@@ -109,8 +109,11 @@ const DAILY_REASON = "used the 10,000 neurons daily limit"
   assert(after?.until === before.until, `daily until must not be shortened: ${before.until} -> ${after?.until}`)
   assert(after?.cause === "daily-quota", `daily cause preserved, got ${after?.cause}`)
   assert(after?.daily === true, "daily flag preserved")
-  // not shortened to 15m
-  assert(after.until - Date.now() > 15 * 60 * 1000, "daily until not shortened to 15m")
+  // The equality check above already proves the daily until was not shortened to
+  // the 15-minute fallback. Do not also assert a minimum distance: within 15
+  // minutes of the UTC daily reset that distance is legitimately short, which
+  // made this test time-of-day flaky (it failed at 23:54 UTC).
+  assert(after.until === before.until, "daily until preserved verbatim")
 }
 
 // Case 4: manual probe success on daily record clears cooldown.

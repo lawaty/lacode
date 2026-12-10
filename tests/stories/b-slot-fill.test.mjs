@@ -298,27 +298,27 @@ test("[US-5] a paid last-resort slot is never used for normal routing or overflo
 test("[US-5] a paid last-resort slot is used only when every free slot is unusable", async () => {
   const { hooks, cfg } = await bootPool(paidSlots, "paid-only-when-empty", { paidReserve: true })
   assert.equal(cfg.agent["explore-paid"].model, "paid/x", "the paid variant is bound to the reserve model")
-  // Permission "ask" is appended LAST so it wins in last-match-wins task tables (gates native approval dialog).
+  // Paid variants are auto-allowed; the gate is the hourly cap, not a dialog.
   const taskPerm = cfg.agent["build"].permission.task
-  assert.equal(taskPerm["explore-paid"], "ask", "the native approval permission is wired")
+  assert.equal(taskPerm["explore-paid"], "allow", "the paid variant is auto-allowed")
   const keys = Object.keys(taskPerm)
-  const firstPaid = keys.findIndex((k) => k.endsWith("-paid"))
-  assert.ok(firstPaid >= 0, "a -paid permission entry must exist")
-  assert.ok(keys.slice(firstPaid).every((k) => k.endsWith("-paid")), "all -paid permission entries must be appended as the trailing block (last-match-wins)")
-  assert.equal(keys.at(-1)?.endsWith("-paid"), true, "the last task permission key must be a -paid entry (last-match-wins)")
+  const firstPaid = keys.findIndex((k) => /-paid\d*$/.test(k))
+  assert.ok(firstPaid >= 0, "a paid permission entry must exist")
+  assert.ok(keys.slice(firstPaid).every((k) => /-paid\d*$/.test(k)), "all paid permission entries must be the trailing block (last-match-wins)")
+  assert.match(keys.at(-1) ?? "", /-paid\d*$/, "the last task permission key must be a paid entry (last-match-wins)")
   await coolAll(hooks, [["free", "a"], ["free", "b"]])
   assert.equal(await spawnExplore(hooks, "paid-now"), "explore-paid", "the reserve is the last resort")
   await hooks.dispose()
 })
 
-test("[US-5] a paid last-resort slot is inert when the paid mode is off", async () => {
-  const { hooks, cfg } = await bootPool(paidSlots, "paid-off", { paidReserve: false })
-  assert.equal(cfg.agent["explore-paid"], undefined, "no paid variant is created when the mode is off")
+test("[US-5] a paid last-resort slot is inert when the cap is zero", async () => {
+  const { hooks, cfg } = await bootPool(paidSlots, "paid-off", { paidReserve: 0 })
+  assert.ok(cfg.agent["explore-paid"], "the paid variant stays warm even when disabled")
   await coolAll(hooks, [["free", "a"], ["free", "b"]])
   await assert.rejects(
     () => spawnExplore(hooks, "paid-off-now"),
-    /no slots to route to/i,
-    "a stale reserve line must not route when the mode is off",
+    /paid reserve is disabled/i,
+    "cap 0 must refuse the paid tier",
   )
   await hooks.dispose()
 })

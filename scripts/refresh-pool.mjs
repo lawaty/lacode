@@ -18,13 +18,12 @@
 //
 // This file ships as source and must run with plain `node` (ESM, no TS).
 
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import { execFileSync } from "node:child_process"
 import { createRequire } from "node:module"
 import { homedir, tmpdir, userInfo } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { parse as parseJsonc } from "jsonc-parser"
 import { c, createSpinner, isTTY, symbols } from "./cli-display.mjs"
 import { fetchProviderStatus, statusDeprioritizedProviders } from "./provider-status.mjs"
 import {
@@ -34,6 +33,7 @@ import {
   parsePoolSlots,
   poolStructureValid,
   providerOf,
+  selectStandbys,
 } from "./pool-selection.mjs"
 
 const HOME = homedir()
@@ -54,40 +54,6 @@ export function observedExclusions(home = HOME, now = Date.now()) {
 }
 export const DEFAULT_SCORES_PATH = join(HOME, ".config", "lacode", "model-scores.json")
 export const DEFAULT_POOL_PATH = join(HOME, ".config", "lacode", "pool.txt")
-export const DEFAULT_OPENCODE_CONFIG = join(HOME, ".config", "opencode", "opencode.jsonc")
-export const DEFAULT_OPENCODE_CONFIG_JSON = join(HOME, ".config", "opencode", "opencode.json")
-
-/**
- * Whether the paid last-resort mode is enabled.
- *
- * Read from the GLOBAL opencode config's plugin tuple (the systemd writer has no
- * project context). Fail-closed FALSE: a missing/unreadable/malformed file, or
- * an absent/false `paidReserve`, writes no paid line at all.
- */
-export function readPaidReserve(paths = [DEFAULT_OPENCODE_CONFIG, DEFAULT_OPENCODE_CONFIG_JSON]) {
-  for (const path of paths) {
-    try {
-      const errors = []
-      const cfg = parseJsonc(readFileSync(path, "utf8"), errors, { allowTrailingComma: true })
-      if (errors.length > 0) {
-        console.error(`paid reserve: ignoring malformed config ${path} (JSONC parse errors); paid reserve stays off`)
-        return false
-      }
-      const plugins = Array.isArray(cfg?.plugin) ? cfg.plugin : []
-      for (const entry of plugins) {
-        if (Array.isArray(entry)) {
-          const opts = entry[1]
-          if (opts && typeof opts === "object" && opts.paidReserve === true) return true
-        } else if (entry && typeof entry === "object" && entry.paidReserve === true) {
-          return true
-        }
-      }
-    } catch {
-      /* missing/unreadable -> off */
-    }
-  }
-  return false
-}
 export const SYSTEMD_USER_DIR = (home = HOME) => join(home, ".config", "systemd", "user")
 export const STABLE_LIB_DIR = (home = HOME) => join(home, ".local", "lib", "lacode")
 export const STABLE_SCRIPT = (home = HOME) => join(STABLE_LIB_DIR(home), "refresh-pool.mjs")
@@ -208,13 +174,39 @@ function withRefreshComment(headerLines, comment) {
   return [...kept, comment]
 }
 
-function formatGeneratedLine(model, weight, bucket, context, ceiling) {
+function formatGeneratedLine(model, weight, bucket, context, ceiling, paidInput, paidOutput) {
   const parts = [String(model), String(weight)]
   // A ceiling equal to the weight is the default (one pass), so it is not printed.
   if (Number.isFinite(Number(ceiling)) && Number(ceiling) > Number(weight)) parts.push(`ceil:${Math.round(Number(ceiling))}`)
   if (context != null && Number.isFinite(Number(context))) parts.push(`c:${Math.round(Number(context))}`)
   if (bucket) parts.push(`b:${bucket}`)
+  // Paid-reserve price (per 1M tokens) travels with the line so the runtime can
+  // charge the cash budget without reading model-scores.json.
+  if (Number.isFinite(Number(paidInput))) parts.push(`in:${Number(paidInput)}`)
+  if (Number.isFinite(Number(paidOutput))) parts.push(`out:${Number(paidOutput)}`)
   return parts.join("  ")
+}
+
+/**
+ * The standby section of the current pool, verbatim (marker included), stopping
+ * before the paid last-resort lines (which are regenerated from scores).
+ *
+ * Standbys are static capacity that the scan does not select, so a rewrite must
+ * carry them forward or a scheduled refresh would silently delete the whole
+ * standby tier.
+ */
+function extractStandbyBlock(text) {
+  const lines = String(text ?? "").split(/\r?\n/)
+  const start = lines.findIndex((line) => /^(?:#\s*-*\s*standby(?:\s+slots)?\s*-*|\[standby\])$/i.test(line.trim()))
+  if (start < 0) return []
+  const block = []
+  for (let i = start; i < lines.length; i++) {
+    const line = lines[i]
+    if (/(?:^|\s)lastresort(?:\s|$)/i.test(line)) break
+    block.push(line)
+  }
+  while (block.length > 0 && String(block[block.length - 1]).trim() === "") block.pop()
+  return block
 }
 
 /**
@@ -250,18 +242,40 @@ export function buildPool(input) {
     warnings.push(`excluded ${excluded.size} observed hard-failure model(s): ${[...excluded].join(", ")}`)
   }
   const { header } = splitHeaderAndSlots(input?.currentPoolText ?? "")
+  const existingStandby = extractStandbyBlock(input?.currentPoolText ?? "")
   const outSlots = selection.map((entry) => formatGeneratedLine(entry.model, entry.weight, entry.bucket, entry.context, ceilingOf(entry)))
-  // A paid last-resort line is written only when the feature is enabled AND the
-  // scorer found an eligible cheapest model. It is never part of `selection`.
-  const winner = input?.paidReserve === true ? scores?.paidReserve?.winner : undefined
-  const reserve =
-    winner && typeof winner.model === "string" && winner.model.includes("/")
-      ? [`${formatGeneratedLine(winner.model, 2, undefined, winner.context, undefined)}  lastresort`]
+  // Paid last resort: up to two lines, after the standby block. Never part of
+  // `selection`. Always written when the scan found winners so the tier stays
+  // warm; `paidReserve` (the hourly cap) is a runtime gate, 0 = disabled.
+  const paidWinners = (Array.isArray(scores?.paidReserve?.winners)
+    ? scores.paidReserve.winners
+    : scores?.paidReserve?.winner
+      ? [scores.paidReserve.winner]
+      : [])
+    .filter((winner) => winner && typeof winner.model === "string" && winner.model.includes("/"))
+    .slice(0, 2)
+  const reserve = paidWinners.map((winner) => `${formatGeneratedLine(winner.model, 2, undefined, winner.context, undefined, winner.input, winner.output)}  lastresort`)
+  // Populate the standby tier from the scan, excluding the primaries and paid
+  // models. A scan that yields fewer standbys than the current file keeps the
+  // current block (never shrink on a degraded scan), mirroring US-41.
+  const excludeStandby = new Set([...selection.map((entry) => entry.model), ...paidWinners.map((winner) => winner.model)])
+  const computedStandby = selectStandbys(scores, { exclude: excludeStandby })
+  const computedBlock =
+    computedStandby.length > 0
+      ? ["# --- standby ---", ...computedStandby.map((entry) => formatGeneratedLine(entry.model, 1, undefined, entry.context, undefined))]
       : []
+  const standbyBlock = computedBlock.length >= existingStandby.length ? computedBlock : existingStandby
   const goMode = parsePoolSlots(outSlots.join("\n")).some((slot) => providerOf(slot.model) === "opencode-go")
   const comment = refreshComment(input?.now ?? new Date(), scores.generatedAt, goMode)
   const outHeader = withRefreshComment(header, comment)
-  const text = [...outHeader, "", ...outSlots, ...(reserve.length > 0 ? ["", ...reserve] : []), ""].join("\n")
+  const text = [
+    ...outHeader,
+    "",
+    ...outSlots,
+    ...(standbyBlock.length > 0 ? ["", ...standbyBlock] : []),
+    ...(reserve.length > 0 ? ["", ...reserve] : []),
+    "",
+  ].join("\n")
   return {
     text,
     slots: outSlots,
@@ -354,7 +368,7 @@ function runCanary({ currentPoolText, scorerArgs, max, printOnly = false, models
  * Count the usable model slots in a pool.txt text (comments and blanks ignored).
  */
 export function poolSlotCount(text) {
-  return parsePoolSlots(text).filter((slot) => !slot.lastResort).length
+  return parsePoolSlots(text).filter((slot) => !slot.lastResort && !slot.standby).length
 }
 
 /**
@@ -370,6 +384,49 @@ export const SCAN_BENCH_REASON = "scan-kept"
 export const SCAN_BENCH_WINDOW_MS = 15 * 60 * 1000
 export const scanBenchDir = (home = HOME) => join(home, ".local", "share", "opencode", "agent-pool")
 export const scanBenchFile = (model) => `limit.${String(model).replace(/[^a-zA-Z0-9._-]/g, "__")}.json`
+
+/**
+ * Quarantine files written by the runtime (trigger 2). The refresh is the only
+ * clearer: it probes each model and deletes the file when the model answers, so
+ * a model that recovered is re-admitted and one that did not stays out until the
+ * next cycle. The plugin is still the only writer.
+ */
+export function quarantineEntries(dir = scanBenchDir()) {
+  let entries
+  try {
+    entries = readdirSync(dir)
+  } catch {
+    return []
+  }
+  const out = []
+  for (const name of entries) {
+    if (!name.startsWith("quarantine.") || !name.endsWith(".json")) continue
+    const path = join(dir, name)
+    try {
+      const rec = JSON.parse(readFileSync(path, "utf8"))
+      if (rec && typeof rec.model === "string" && rec.model.includes("/")) out.push({ model: rec.model, path })
+    } catch {
+      /* an unreadable record is left for the runtime to rebuild */
+    }
+  }
+  return out
+}
+
+/** Delete the quarantine file for every model that answered. Pure decision + unlink. */
+export function clearAnsweredQuarantine(entries, answered, printOnly = false) {
+  const cleared = []
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (!answered || typeof answered.has !== "function" || !answered.has(entry.model)) continue
+    cleared.push(entry.model)
+    if (printOnly) continue
+    try {
+      unlinkSync(entry.path)
+    } catch {
+      /* another process cleared it first */
+    }
+  }
+  return cleared
+}
 
 /** Pool members that currently carry a cooling record. A recheck probes only
  * these: probing a healthy member would spend a working model for nothing.
@@ -488,8 +545,8 @@ export function shouldKeepPool({ currentPoolText, newSlots }) {
   // the pool (present now or being introduced); a provider-neutral pool validates
   // generically and must not be refused forever for being below the Go size.
   const goMode =
-    parsePoolSlots(currentPoolText).some((slot) => !slot.lastResort && providerOf(slot.model) === "opencode-go") ||
-    parsePoolSlots(proposedText).some((slot) => !slot.lastResort && providerOf(slot.model) === "opencode-go")
+    parsePoolSlots(currentPoolText).some((slot) => !slot.lastResort && !slot.standby && providerOf(slot.model) === "opencode-go") ||
+    parsePoolSlots(proposedText).some((slot) => !slot.lastResort && !slot.standby && providerOf(slot.model) === "opencode-go")
   const threshold = goMode ? Math.max(MIN_POOL_SLOTS, Math.floor(POOL_SIZE / 2)) : 1
   // Never write a structurally broken pool, whatever the previous one looked like.
   const newCheck = poolStructureValid(slots, { go: goMode })
@@ -501,7 +558,7 @@ export function shouldKeepPool({ currentPoolText, newSlots }) {
       reason: `new selection breaks the pool structure (${newCheck.problems.join("; ")}); keeping the previous pool`,
     }
   }
-  const newCount = parsePoolSlots(slots.join("\n")).filter((slot) => !slot.lastResort).length
+  const newCount = parsePoolSlots(slots.join("\n")).filter((slot) => !slot.lastResort && !slot.standby).length
   // A refresh may always grow a thin pool: falling below the half-contract floor
   // is only a reason to keep the old pool when the new one is not even larger.
   if (newCount >= threshold || newCount >= prev) return { keep: false, prev, threshold, reason: "" }
@@ -511,6 +568,48 @@ export function shouldKeepPool({ currentPoolText, newSlots }) {
     threshold,
     reason: `new selection has ${newCount} usable slot(s), below the keep threshold of ${threshold} (contract pool size ${POOL_SIZE}); refusing to shrink the pool`,
   }
+}
+
+/**
+ * Reuse a recent score file instead of re-probing the whole catalogue.
+ *
+ * The full scan is the expensive part of a refresh (time and requests against
+ * every provider). Recovery speed does NOT depend on it -- the plugin's own
+ * cooldown probe and this script's canary are the targeted, 15-minute paths --
+ * so a reactive refresh inside this window can safely rebuild from the cached
+ * selection. The 12-hour scheduled run and an explicit manual run are longer
+ * than any sane TTL and always scan; only reactive reasons (capacity/degraded)
+ * are allowed to skip.
+ *
+ * `0` disables the cache (always scan). A missing, invalid or future
+ * `generatedAt` is treated as stale on purpose: trusting bad metadata would
+ * freeze the catalogue silently, which is worse than one extra scan.
+ */
+export const SCORES_TTL_MS = 3 * 60 * 60 * 1000
+const SCORES_FUTURE_SKEW_MS = 5 * 60 * 1000
+
+export function scoresFresh(scores, now = Date.now(), ttlMs = SCORES_TTL_MS) {
+  if (!(ttlMs > 0)) return false
+  const at = Date.parse(scores?.generatedAt ?? "")
+  if (!Number.isFinite(at)) return false
+  if (at > now + SCORES_FUTURE_SKEW_MS) return false
+  if (now - at > ttlMs) return false
+  // A degenerate or partial run must not be protected by the cache.
+  return (Array.isArray(scores?.selection) ? scores.selection.length : 0) >= MIN_POOL_SLOTS
+}
+
+/**
+ * Whether a refresh invocation should run the expensive full scan.
+ *
+ * `reason` is the provenance: "scheduled" and "manual" (and "model-missing",
+ * a membership-correctness trigger) always scan; only "capacity" and
+ * "degraded" may reuse fresh scores. The canary/degraded path already probes
+ * only the cooling members and never full-scans, so it is covered by the same
+ * rule.
+ */
+export function refreshPlan({ scores, now = Date.now(), ttlMs = SCORES_TTL_MS, reason = "manual" } = {}) {
+  const skipAllowed = reason === "capacity" || reason === "degraded"
+  return { scan: !skipAllowed || !scoresFresh(scores, now, ttlMs) }
 }
 
 /**
@@ -773,6 +872,11 @@ function usage() {
   --retry-jitter <seconds>    add random jitter in [0, N] seconds to retry cadence (clamped to 0..3600, default 0)
   --scores PATH     scores file (default: ${DEFAULT_SCORES_PATH})
   --pool PATH       pool file to read/compare/write (default: ${DEFAULT_POOL_PATH})
+  --reason NAME     why this run was started (scheduled/manual/model-missing/
+                    capacity/degraded). Only capacity/degraded may reuse fresh
+                    scores; the rest always scan.
+  --ttl MS          reuse a score file younger than this in ms for reactive runs
+                    (default \${SCORES_TTL_MS}, env LACODE_SCORES_TTL_MS; 0 disables)
   --force-write   write the new selection even when the fail-closed guard would
                     keep the previous pool (human override for a changed catalogue)
   -h, --help        this message
@@ -829,6 +933,10 @@ async function main() {
   phaseHeading("Refreshing pool")
   const currentPoolText = readTextFile(poolPath)
   const canary = argv.includes("--canary")
+  const reason = value("--reason", canary ? "degraded" : "manual")
+  const ttlRaw = value("--ttl", process.env.LACODE_SCORES_TTL_MS ?? String(SCORES_TTL_MS))
+  const ttlParsed = Number(ttlRaw)
+  const ttlMs = Number.isFinite(ttlParsed) ? Math.max(0, ttlParsed) : SCORES_TTL_MS
   let canaryStands = false
   let canaryAttempts = 1
 
@@ -858,11 +966,61 @@ async function main() {
 
   const runFullScan = () => runScorer(max, scorerArgs, printOnly)
 
+  // Trigger-2 retry: probe quarantined models on EVERY invocation, including a
+  // TTL-skipped or canary-only run. Answered -> delete the file (the runtime's
+  // snapshot rebuild re-admits it); failed -> leave it for the next cycle.
+  const retryQuarantine = () => {
+    if (printOnly) return
+    const entries = quarantineEntries()
+    if (entries.length === 0) return
+    const models = entries.map((entry) => entry.model)
+    const tmp = join(tmpdir(), `lacode-quarantine-${process.pid}.json`)
+    try {
+      runScorer(Math.max(max, models.length), [...scorerArgs, "--probe-models", models.join(","), "--out", tmp], false)
+      const payload = JSON.parse(readFileSync(tmp, "utf8"))
+      const answered = new Set()
+      for (const entry of payload?.providers ?? []) {
+        for (const row of entry?.rows ?? []) if (row?.model && row?.ok === true) answered.add(row.model)
+      }
+      const cleared = clearAnsweredQuarantine(entries, answered, false)
+      if (cleared.length > 0) console.log(c.green(`cleared quarantine for ${cleared.join(", ")}`))
+    } catch (error) {
+      console.error(c.yellow(`quarantine retry skipped: ${String(error?.message ?? error)}`))
+    } finally {
+      try {
+        rmSync(tmp, { force: true })
+      } catch {
+        /* best effort */
+      }
+    }
+  }
+
+  // Reactive runs (capacity/degraded) may reuse a recent score file instead of
+  // re-probing the whole catalogue. The 12-hour timer and a manual run default
+  // to `manual`/`scheduled`, which always scan. The skip still rebuilds pool.txt
+  // from the cached scores below (write-on-diff), so it never no-ops.
+  let skipScan = false
+  if (!fromScores && !canary) {
+    let cached
+    try {
+      cached = readJsonFile(scoresPath)
+    } catch {
+      cached = undefined
+    }
+    if (cached && !refreshPlan({ scores: cached, now: Date.now(), ttlMs, reason }).scan) {
+      skipScan = true
+      const ageMin = Math.round((Date.now() - Date.parse(cached.generatedAt)) / 60000)
+      console.log(c.green(`skip scan: scores are ${ageMin}m old (ttl ${Math.round(ttlMs / 60000)}m, reason ${reason})`))
+    }
+  }
+
   if (!fromScores) {
     try {
       if (canary) {
         phaseHeading("Running canary")
         canaryStands = runCanary({ currentPoolText, scorerArgs, max, printOnly, models: coolingPoolMembers(currentPoolText) })
+      } else if (skipScan) {
+        phaseHeading("Reusing recent scores")
       } else {
         phaseHeading("Full model scan")
         runFullScan()
@@ -884,6 +1042,8 @@ async function main() {
     }
   }
 
+  retryQuarantine()
+
   phaseHeading("Rebuilding pool from scores")
   let scores
   try {
@@ -896,7 +1056,7 @@ async function main() {
 
   let built
   try {
-    built = buildPool({ scores, currentPoolText, now: new Date(), paidReserve: readPaidReserve(), excludedModels: observedExclusions() })
+    built = buildPool({ scores, currentPoolText, now: new Date(), excludedModels: observedExclusions() })
   } catch (error) {
     console.error(c.red(`refresh refused (fail closed): ${String(error?.message ?? error)}`))
     if (!printOnly && !noRetry) {

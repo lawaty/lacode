@@ -192,6 +192,49 @@ const rowsOf = (providers) =>
 
 export const providerOf = (model) => String(model ?? "").split("/")[0]
 
+/**
+ * Standby candidates: scored, non-primary models used only to replace primary
+ * capacity a trigger took offline. Caps are separate from the primary selection
+ * (up to `perProviderCap` per non-zen provider, `zenCap` opencode models) so a
+ * provider already holding two primaries can still donate standbys. Weight 1,
+ * no ceilings, ordered by score.
+ */
+export function selectStandbys(
+  scores,
+  { exclude = new Set(), perProviderCap = 2, zenCap = 1, limit = 20, minScore = MIN_SCORE, minContext = MIN_CONTEXT } = {},
+) {
+  const rows = []
+  for (const provider of Array.isArray(scores?.providers) ? scores.providers : []) {
+    for (const row of Array.isArray(provider?.rows) ? provider.rows : []) {
+      if (!row || row.ok !== true || typeof row.model !== "string" || !row.model.includes("/")) continue
+      const score = Number(row.score)
+      if (!Number.isFinite(score) || score < minScore) continue
+      const context = Number(row.context ?? 0)
+      if (context < minContext) continue
+      if (exclude.has(row.model)) continue
+      rows.push({ model: row.model, score, context: row.context ?? null })
+    }
+  }
+  rows.sort((a, b) => b.score - a.score || a.model.localeCompare(b.model))
+  const perProvider = new Map()
+  const out = []
+  let zen = 0
+  for (const row of rows) {
+    if (out.length >= limit) break
+    const provider = providerOf(row.model)
+    if (provider === "opencode") {
+      if (zen >= zenCap) continue
+      zen++
+    } else {
+      const n = perProvider.get(provider) ?? 0
+      if (n >= perProviderCap) continue
+      perProvider.set(provider, n + 1)
+    }
+    out.push({ model: row.model, weight: 1, context: row.context })
+  }
+  return out
+}
+
 // Which providers spend ONE shared quota window across their free models.
 // `opencode` (Zen) is the known case: every free model draws from the same free
 // bucket, which is why the primary selector tags it `b:opencode`. `opencode-go`
@@ -241,9 +284,16 @@ export function parsePoolDirectives(text) {
 // The list is ONE ordered table: a later slot is the implicit fallback for the
 // ones before it and is used only when every earlier usable slot is at its
 // weight. A legacy `# --- fallback ---` marker is just a comment and is ignored.
+const STANDBY_MARKER = /^(?:#\s*-*\s*standby(?:\s+slots)?\s*-*|\[standby\])$/i
+
 export function parsePoolSlots(text) {
   const out = []
+  let inStandby = false
   for (const line of String(text ?? "").split(/\r?\n/)) {
+    if (STANDBY_MARKER.test(line.trim())) {
+      inStandby = true
+      continue
+    }
     const code = line.split("#")[0].trim()
     if (!code || !code.includes("/")) continue
     const [model, weight] = code.split(/\s+/)
@@ -259,6 +309,7 @@ export function parsePoolSlots(text) {
       ...(bucket ? { bucket } : {}),
       context: context ? Number(context) : null,
       ...(lastResort ? { lastResort: true } : {}),
+      ...(inStandby ? { standby: true } : {}),
     })
   }
   return out
@@ -286,7 +337,8 @@ export function poolStructureValid(slots, options = {}) {
     weight: Number(entry?.weight) || 0,
     bucket: entry?.bucket,
     lastResort: entry?.lastResort === true,
-  })).filter((entry) => entry.model.includes("/") && !entry.lastResort)
+    standby: entry?.standby === true,
+  })).filter((entry) => entry.model.includes("/") && !entry.lastResort && !entry.standby)
   if (!go) {
     if (lines.length === 0) problems.push("no slots")
     return { valid: lines.length > 0, problems, count: lines.length }
@@ -377,7 +429,7 @@ export function selectPool({
   const currentByModel = new Map(rows.map((row) => [row.model, row]))
   // A paid last-resort line is preserved/rewritten separately by the writer; it
   // is never part of the free selection or its retention.
-  const freeCurrentSlots = (Array.isArray(currentSlots) ? currentSlots : []).filter((slot) => !slot?.lastResort)
+  const freeCurrentSlots = (Array.isArray(currentSlots) ? currentSlots : []).filter((slot) => !slot?.lastResort && !slot?.standby)
   // A ceiling is the slot's hard concurrency cap (max parallel sessions). It is
   // carried from the current pool through the report so a refresh never silently
   // drops it; only a ceiling that still fits the slot's weight is kept.
@@ -530,7 +582,7 @@ export function selectPool({
   const retainedMiddle = []
   let retainedTail = null
   for (const slot of Array.isArray(currentSlots) ? currentSlots : []) {
-    if (slot?.lastResort) continue
+    if (slot?.lastResort || slot?.standby) continue
     const model = String(slot?.model ?? "")
     if (!shouldRetain(model)) continue
     const weight = Number(slot?.weight)

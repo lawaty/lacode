@@ -298,7 +298,12 @@ export function paidReserveCandidate(provider = RESERVE_PROVIDER, now = Date.now
     }))
     .sort((a, b) => a.blended - b.blended || b.release.localeCompare(a.release) || a.model.localeCompare(b.model))
   if (rows.length === 0) return null
-  return { winner: { ...rows[0], computedAt: new Date(now).toISOString() }, top: rows.slice(0, 3) }
+  const computedAt = new Date(now).toISOString()
+  return {
+    winner: { ...rows[0], computedAt },
+    winners: rows.slice(0, 2).map((row) => ({ ...row, computedAt })),
+    top: rows.slice(0, 3),
+  }
 }
 
 function freeModelsAll() {

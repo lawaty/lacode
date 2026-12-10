@@ -9,7 +9,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
-import { applyScanBench, buildPool, bumpCanaryAttempts, canaryBackoffSeconds, canaryRetryFile, computeScanBench, coolingPoolMembers, degradedRetryDelay, degradedRetryPlan, observedExclusions, poolSlotCount, readCanaryAttempts, readPaidReserve, renderTimerUnits, resetCanaryAttempts, scanBenchFile, scheduleRetry, scheduleRetrySoon, shouldKeepPool, updateCanaryAttempts } from "../scripts/refresh-pool.mjs"
+import { applyScanBench, buildPool, bumpCanaryAttempts, canaryBackoffSeconds, canaryRetryFile, computeScanBench, coolingPoolMembers, degradedRetryDelay, degradedRetryPlan, observedExclusions, poolSlotCount, readCanaryAttempts, renderTimerUnits, resetCanaryAttempts, scanBenchFile, scheduleRetry, scheduleRetrySoon, shouldKeepPool, updateCanaryAttempts } from "../scripts/refresh-pool.mjs"
 
 const NOW = new Date("2026-11-06T12:00:00.000Z")
 const GENERATED = "2026-11-06T03:41:14.089Z"
@@ -115,22 +115,23 @@ const RESERVE_WINNER = {
   computedAt: "2026-12-05T00:00:00.000Z",
 }
 
-test("buildPool writes the paid reserve only when enabled", () => {
-  const scores = makeScores({ paidReserve: { winner: RESERVE_WINNER } })
-  const off = buildPool({ scores, currentPoolText: CURRENT_POOL, now: NOW })
-  assert.deepEqual(off.reserve, [])
-  assert.ok(!off.text.includes("lastresort"))
-
-  const on = buildPool({ scores, currentPoolText: CURRENT_POOL, now: NOW, paidReserve: true })
-  assert.deepEqual(on.reserve, ["opencode-go/paid  2  c:1048576  lastresort"])
-  assert.ok(on.text.trimEnd().endsWith("lastresort"))
+test("buildPool always keeps the paid winners warm (two lines, after standbys)", () => {
+  const scores = makeScores({
+    paidReserve: { winners: [RESERVE_WINNER, { ...RESERVE_WINNER, model: "opencode-go/paid2" }] },
+  })
+  const built = buildPool({ scores, currentPoolText: CURRENT_POOL, now: NOW })
+  assert.deepEqual(built.reserve, [
+    "opencode-go/paid  2  c:1048576  in:0.1  out:0.2  lastresort",
+    "opencode-go/paid2  2  c:1048576  in:0.1  out:0.2  lastresort",
+  ])
+  assert.ok(built.text.trimEnd().endsWith("lastresort"))
 })
 
 test("buildPool rewires the paid reserve when the winner changes", () => {
   const current = `${CURRENT_POOL}\nopencode-go/old  2  c:1048576  lastresort\n`
   const scores = makeScores({ paidReserve: { winner: RESERVE_WINNER } })
-  const built = buildPool({ scores, currentPoolText: current, now: NOW, paidReserve: true })
-  assert.deepEqual(built.reserve, ["opencode-go/paid  2  c:1048576  lastresort"])
+  const built = buildPool({ scores, currentPoolText: current, now: NOW })
+  assert.deepEqual(built.reserve, ["opencode-go/paid  2  c:1048576  in:0.1  out:0.2  lastresort"])
   assert.ok(!built.text.includes("opencode-go/old"), "the stale reserve line is replaced")
 })
 
@@ -144,35 +145,8 @@ test("poolSlotCount and shouldKeepPool ignore the paid reserve", () => {
   )
 })
 
-test("readPaidReserve is fail-closed and reads the plugin option", () => {
-  const dir = mkdtempSync(join(tmpdir(), "lacode-paid-"))
-  const on = join(dir, "on.jsonc")
-  const off = join(dir, "off.jsonc")
-  const stringTrue = join(dir, "string-true.jsonc")
-  const numberOne = join(dir, "number-one.jsonc")
-  const malformed = join(dir, "malformed.jsonc")
-  const topLevel = join(dir, "top-level.jsonc")
-  const recoveredWithErrors = join(dir, "recovered-with-errors.jsonc")
-  writeFileSync(on, '{ "plugin": [["file:///x/dist/index.js", { "paidReserve": true }]] }')
-  writeFileSync(off, '{ "plugin": [["file:///x/dist/index.js", { }]] }')
-  // fail-closed hardening: wrong type, malformed JSONC, and wrong placement must not enable the reserve
-  writeFileSync(stringTrue, '{ "plugin": [["file:///x/dist/index.js", { "paidReserve": "true" }]] }')
-  writeFileSync(numberOne, '{ "plugin": [["file:///x/dist/index.js", { "paidReserve": 1 }]] }')
-  // Deliberately broken JSONC (unbalanced/unparseable structure) — must fail closed.
-  writeFileSync(malformed, '{"plugin": [}')
-  writeFileSync(topLevel, '{ "paidReserve": true, "plugin": [["file:///x/dist/index.js", { }]] }')
-  // Recoverable value but with syntax errors (triple comma) — must fail closed.
-  writeFileSync(recoveredWithErrors, '{"plugin": [ { "paidReserve": true,,, }')
-  assert.equal(readPaidReserve([on]), true)
-  assert.equal(readPaidReserve([off]), false)
-  assert.equal(readPaidReserve([join(dir, "missing.jsonc")]), false)
-  assert.equal(readPaidReserve([stringTrue]), false, "string true must not enable paid reserve")
-  assert.equal(readPaidReserve([numberOne]), false, "numeric 1 must not enable paid reserve")
-  assert.equal(readPaidReserve([malformed]), false, "malformed JSONC must fail closed")
-  assert.equal(readPaidReserve([topLevel]), false, "top-level paidReserve must not enable paid reserve")
-  assert.equal(readPaidReserve([recoveredWithErrors]), false, "recoverable-with-errors JSONC must fail closed")
-  rmSync(dir, { recursive: true, force: true })
-})
+// `readPaidReserve` was removed: paidReserve is now a numeric runtime cap (0
+// disables), and the writer always keeps the paid lines warm.
 
 test("buildPool writes the scorer selection in order", () => {
   const { text, slots, chosen, warnings } = buildPool({

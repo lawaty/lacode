@@ -46,16 +46,19 @@ publishes a per-model window, and `openrouter` is treated as per-model too (the
 user's asserted assumption — flip `PER_MODEL_PROVIDERS` if that turns out to be
 shared), so neither is capped.
 
-### Paid last resort (off by default)
+### Paid last resort (cash budget)
 
-`paidReserve` (plugin option, default `false`) enables one paid emergency slot.
-When on, the 12h refresh writes the cheapest eligible paid opencode-go model
-(blended input+output per 1M, contributor models included) as a weight-2
-`lastresort` slot, and **rewrites it automatically** when a cheaper model appears
-or the current cheapest changes. It is consulted only when **zero free slots are
-routable** — never for capacity overflow — and only after opencode's native task
-permission dialog is accepted. Turning the option off removes the line at the next
-refresh and makes an already-written line inert immediately.
+`paidReserve` (plugin option) is a **number of cents per paid slot per rolling
+hour**. Default **0 = opt-in**; `true` enables at **5¢ per slot** (two paid slots
+= 10¢/h); a number sets cents per slot. Each paid spawn is charged from the tokens
+the session used times the model's price embedded in its `lastresort` line, so the
+budget is real spend, not a count.
+The refresh keeps the **two cheapest eligible paid opencode-go models** as
+weight-2 `lastresort` lines after the standby block, and rewrites them when the
+cheapest models change. The tier is consulted only when **no free primary or
+standby is routable** — never for capacity overflow. Paid variants are
+auto-allowed; the cash budget is the gate, not a permission dialog. The lines stay
+warm even at `0`; a budget change takes effect on the next opencode restart.
 
 A slot may also declare a shared quota bucket with `b:<name>` on the line (or a
 `bucket` field in JSON). A limit on any member benches the whole bucket, because

@@ -1149,13 +1149,15 @@ export function buildAgentSet(slotCount: number = FALLBACK_SLOTS.length, options
       delete variant.model
       set[`${base}-${slot}`] = variant
     }
-    // The paid reserve is a stable, non-indexed variant so a grown/re-wired
-    // reserve never needs a new registry entry. It must exist at startup too,
-    // or opencode reports "Agent not found" when routing asks for it.
+    // The paid reserve uses stable, non-indexed variants (`-paid`, `-paid2`) so a
+    // re-wired reserve never needs a new registry entry. They must exist at
+    // startup even when the cap is 0, or enabling later would need a restart.
     if (options.paidReserve) {
-      const paid = { ...def, description: `Paid last-resort variant for ${base}. Used only with approval when no free slot is routable.`, hidden: true, mode: "primary" as const }
-      delete paid.model
-      set[`${base}-paid`] = paid
+      for (const suffix of ["paid", "paid2"]) {
+        const paid = { ...def, description: `Paid last-resort variant for ${base}. Auto-allowed and capped by paidReserve; used only when no free slot is routable.`, hidden: true, mode: "primary" as const }
+        delete paid.model
+        set[`${base}-${suffix}`] = paid
+      }
     }
   }
   // The project's AGENTS.md has exactly one writer, reachable only from the
