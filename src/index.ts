@@ -88,6 +88,7 @@ import { readModes } from "./lib/modes.ts"
 import { PACKAGE_ROOT } from "./lib/package-root.ts"
 import { resolveModels } from "./lib/pool.ts"
 import { applyPromptCritique } from "./lib/prompt-critique.ts"
+import { stripForeignReasoning } from "./lib/reasoning.ts"
 import { readInstalledVersion } from "./lib/selfupdate.ts"
 import { applyYoloPermissions } from "./lib/yolo-permissions.ts"
 import { agentPoolHooks } from "./plugins/agent-pool.ts"
@@ -286,6 +287,13 @@ const LaCode = (async (input: PluginInput, options?: PluginOptions) => {
       await imagepaste.dispose?.()
       await timeline.dispose?.()
       await modes.dispose?.()
+    },
+    "experimental.chat.messages.transform": async (_input, output) => {
+      try {
+        stripForeignReasoning(output?.messages as Parameters<typeof stripForeignReasoning>[0])
+      } catch (error) {
+        await log("error", `reasoning strip failed: ${String(error)}`)
+      }
     },
     "experimental.chat.system.transform": async (input, output) => {
       if (!Array.isArray(output?.system)) return

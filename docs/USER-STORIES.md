@@ -184,6 +184,7 @@ A subagent replays the caller session's assistant history, including the reasoni
 - [ ] Given the pool has no usable slot at all, When the spawn is routed, Then it still refuses with `undefined` regardless of any provider preference.
 - [ ] Given a `reasoning_details`/`provider_metadata` cross-protocol error is observed for a spawn, When it is classified, Then it is filed as `cross-protocol` and the target model is neither struck nor cooled.
 - [ ] Given a cross-protocol error released a spawn, When the caller retries, Then the model is still routable and the retry prefers a slot on the caller's provider.
+- [ ] Given an assistant message produced by a model other than the request target, When the request is prepared, Then its reasoning parts and `provider_metadata`/`reasoning_details` fields are removed so the replay cannot fail, while the target model's own reasoning is preserved.
 
 ### US-52: Standby slots replace triggered capacity without rewriting the pool
 **As a** user whose pool loses slots to long cooldowns or repeated short failures, **I want** a set of standby slots that are used only to replace the lost capacity, **so that** the pool stays useful without rewriting `pool.txt` at runtime and the primary returns by itself when it recovers.
@@ -836,6 +837,6 @@ The root-level suites under `tests/` are unit-style; the `tests/stories/` suites
 the behavioural layer, written one epic per file with every test name carrying
 its story id. Run everything with `npm test`.
 
-51/51 stories covered by 488 test case(s); thinnest story has 1.
+51/51 stories covered by 492 test case(s); thinnest story has 1.
 No story is untested. The scan covers the `tests/stories/` suites and the root-level
 `tests/*-test.mjs` suites.
