@@ -3,6 +3,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { tool, type Hooks, type PluginOptions } from "@opencode-ai/plugin"
 import * as pool from "../lib/pool.ts"
+import { neutralizeInterleaved, stripForeignReasoning } from "../lib/reasoning.ts"
 import * as probe from "../lib/probe.ts"
 import { claimDesktopNotice, notifyDesktop } from "../lib/desktop-notify.ts"
 import { requestQuickRefresh } from "../lib/quick-refresh.ts"
@@ -353,6 +354,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
   const paidCentsPerSlot = pool.normalizePaidCents(opts.paidReserve)
   const notify = opts.notify ?? ((title: string, message: string) => void notifyDesktop(title, message))
   const s = pool.state(opts)
+  const neutralizedInterleaved = new Set<string>()
   // Makes ~/.config/lacode/ exist so a user can drop a pool.json into it. Never
   // throws: an unwritable HOME just means the bundled preset is used.
   pool.ensureUserConfigDir()
@@ -1585,6 +1587,39 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
     config: async (cfg) => {
       liveConfig = cfg
       await bind(cfg)
+    },
+
+    "experimental.chat.messages.transform": async (_input, output) => {
+      try {
+        const removed = stripForeignReasoning(
+          output?.messages as Parameters<typeof stripForeignReasoning>[0],
+          (providerID, modelID) => pool.isPooledSlotModel(s, providerID, modelID),
+        )
+        if (removed > 0) {
+          await log("info", `reasoning strip: removed ${removed} reasoning field(s) from outgoing history`)
+        }
+      } catch (error) {
+        await log("error", `reasoning strip failed: ${String(error)}`)
+      }
+    },
+    "chat.params": async (input) => {
+      try {
+        const providerID = (input.model as any)?.providerID
+        const modelID = (input.model as any)?.id
+        if (!providerID || !modelID) return
+        const pooled =
+          !!pool.claimForChildSession(s, input.sessionID) ||
+          pool.isPooledSlotModel(s, providerID, modelID)
+        if (!pooled) return
+        const field = neutralizeInterleaved(input.model)
+        if (!field) return
+        const key = `${providerID}/${modelID}`
+        if (neutralizedInterleaved.has(key)) return
+        neutralizedInterleaved.add(key)
+        await log("info", `reasoning strip: disabled interleaved ${field} for ${key}`)
+      } catch (error) {
+        await log("error", `reasoning interleaved neutralization failed: ${String(error)}`)
+      }
     },
 
     event: async ({ event }) => {

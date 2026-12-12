@@ -10,7 +10,7 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const { stripForeignReasoning } = await import(join(HERE, "..", "src", "lib", "reasoning.ts"))
+const { stripForeignReasoning, neutralizeInterleaved } = await import(join(HERE, "..", "src", "lib", "reasoning.ts"))
 
 const user = (providerID, modelID) => ({
   info: { role: "user", model: { providerID, modelID } },
@@ -76,4 +76,62 @@ test("[US-51] the last user message names the target model", () => {
   ]
   stripForeignReasoning(messages)
   assert.equal(messages[1].parts.length, 0, "reasoning from the previous target is removed")
+})
+
+test("[US-51] pooled targets strip same-model reasoning too", () => {
+  const messages = [
+    user("opencode-go", "iceman-contributor-free"),
+    assistant("opencode-go", "iceman-contributor-free", [
+      { type: "reasoning", text: "think", metadata: { provider_metadata: { s: 1 } } },
+      { type: "text", text: "keep" },
+    ]),
+  ]
+  const removed = stripForeignReasoning(messages, (p, m) => p === "opencode-go" && m === "iceman-contributor-free")
+  assert.ok(removed >= 1)
+  assert.equal(messages[1].parts.length, 1)
+  assert.equal(messages[1].parts[0].type, "text")
+})
+
+test("[US-51] non-pooled targets keep same-model reasoning", () => {
+  const messages = [
+    user("opencode", "target"),
+    assistant("opencode", "target", [{ type: "reasoning", text: "x" }]),
+  ]
+  const removed = stripForeignReasoning(messages, () => false)
+  assert.equal(removed, 0)
+  assert.equal(messages[1].parts.length, 1)
+})
+
+test("[US-51] pooled predicate follows the last user target", () => {
+  const messages = [
+    user("opencode-go", "old"),
+    assistant("opencode-go", "old", [{ type: "reasoning", text: "x" }]),
+    user("opencode", "new"),
+  ]
+  stripForeignReasoning(messages, (p, m) => p === "opencode" && m === "new")
+  assert.equal(messages[1].parts.length, 0)
+})
+
+test("[US-51] state.metadata provenance is stripped", () => {
+  const messages = [
+    user("opencode", "target"),
+    assistant("opencode-go", "other", [
+      { type: "text", text: "keep", state: { metadata: { provider_metadata: { s: 1 }, reasoning_details: { x: 1 } } } },
+    ]),
+  ]
+  stripForeignReasoning(messages)
+  assert.equal("provider_metadata" in messages[1].parts[0].state.metadata, false)
+  assert.equal("reasoning_details" in messages[1].parts[0].state.metadata, false)
+})
+
+test("[US-51] neutralizeInterleaved disables reasoning_details emission", () => {
+  const model = { capabilities: { interleaved: { field: "reasoning_details" } } }
+  assert.equal(neutralizeInterleaved(model), "reasoning_details")
+  assert.equal(model.capabilities.interleaved, false)
+})
+
+test("[US-51] neutralizeInterleaved leaves native reasoning_content alone", () => {
+  const model = { capabilities: { interleaved: { field: "reasoning_content" } } }
+  assert.equal(neutralizeInterleaved(model), undefined)
+  assert.deepEqual(model.capabilities.interleaved, { field: "reasoning_content" })
 })

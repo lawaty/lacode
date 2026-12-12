@@ -88,7 +88,6 @@ import { readModes } from "./lib/modes.ts"
 import { PACKAGE_ROOT } from "./lib/package-root.ts"
 import { resolveModels } from "./lib/pool.ts"
 import { applyPromptCritique } from "./lib/prompt-critique.ts"
-import { stripForeignReasoning } from "./lib/reasoning.ts"
 import { readInstalledVersion } from "./lib/selfupdate.ts"
 import { applyYoloPermissions } from "./lib/yolo-permissions.ts"
 import { agentPoolHooks } from "./plugins/agent-pool.ts"
@@ -272,6 +271,8 @@ const LaCode = (async (input: PluginInput, options?: PluginOptions) => {
     // Both tool hooks and the tool registry come from the pool alone: it is the
     // only thing that routes task calls, so there is nothing to merge them with.
     "tool.execute.before": pool["tool.execute.before"],
+    "experimental.chat.messages.transform": pool["experimental.chat.messages.transform"],
+    "chat.params": pool["chat.params"],
     "tool.execute.after": pool["tool.execute.after"],
     tool: { ...(pool.tool ?? {}), ...(timeline.tool ?? {}) },
     "permission.ask": modes["permission.ask"],
@@ -287,13 +288,6 @@ const LaCode = (async (input: PluginInput, options?: PluginOptions) => {
       await imagepaste.dispose?.()
       await timeline.dispose?.()
       await modes.dispose?.()
-    },
-    "experimental.chat.messages.transform": async (_input, output) => {
-      try {
-        stripForeignReasoning(output?.messages as Parameters<typeof stripForeignReasoning>[0])
-      } catch (error) {
-        await log("error", `reasoning strip failed: ${String(error)}`)
-      }
     },
     "experimental.chat.system.transform": async (input, output) => {
       if (!Array.isArray(output?.system)) return

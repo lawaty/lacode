@@ -7,6 +7,14 @@ All notable changes to LaCode are recorded here. The format follows
 Versions come from git release commits; the npm version is bumped in the same
 commit as the changelog entry it describes.
 
+## [2.8.0-beta.10] — pooled reasoning stripped and interleaved emission disabled (2026-12-12)
+
+### Fixed
+
+- The `reasoning_details` guard is gateway-side and triggers on the field's presence, even an empty string, for models whose models.dev `interleaved.field` is set; a pooled subagent's own turn-1 same-model reasoning was rejected on that basis.
+- Pooled targets now strip all reasoning, including same-model reasoning, and the pooled model's `interleaved` emission is disabled via `chat.params`, because opencode's `interleaved` emission adds `reasoning_details` even when empty and the gateway rejects it.
+- Regression tests cover pooled same-model stripping, non-pooled preservation of same-model reasoning, last-user-target selection, `state.metadata` provenance stripping, and `interleaved` neutralization.
+
 ## [2.8.0-beta.7] — quota-aware probes, account-wide cooling, and protocol exclusions (2026-12-09)
 
 ### Fixed

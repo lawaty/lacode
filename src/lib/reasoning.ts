@@ -13,6 +13,10 @@
 // not match the model that is about to answer -- inferred from the last user
 // message's `model`, which opencode sets to the target model. The current
 // model's own reasoning is left untouched, so normal continuity is preserved.
+//
+// Pooled targets strip ALL reasoning (including same-model), because
+// opencode's `interleaved` emission adds `reasoning_details` even when the
+// reasoning is empty, and the gateway rejects that too.
 
 type ModelRef = { providerID?: string; modelID?: string }
 
@@ -56,7 +60,10 @@ function stripProvenance(target: Record<string, unknown> | undefined): number {
  * Remove reasoning provenance from assistant messages produced by a model other
  * than the target one. Returns the number of fields/parts removed (for tests).
  */
-export function stripForeignReasoning(messages: ReasoningMessage[]): number {
+export function stripForeignReasoning(
+  messages: ReasoningMessage[],
+  isPooledTarget?: (providerID: string, modelID: string) => boolean,
+): number {
   if (!Array.isArray(messages)) return 0
   // The last user message names the model that will answer this request.
   let target: ModelRef | undefined
@@ -64,6 +71,7 @@ export function stripForeignReasoning(messages: ReasoningMessage[]): number {
     const model = message?.info?.model
     if (message?.info?.role === "user" && model?.providerID && model?.modelID) target = model
   }
+  const stripAll = !!(target?.providerID && target?.modelID && isPooledTarget?.(target.providerID, target.modelID))
   let removed = 0
   for (const message of messages) {
     if (message?.info?.role !== "assistant") continue
@@ -72,20 +80,43 @@ export function stripForeignReasoning(messages: ReasoningMessage[]): number {
       !!target?.modelID &&
       message.info.providerID === target.providerID &&
       message.info.modelID === target.modelID
-    if (sameModel) continue
+    if (sameModel && !stripAll) continue
     removed += stripProvenance(message.info as Record<string, unknown> | undefined)
     removed += stripProvenance(message.info?.metadata)
     const parts = Array.isArray(message.parts) ? message.parts : []
     const kept: ReasoningPart[] = []
     for (const part of parts) {
+      removed += stripProvenance(part as unknown as Record<string, unknown>)
+      removed += stripProvenance(part?.metadata)
+      removed += stripProvenance((part as any)?.state?.metadata)
       if (part?.type === "reasoning") {
         removed++
         continue
       }
-      removed += stripProvenance(part?.metadata)
       kept.push(part)
     }
     message.parts = kept
   }
   return removed
+}
+
+export function interleavedFieldOf(model: unknown): string | undefined {
+  const caps = (model as any)?.capabilities
+  const interleaved = caps?.interleaved
+  if (typeof interleaved === "string") return interleaved
+  if (interleaved && typeof interleaved === "object" && typeof (interleaved as any).field === "string") return (interleaved as any).field
+  return undefined
+}
+
+export function neutralizeInterleaved(model: unknown): string | undefined {
+  const field = interleavedFieldOf(model)
+  if (!field || field === "reasoning_content") return undefined
+  const caps = (model as any)?.capabilities
+  if (!caps || typeof caps !== "object") return undefined
+  try {
+    caps.interleaved = false
+  } catch {
+    return undefined
+  }
+  return field
 }

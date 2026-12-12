@@ -2314,6 +2314,13 @@ export function bindChild(s: State, parentID: string, childID: string) {
   return true
 }
 
+export function claimForChildSession(s: State, sessionID: string): Claim | undefined {
+  for (const claim of s.own.values()) {
+    if (claim.g === sessionID) return claim
+  }
+  return undefined
+}
+
 // Late recovery for a claim whose session.created arrived before the claim was
 // taken, which bindChild cannot match because it only looks at claims that
 // already exist. Deliberately conservative -- same parent, created at or after
@@ -2419,6 +2426,14 @@ export function releaseStuck(s: State, keys: string[]) {
 
 export function slotFor(s: State, model: string) {
   return s.slots.find((slot) => slot.model === model)
+}
+
+export function isPooledSlotModel(s: State, providerID: string, modelID: string): boolean {
+  if (!Array.isArray(s?.slots)) return false
+  return s.slots.some((slot) => {
+    const parts = splitModel(slot.model)
+    return parts.provider === providerID && parts.id === modelID
+  })
 }
 
 // Split on the first slash only: some providers (openrouter) put a vendor
