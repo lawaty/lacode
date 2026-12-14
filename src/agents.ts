@@ -132,6 +132,28 @@ export const COST_SOFT_RULE =
   + "for this request, do not use it — ask or report instead."
 
 /**
+ * Advisory time-box for subagents. This is a norm, not an enforcement mechanism:
+ * the plugin's hard bounds are the stall rule and the absolute ceiling. Returning
+ * a coherent batch early converts a total loss (a killed run) into a partial win,
+ * because the parent can resume the same session via `task_id`.
+ */
+export const TIME_BOX_CHILD_RULE =
+  "# Time box\n\n"
+  + "A typical task finishes in 2-20 minutes. If yours is bigger, complete one "
+  + "coherent batch and return: report what you found or changed, exactly what "
+  + "remains, and where to resume. Returning a partial result early is success — "
+  + "being killed mid-run loses everything. The parent can resume you by `task_id` "
+  + "with your context intact, so stopping early wastes nothing."
+
+/** Advisory time-box for primary agents: size tasks to minutes, continue in batches. */
+export const TIME_BOX_PARENT_RULE =
+  "# Time box\n\n"
+  + "Size subagent tasks to finish in minutes, not hours. When a subagent returns a "
+  + "partial result, continue it by re-spawning with `task_id` (same session, full "
+  + "context), or spawn a fresh batch with its findings summarized. Several small "
+  + "batches beat one huge task."
+
+/**
  * The base agents, exactly as the author declares them.
  */
 export const AGENTS: Record<string, AgentDef> = {
@@ -1166,12 +1188,18 @@ export function buildAgentSet(slotCount: number = FALLBACK_SLOTS.length, options
 
   // Every injected agent (and every pool variant) carries the browser and cost
   // soft rules. Applied here, not in AGENTS, so repeated calls stay idempotent
-  // and the shared source tree is never mutated. Browser comes first, then cost.
+  // and the shared source tree is never mutated. Browser comes first, then cost,
+  // then the advisory time box: subagents get the batch-and-return rule, primary
+  // agents get the size-and-continue rule. Pool variants are typed `primary` only
+  // to stay out of the tool list, so classification is by name as well as mode.
   for (const [name, def] of Object.entries(set)) {
     if (typeof def.prompt !== "string") continue
     let prompt = def.prompt
     if (!prompt.includes(BROWSER_SOFT_RULE)) prompt = `${prompt.trimEnd()}\n\n${BROWSER_SOFT_RULE}\n`
     if (!prompt.includes(COST_SOFT_RULE)) prompt = `${prompt.trimEnd()}\n\n${COST_SOFT_RULE}\n`
+    const isChild = def.mode === "subagent" || POOLED_BASES.some((base) => name === base || name.startsWith(`${base}-`))
+    const timeBox = isChild ? TIME_BOX_CHILD_RULE : TIME_BOX_PARENT_RULE
+    if (!prompt.includes(timeBox)) prompt = `${prompt.trimEnd()}\n\n${timeBox}\n`
     if (prompt !== def.prompt) set[name] = { ...def, prompt }
   }
   return set

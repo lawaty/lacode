@@ -29,7 +29,7 @@ is also on disk at `node_modules/@lawaty/lacode/CHANGELOG.md`.
 | Pool refresh resilience | A reboot, a scan timeout or a provider outage used to bench slots and shrink the pool, so a cold start began degraded. |
 | Idle-host probe gate | An idle machine kept re-probing cooling models and spending quota for nothing. |
 | Deduplicated gateway scans | Gateway aliases mirror the same catalogue, so a refresh paid to scan the same models several times. |
-| Hang reaper | A wedged subagent holds its slot forever, so the session stalls with no error and no timeout. |
+| Watchdog | A wedged or looping subagent holds its slot forever, so the session stalls with no error and no timeout. It kills on silence (5m old + 3m silent), on 10m with no meaningful progress, or at a 30m absolute ceiling — while a tool call in flight suspends the first two. |
 | Desktop notifications | With several sessions open you cannot see which one finished, or which is blocked on a question. |
 | Permission answers on the popup | An approval blocks a background session, and finding that session just to click Allow is the interruption. |
 | YOLO mode | A long task stalls on filesystem permission prompts you would have approved the same way. |
@@ -164,7 +164,7 @@ option is optional:
 | `models` | — | An inline slot list; `weight` is that line's budget and cap, a model may repeat, and there is no slot cap. Highest-priority source. |
 | `modelsFile` | — | An explicit slot file; short-circuits the [resolution chain](docs/CONFIGURATION.md#pool-preset-resolution). |
 | `notifyProviders` | `["opencode","opencode-go"]` | Default provider set for the slot re-admission notice. Accepts provider ids, `"all"` or `"none"`; a per-slot `notify:on`/`notify:off` still overrides it. |
-| `reapMs` | `30000` | Hang-reaper interval. |
+| `reapMs` | `30000` | Watchdog interval. Each sweep enforces the silence rule, the 10-minute no-progress stall rule, and the 30-minute absolute ceiling; a tool call in flight suspends the first two. |
 | `probeMs` | `900000` | How often benched models are checked by actually using them. Only a cooldown within its final 15 minutes is eligible; daily/quota windows wait for their reset. `0` turns the periodic check off and leaves the `pool_recheck` tool as the only way to ask. |
 | `idleGateMs` | `900000` | The periodic cooldown probe runs only while a real session was active this recently. `0` removes the gate. An idle host does not re-probe cooling models; the first activity after the window triggers one pass. |
 | `selfUpdate` | `true` | Check for a newer release at most once per ~6h and install it in the background; it applies on the next opencode start. `false` — or `LACODE_NO_SELFUPDATE=1` — turns the check off. |

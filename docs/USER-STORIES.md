@@ -296,6 +296,9 @@ The full catalogue scan is the expensive part of a refresh. Recovery speed comes
 - [ ] Given the reaper is idle, When its timer interval elapses, Then a sweep runs on its own, and a sweep also runs on the next pooled spawn without waiting for the timer.
 - [ ] Given a claim is young and active, When the reaper sweeps, Then it is left alone.
 - [ ] Given a claim is swept, When the sweep completes, Then the total reaped count increases and a greppable log line names the reaped claim.
+- [ ] Given a claim has a tool call in flight, When the reaper sweeps, Then hung/stalled judgment is suspended (the absolute ceiling still applies) and the claim is exempt from the heartbeat TTL.
+- [ ] Given a claim has exceeded the absolute 30-minute ceiling, When the reaper sweeps, Then it is aborted as `overran` however much activity it emitted.
+- [ ] Given a claim has recorded no meaningful progress for 10 minutes even while emitting keepalive traffic, When the reaper sweeps, Then it is aborted as `stalled`; a streaming delta, completed tool call, step-finish tokens, completed assistant message, or todo/compaction counts as progress, while busy/retry pings and `session.updated` churn do not.
 
 ### US-9: Capacity recovers without restart
 **As a** user, **I want** the aborted slot returned to the pool, **so that** throughput returns without restarting opencode.
@@ -312,7 +315,7 @@ The full catalogue scan is the expensive part of a refresh. Recovery speed comes
 
 **Story ID(s) for tests:** US-10
 **Acceptance criteria:**
-- [ ] Given a claim is reaped, When the reaper reports, Then the log names the reaped session and the reason (hung past TTL with no activity).
+- [ ] Given a claim is reaped, When the reaper reports, Then the log names the reaped session and the reason (`hung` on silence, `stalled` on no meaningful progress, or `overran` at the ceiling), and `pool_status` counts each tier using the same rule.
 - [ ] Given the reaper is armed, When it starts, Then a single greppable line records that it is armed and on what interval.
 - [ ] Given a reaper sweep fails internally, When the sweep is reported, Then the failure is reported through the app log and never thrown out of the hook.
 
@@ -746,6 +749,17 @@ CLI display helpers add color, symbols, progress bars, and humanized units for i
 - [ ] Given `refresh-pool --print --from-scores` is run against a valid scores fixture, When it reports the proposed pool, Then stdout contains only pool text/slot lines and any human heading such as `Refreshing pool` or `Writing pool` appears on stderr.
 - [ ] Given `provider-status --json` runs, When it succeeds, Then stdout is valid JSON; if the network path is genuinely required and unavailable, the test may skip with a clear reason instead of asserting failure.
 - [ ] Given `context-map-fixture small --json` runs, When it succeeds, Then stdout is valid JSON and styled headings are absent from stdout; if a TS loader is genuinely required and unavailable, the test may skip with a clear reason.
+
+### US-46: Subagents are time-boxed and batch their work
+**As a** user running long explorations, **I want** subagents to work in coherent batches and return partial results, **so that** a task that outgrows its slot produces something instead of being killed with nothing.
+
+The time box is advisory guidance, not enforcement: the hard bounds are the stall rule and the absolute ceiling (US-8). A subagent that returns a batch can be resumed by the parent via `task_id` with its context intact, so stopping early does not lose work.
+
+**Story ID(s) for tests:** US-46
+**Acceptance criteria:**
+- [ ] Given every injected subagent prompt (`explore`, `implement`, `context`, and their pool variants), When inspected, Then it carries the child time-box rule exactly once.
+- [ ] Given every injected primary prompt (`build`, `plan`), When inspected, Then it carries the parent time-box rule exactly once and not the child rule.
+- [ ] Given `buildAgentSet()` is called repeatedly, When the prompts are inspected, Then the rule is not duplicated, it follows the browser and cost rules, and the source `AGENTS` tree is unchanged.
 
 ---
 

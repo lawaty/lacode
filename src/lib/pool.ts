@@ -53,6 +53,16 @@ export const CATALOG_TTL_MS = 10 * 60 * 1000
 export const PROVIDER_LIST_TTL_MS = 60 * 1000
 export const STUCK_MIN_AGE_MS = 5 * 60 * 1000
 export const STUCK_IDLE_MS = 3 * 60 * 1000
+/**
+ * Stall rule: past STALL_MIN_AGE_MS, a claim that records no MEANINGFUL progress
+ * for STALL_PROGRESS_MS is wedged. Progress is a streaming delta, a completed
+ * tool call, step-finish tokens, a completed assistant message, or todo/compaction
+ * -- NOT a busy/retry status ping or a session.updated heartbeat. Those are the
+ * chatty-hang signature this rule exists to catch, and the reason the absolute
+ * ceiling below can stay generous without letting a silent-but-chatty task live.
+ */
+export const STALL_MIN_AGE_MS = 5 * 60 * 1000
+export const STALL_PROGRESS_MS = 10 * 60 * 1000
 /** Absolute ceiling on a claim's life. The silence check below can be reset by
  * any message event, so a task that hangs while still trickling output would
  * otherwise never be condemned. This bounds it regardless. */
@@ -376,6 +386,13 @@ export type Claim = {
   n?: number
   s?: string
   g?: string
+  /**
+   * Timestamp of the tool part currently running for this claim. While set, the
+   * claim is suspended from hung/stalled judgment (a long tool call, or a child
+   * waiting on a grandchild task, is work rather than a hang); the absolute
+   * MAX_CLAIM_AGE_MS ceiling still applies above the suspension.
+   */
+  tr?: number
 }
 export type Strike = { model: string; until: number; strikes: number; reason: string; last: number; cause?: StrikeCause; daily?: boolean }
 /** A model flagged by trigger 2 (repeated short failures). It stays out of
@@ -1098,6 +1115,13 @@ export type State = {
   crossPairs: Map<string, Set<string>>
   activity: Map<string, number>
   /**
+   * Last meaningful progress per child session: a message/text delta, a tool
+   * completion, step-finish tokens, a completed assistant message, or todo/
+   * compaction. Busy/retry pings and session.updated churn are deliberately
+   * excluded -- they are the keepalive noise the stalled rule catches.
+   */
+  progress: Map<string, number>
+  /**
    * Sessions this process opened to PROBE a cooled model (see ./probe.ts).
    *
    * A probe is a health check, not work, and three things must be able to tell the
@@ -1191,6 +1215,7 @@ export function state(opts: { id?: string; dir?: string; modelsFile?: string; mo
       quarantine: new Map(),
       crossPairs: new Map(),
       activity: new Map(),
+      progress: new Map(),
       probes: new Set(),
       probing: false,
       lastProbe: 0,
@@ -1465,8 +1490,12 @@ export function sweepStateDir(s: State): string[] {
   return removed
 }
 
+// A claim with a tool in flight is exempt from the heartbeat TTL: a long tool
+// call or a grandchild task legitimately outlives it, and the absolute ceiling
+// still bounds the claim. Without this the slot would be reclaimed mid-tool and
+// handed out a second time.
 const claimExpired = (claim: Claim, now: number) =>
-  now - (claim.hb ?? claim.t) > CLAIM_TTL_MS || (!claim.g && now - claim.t > UNBOUND_CLAIM_MS)
+  !claim.tr && (now - (claim.hb ?? claim.t) > CLAIM_TTL_MS || (!claim.g && now - claim.t > UNBOUND_CLAIM_MS))
 
 export function pruneOwn(s: State) {
   const now = Date.now()
@@ -1474,6 +1503,7 @@ export function pruneOwn(s: State) {
   for (const [key, claim] of s.own)
     if (claimExpired(claim, now)) {
       s.own.delete(key)
+      if (claim.g) s.progress.delete(claim.g)
       removed = true
     }
   if (removed) publish(s)
@@ -1499,6 +1529,16 @@ function pruneActivity(s: State, now: number) {
   }
 }
 
+function pruneProgress(s: State, now: number) {
+  if (s.progress.size === 0) return
+  const live = new Set<string>()
+  for (const claim of s.own.values()) if (claim.g) live.add(claim.g)
+  for (const [id, seen] of s.progress) {
+    if (live.has(id)) continue
+    if (now - seen > CLAIM_TTL_MS) s.progress.delete(id)
+  }
+}
+
 function pruneChildren(s: State, now: number) {
   if (s.children.size === 0) return
   for (const [parent, ring] of s.children) {
@@ -1520,6 +1560,7 @@ function pruneChildren(s: State, now: number) {
 export function pruneSessions(s: State) {
   const now = Date.now()
   pruneActivity(s, now)
+  pruneProgress(s, now)
   pruneChildren(s, now)
 }
 
@@ -2283,7 +2324,11 @@ export function acquire(s: State, base: string, slot: Slot, ownerSession: string
 }
 
 export function release(s: State, key: string) {
-  if (s.own.delete(key)) publish(s)
+  const claim = s.own.get(key)
+  if (s.own.delete(key)) {
+    if (claim?.g) s.progress.delete(claim.g)
+    publish(s)
+  }
 }
 
 // How many recent children to remember per parent, and for how long.
@@ -2366,6 +2411,45 @@ export function idleFor(s: State, claim: Claim, now: number) {
   return seen ? now - seen : Infinity
 }
 
+/** Mark that the claim bound to `sessionID` has a tool call in flight. */
+export function noteToolRun(s: State, sessionID: string | undefined) {
+  if (!sessionID) return
+  for (const claim of s.own.values()) {
+    if (claim.g !== sessionID) continue
+    if (claim.tr === undefined) {
+      claim.tr = Date.now()
+      publish(s)
+    }
+    return
+  }
+}
+
+/** The bound claim's tool call finished (or errored): resume hung/stalled judgment. */
+export function noteToolDone(s: State, sessionID: string | undefined) {
+  if (!sessionID) return
+  for (const claim of s.own.values()) {
+    if (claim.g !== sessionID) continue
+    if (claim.tr !== undefined) {
+      delete claim.tr
+      publish(s)
+    }
+    return
+  }
+}
+
+/** Record meaningful progress for a session (not mere keepalive traffic). */
+export function noteProgress(s: State, sessionID: string | undefined) {
+  if (!sessionID) return
+  s.progress.set(sessionID, Date.now())
+}
+
+/** Time since the claim's session last made meaningful progress (falls back to spawn). */
+export function progressFor(s: State, claim: Claim, now = Date.now()) {
+  const target = claim.g
+  if (!target) return now - claim.t
+  return now - (s.progress.get(target) ?? claim.t)
+}
+
 /** Newest activity from a session that is not a probe. */
 export function lastUserActivity(activity: Map<string, number>, isProbe: (sessionID: string) => boolean): number {
   let latest = 0
@@ -2398,20 +2482,28 @@ export function shouldWakeProbe(idleGateMs: number, previousActivity: number, no
 // caller never regains control. An aged claim whose target has gone silent is
 // presumed wedged -- but silence is only evidence when it PERSISTS, and any
 // message event resets the clock, so a task that hangs while still trickling
-// output would reset it forever. MAX_CLAIM_AGE_MS is the unconditional bound.
+// output would reset it forever. The stall rule closes that gap by counting only
+// meaningful progress; MAX_CLAIM_AGE_MS remains the unconditional bound, checked
+// FIRST so a claim past both is reported for what actually stopped it.
 //
-// The ceiling is checked FIRST, so a claim that is both past it and silent is
-// reported for what actually stopped it rather than for the stale clue; "hung"
-// still requires BOTH age and silence.
-export function condemnReason(s: State, claim: Claim, now = Date.now()): "hung" | "overran" | undefined {
+// Four tiers, in order:
+//   1. overran  -- absolute ceiling, whatever the claim was doing.
+//   2. suspended -- a tool is in flight (`claim.tr`); a long tool call or a
+//      grandchild task is work, not a hang. Still bounded by the ceiling above.
+//   3. hung     -- aged AND silent (no traffic at all).
+//   4. stalled  -- aged and no MEANINGFUL progress, even if keepalive pings and
+//      deltas-free churn keep the silence clock alive.
+export function condemnReason(s: State, claim: Claim, now = Date.now()): "hung" | "overran" | "stalled" | undefined {
   const age = now - claim.t
   if (age > MAX_CLAIM_AGE_MS) return "overran"
+  if (claim.tr) return undefined
   if (age > STUCK_MIN_AGE_MS && idleFor(s, claim, now) >= STUCK_IDLE_MS) return "hung"
+  if (age > STALL_MIN_AGE_MS && progressFor(s, claim, now) >= STALL_PROGRESS_MS) return "stalled"
   return undefined
 }
 
 export function findStuck(s: State, now = Date.now()) {
-  const stuck: { key: string; claim: Claim; reason: "hung" | "overran" }[] = []
+  const stuck: { key: string; claim: Claim; reason: "hung" | "overran" | "stalled" }[] = []
   for (const [key, claim] of s.own) {
     const reason = condemnReason(s, claim, now)
     if (reason) stuck.push({ key, claim, reason })
@@ -2420,7 +2512,11 @@ export function findStuck(s: State, now = Date.now()) {
 }
 
 export function releaseStuck(s: State, keys: string[]) {
-  for (const key of keys) s.own.delete(key)
+  for (const key of keys) {
+    const claim = s.own.get(key)
+    s.own.delete(key)
+    if (claim?.g) s.progress.delete(claim.g)
+  }
   if (keys.length > 0) publish(s)
 }
 

@@ -7,7 +7,7 @@ import { ROOT, cleanupAll, stubInput } from "./_harness.mjs"
 test.after(cleanupAll)
 
 const LaCode = (await import(join(ROOT, "src", "index.ts"))).default
-const { AGENTS, BROWSER_SOFT_RULE, COST_SOFT_RULE, buildAgentSet } = await import(join(ROOT, "src", "agents.ts"))
+const { AGENTS, BROWSER_SOFT_RULE, COST_SOFT_RULE, TIME_BOX_CHILD_RULE, TIME_BOX_PARENT_RULE, buildAgentSet } = await import(join(ROOT, "src", "agents.ts"))
 
 async function injected() {
   const stub = stubInput()
@@ -100,4 +100,32 @@ test("[US-44] web access does not broaden read/glob/grep/list for root agents", 
       assert.equal(agent.permission?.[tool], "deny", `${name}.permission.${tool} must remain deny`)
     }
   }
+})
+
+test("[US-46] subagent prompts carry the child time-box rule; primary prompts carry the parent rule", async () => {
+  const cfg = await injected()
+  for (const name of ["build", "plan"]) {
+    const prompt = cfg.agent[name]?.prompt
+    assert.equal(typeof prompt, "string", `${name} must have a prompt`)
+    assert.ok(prompt.includes(TIME_BOX_PARENT_RULE), `${name} must carry the parent time-box rule`)
+    assert.ok(!prompt.includes(TIME_BOX_CHILD_RULE), `${name} must not carry the child time-box rule`)
+  }
+  const childNames = Object.keys(cfg.agent).filter((name) => /^(explore|implement|context)(-\d+|-paid2?)?$/.test(name))
+  assert.ok(childNames.length >= 3, `expected base + pool variants, got ${childNames.join(", ")}`)
+  for (const name of childNames) {
+    const prompt = cfg.agent[name].prompt
+    assert.ok(prompt.includes(TIME_BOX_CHILD_RULE), `${name} must carry the child time-box rule`)
+    assert.ok(!prompt.includes(TIME_BOX_PARENT_RULE), `${name} must not carry the parent time-box rule`)
+  }
+})
+
+test("[US-46] the time-box rule is idempotent, ordered after cost, and leaves AGENTS unchanged", () => {
+  const before = AGENTS.build.prompt
+  const first = buildAgentSet()
+  const second = buildAgentSet()
+  assert.equal(first.build.prompt, second.build.prompt, "repeated builds must not duplicate the rule")
+  assert.equal(first.build.prompt.split(TIME_BOX_PARENT_RULE).length - 1, 1, "parent rule must appear exactly once")
+  assert.ok(first.build.prompt.indexOf(COST_SOFT_RULE) < first.build.prompt.indexOf(TIME_BOX_PARENT_RULE), "time-box rule must come after cost")
+  assert.equal(first["explore-1"].prompt.split(TIME_BOX_CHILD_RULE).length - 1, 1, "pool variant must carry the child rule exactly once")
+  assert.equal(AGENTS.build.prompt, before, "the source AGENTS tree must not be mutated")
 })

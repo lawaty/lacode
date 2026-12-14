@@ -1068,11 +1068,14 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
             // silent -- it kept trickling output for half an hour -- so reporting
             // "with 3s of silence" there would state the opposite of the truth, and
             // an operator greps these lines to find out why a task was killed.
+            const noProgress = Math.round(pool.progressFor(s, claim, Date.now()) / 1000)
             await log(
               "warn",
               reason === "overran"
                 ? `overran ${claim.v} on ${claim.m} after ${age}s; aborted session ${claim.g}`
-                : `hung ${claim.v} on ${claim.m} after ${age}s with ${since}; aborted session ${claim.g}`,
+                : reason === "stalled"
+                  ? `stalled ${claim.v} on ${claim.m} after ${age}s with no meaningful progress for ${noProgress}s; aborted session ${claim.g}`
+                  : `hung ${claim.v} on ${claim.m} after ${age}s with ${since}; aborted session ${claim.g}`,
               { base: claim.v, model: claim.m, slot: claim.k, session: claim.g, aborted: true },
             )
             const elapsedMs = Date.now() - claim.t
@@ -1083,7 +1086,11 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
               kind: "no-answer",
               released: true,
               message: `slot ${claim.k} ${claim.m} — ${
-                reason === "overran" ? `overran after ${Math.max(1, Math.round(elapsedMs / 1000))}s` : abortLabel("no-answer", elapsedMs)
+                reason === "overran"
+                  ? `overran after ${Math.max(1, Math.round(elapsedMs / 1000))}s`
+                  : reason === "stalled"
+                    ? `stalled after ${Math.max(1, Math.round(elapsedMs / 1000))}s (no meaningful progress for ${noProgress}s)`
+                    : abortLabel("no-answer", elapsedMs)
               }; claim released`,
             })
             await coolForHang(claim, log)
@@ -1096,7 +1103,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           if (claim.n < MAX_ABORT_ATTEMPTS) {
             await log(
               "warn",
-              `could not abort hung ${claim.v} session ${claim.g} on ${claim.m} (${kill.why}); claim held, retry ${claim.n}/${MAX_ABORT_ATTEMPTS}`,
+              `could not abort ${reason} ${claim.v} session ${claim.g} on ${claim.m} (${kill.why}); claim held, retry ${claim.n}/${MAX_ABORT_ATTEMPTS}`,
               { base: claim.v, model: claim.m, slot: claim.k, session: claim.g, aborted: false },
             )
             continue
@@ -1105,7 +1112,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           s.reaped++
           await log(
             "error",
-            `GIVING UP on hung ${claim.v} session ${claim.g} on ${claim.m}: ${kill.why} after ${claim.n} attempts. The claim is released but the session is still running and must be killed by hand.`,
+            `GIVING UP on ${reason} ${claim.v} session ${claim.g} on ${claim.m}: ${kill.why} after ${claim.n} attempts. The claim is released but the session is still running and must be killed by hand.`,
             { base: claim.v, model: claim.m, slot: claim.k, session: claim.g, aborted: false },
           )
           continue
@@ -1142,7 +1149,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
   timer.unref?.()
   void log(
     "info",
-    `reaper armed: every ${Math.round(reapMs / 1000)}s, aborts a claim older than ${Math.round(pool.STUCK_MIN_AGE_MS / 60000)}m whose target has been silent ${Math.round(pool.STUCK_IDLE_MS / 60000)}m, or any claim past the ${Math.round(pool.MAX_CLAIM_AGE_MS / 60000)}m ceiling however chatty`,
+    `reaper armed: every ${Math.round(reapMs / 1000)}s, aborts a claim older than ${Math.round(pool.STUCK_MIN_AGE_MS / 60000)}m whose target has been silent ${Math.round(pool.STUCK_IDLE_MS / 60000)}m, a claim with no meaningful progress for ${Math.round(pool.STALL_PROGRESS_MS / 60000)}m, or any claim past the ${Math.round(pool.MAX_CLAIM_AGE_MS / 60000)}m ceiling however chatty`,
   )
 
   // ---------------------------------------------------------------------------
@@ -2037,12 +2044,37 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           return
         }
 
-        // Any message traffic means the task is alive. A hang is silence.
+        // Any message traffic means the task is alive. A hang is silence. But
+        // liveness is not progress: busy/retry pings and title churn keep a wedged
+        // task looking alive, so progress is recorded only for events that prove
+        // work moved -- a streaming delta, a finished tool call, step-finish
+        // tokens, a completed assistant message, or todo/compaction (below). A tool
+        // part in `running` suspends hung/stalled judgment altogether, because a
+        // long tool call (or waiting on a grandchild task) is work, not a hang.
         if (event.type === "message.updated" || event.type === "message.part.updated") {
-          const info = props.info as { sessionID?: string } | undefined
-          const part = props.part as { sessionID?: string } | undefined
+          const info = props.info as
+            | { sessionID?: string; role?: string; time?: { completed?: number }; finish?: string }
+            | undefined
+          const part = props.part as
+            | { sessionID?: string; type?: string; state?: { status?: string } }
+            | undefined
           const sessionID = info?.sessionID ?? part?.sessionID
-          if (sessionID) pool.noteActivity(s, sessionID)
+          if (sessionID) {
+            pool.noteActivity(s, sessionID)
+            if (event.type === "message.part.updated" && part?.type === "tool") {
+              const status = part.state?.status
+              if (status === "running") pool.noteToolRun(s, sessionID)
+              else if (status === "completed" || status === "error") {
+                pool.noteToolDone(s, sessionID)
+                pool.noteProgress(s, sessionID)
+              }
+            } else if (event.type === "message.part.updated") {
+              if (typeof props.delta === "string" && props.delta.length > 0) pool.noteProgress(s, sessionID)
+              else if (part?.type === "step-finish") pool.noteProgress(s, sessionID)
+            } else if (info?.role === "assistant" && (typeof info.time?.completed === "number" || info.finish)) {
+              pool.noteProgress(s, sessionID)
+            }
+          }
         }
 
         // A cancelled spawn leaves a bare "Task cancelled" on the parent's task
@@ -2134,6 +2166,8 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         }
         if (event.type === "todo.updated" || event.type === "session.compacted") {
           noteLive(props.sessionID)
+          // A todo rewrite or compaction is discrete state change, not keepalive.
+          if (typeof props.sessionID === "string" && props.sessionID) pool.noteProgress(s, props.sessionID)
           return
         }
         // Not in the pinned SDK's event union, but the runtime emits them (see
@@ -2756,6 +2790,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           const verdicts = [...snap.own.values()].map((claim) => pool.condemnReason(s, claim, now))
           const hung = verdicts.filter((verdict) => verdict === "hung").length
           const overran = verdicts.filter((verdict) => verdict === "overran").length
+          const stalled = verdicts.filter((verdict) => verdict === "stalled").length
 
           return {
             title: `agent-pool: ${total} task(s) in flight, ${coolingNow.length} model(s) cooling`,
@@ -2798,6 +2833,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
               "",
               `${total} claim(s) in flight across ${snap.siblings.length + 1} process(es).`,
               `hung past ${Math.round(pool.STUCK_MIN_AGE_MS / 60000)}min with ${Math.round(pool.STUCK_IDLE_MS / 60000)}min silence: ${hung} (auto-aborted); reaped total: ${s.reaped}.`,
+              `stalled with no meaningful progress for ${Math.round(pool.STALL_PROGRESS_MS / 60000)}min: ${stalled} (auto-aborted).`,
               `overran past ${Math.round(pool.MAX_CLAIM_AGE_MS / 60000)}min: ${overran} (auto-aborted).`,
               `watchdog alive: last sweep ${s.lastSweep ? `${Math.max(0, Math.round((now - s.lastSweep) / 1000))}s ago` : "never"} (every ${Math.round(reapMs / 1000)}s).`,
               // When the cooled models were last USED rather than inferred, because
@@ -2869,6 +2905,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       // once the hooks are gone, and these are the two maps that would otherwise
       // be the last to be released. See pool.pruneSessions.
       s.activity.clear()
+      s.progress.clear()
       s.children.clear()
       // Publish the empty set so this process's claims stop counting as load for
       // every sibling the moment it exits. Clearing memory alone left the claims

@@ -72,7 +72,12 @@ const mk = async (id, dir) => {
     childCreated: (parentID, childID) =>
       hooks.event({ event: { type: "session.created", properties: { info: { id: childID, parentID } } } }),
     active: (sessionID) =>
-      hooks.event({ event: { type: "message.part.updated", properties: { part: { sessionID, type: "text", text: "x" } } } }),
+      hooks.event({
+        event: {
+          type: "message.part.updated",
+          properties: { part: { sessionID, type: "text", text: "x" }, delta: "x" },
+        },
+      }),
     status: async () => (await hooks.tool.pool_status.execute({}, {})).output,
   }
 }

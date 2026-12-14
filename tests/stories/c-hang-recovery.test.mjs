@@ -11,12 +11,12 @@
 // real timer is unavoidable -- proving the reaper's interval fires on its own --
 // uses a 40 ms interval and a 150 ms wait, justified inline.
 //
-// A third duration bounds the whole thing: MAX_CLAIM_AGE_MS. The other two are
-// silence-based, and silence is resettable by any message event, so a task that
-// hangs while still trickling output resets the clock every time it emits and can
-// therefore never be condemned -- it outlives the mechanism meant to kill it. The
-// tests below pin both halves of the replacement rule: chatty and past the
-// ceiling is killed, chatty and under it is not.
+// Two more rules close the gap the silence rule leaves. A claim with no MEANINGFUL
+// progress for STALL_PROGRESS_MS is "stalled" even when keepalive pings keep the
+// silence clock alive, and a tool call in flight suspends both judgments because a
+// long tool or a nested task is work, not a hang. MAX_CLAIM_AGE_MS remains the last,
+// unconditional bound. The tests below pin the ladder: chatty and past the ceiling
+// is killed, chatty and under it is not.
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
@@ -33,6 +33,7 @@ const MIN = 60_000
 // that the shipped numbers still match the story, which is worth catching.
 const STUCK_MIN_AGE = 5 * MIN
 const STUCK_IDLE = 3 * MIN
+const STALL_PROGRESS = 10 * MIN
 const MAX_CLAIM_AGE = 30 * MIN
 
 const bootPool = async (id, options = {}) => {
@@ -105,12 +106,14 @@ const configWithVariants = (models) => {
 const limitFile = (dir, model) => join(dir, `limit.${model.replace(/[^a-zA-Z0-9._-]/g, "__")}.json`)
 
 /**
- * One message event for a child session. That is the whole of "proof of life":
- * it resets the silence clock, and it is the reason a hung-but-chatty task used
- * to be unkillable. The ceiling tests below use it to make the child look, at
- * every sweep, like the healthiest task in the pool.
+ * One streaming message event for a child session: it resets BOTH the silence
+ * clock (activity) and the stall clock (progress, because of the delta). That is
+ * what real generation looks like, and why a task that is still producing output
+ * is not killed. A bare text part without `delta` is activity only -- the
+ * chatty-hang signature the stall rule catches.
  */
-const keepAlive = (hooks, sessionID) => emit(hooks, "message.part.updated", { part: { sessionID, type: "text" } })
+const keepAlive = (hooks, sessionID) =>
+  emit(hooks, "message.part.updated", { part: { sessionID, type: "text" }, delta: "x" })
 
 // ---------------------------------------------------------------------------
 // US-8 -- detection and abort
@@ -157,8 +160,8 @@ test("[US-8] a young and active claim is left alone", async () => {
 
   await spawnChild(hooks, { agent: {} }, { callID: "c1", childID: "child-busy" })
   clock.advance(STUCK_IDLE * 2)
-  // Still producing output: message traffic is proof of life.
-  await emit(hooks, "message.part.updated", { part: { sessionID: "child-busy", type: "text" } })
+  // Still producing output: a streaming delta is proof of life and progress.
+  await keepAlive(hooks, "child-busy")
   await spawnSweep(hooks)
 
   assert.deepEqual(net.aborted, [], "a working subagent must never be killed")
@@ -687,7 +690,11 @@ test("[US-31] a session that stalls with no limit signal is killed, cooled and r
 // Extension: proof of life from opencode session/task events
 // ---------------------------------------------------------------------------
 
-test("[US-8] claim kept alive by session.status busy is not aborted", async () => {
+test("[US-8] a claim kept alive only by session.status busy is stalled, not kept forever", async () => {
+  // Busy/retry pings are keepalive noise, not progress: they prove opencode still
+  // has the session open, not that the model produced anything. A session that
+  // emits only pings for STALL_PROGRESS is exactly the chatty-hang the stall rule
+  // exists to catch, so it dies at ~10min instead of waiting out the 30min ceiling.
   const clock = fakeClock()
   const net = stubFetch()
   const { hooks } = await bootPool("hang-busy")
@@ -695,17 +702,18 @@ test("[US-8] claim kept alive by session.status busy is not aborted", async () =
   await spawnChild(hooks, { agent: {} }, { callID: "c1", childID: "child-busy-status" })
   assert.equal(net.aborted.length, 0, "a fresh claim is not a hang")
 
-  // Advance the clock minute-by-minute past STUCK_MIN_AGE while emitting the status
-  for (let i = 0; i < STUCK_MIN_AGE / MIN + STUCK_IDLE / MIN + 2; i++) {
+  // Advance minute-by-minute past STALL_PROGRESS while emitting only busy pings.
+  for (let i = 0; i < STALL_PROGRESS / MIN + 1; i++) {
     clock.advance(MIN)
     await emit(hooks, "session.status", { sessionID: "child-busy-status", status: { type: "busy" } })
   }
   // Trigger a sweep with a fresh spawn
   await spawnSweep(hooks)
 
-  assert.deepEqual(net.aborted, [], `status busy must keep it alive, got ${JSON.stringify(net.aborted)}`)
+  assert.deepEqual(net.aborted, ["child-busy-status"], `busy-only traffic must be stalled, got ${JSON.stringify(net.aborted)}`)
   const status = await hooks.tool.pool_status.execute({}, {})
-  assert.match(status.output, /hung .*: 0/, `pool_status must show no hung claims:\n${status.output}`)
+  assert.match(status.output, /hung past \d+min with \d+min silence: 0/, `a ping-only claim was never silent:\n${status.output}`)
+  assert.match(status.output, /stalled with no meaningful progress for 10min: 0/, `the stall already fired and released the claim:\n${status.output}`)
   net.restore()
   await hooks.dispose()
 })
@@ -731,5 +739,99 @@ test("[US-8] claim kept alive by todo.updated and session.updated is not aborted
 
   assert.deepEqual(net.aborted, [], `todo/session updates must keep it alive, got ${JSON.stringify(net.aborted)}`)
   net.restore()
+  await hooks.dispose()
+})
+
+// ---------------------------------------------------------------------------
+// Stall rule and tool-in-flight suspension (US-8)
+// ---------------------------------------------------------------------------
+
+test("[US-8] findStuck separates stalled from hung and suspends a claim with a tool in flight", () => {
+  const s = pool.state({ id: "us8-stalled-unit", dir: scratch("lacode-stalled-") })
+  const t0 = 1_700_000_000_000
+  const now = t0 + 11 * MIN
+
+  // Alive (a busy ping just landed) but no MEANINGFUL progress: stalled, not hung.
+  s.own.set("stalled", { v: "explore", k: 1, m: "hang/model", t: t0, g: "child-stalled" })
+  s.activity.set("child-stalled", now)
+  // Same age and activity, but real progress landed: healthy.
+  s.own.set("healthy", { v: "explore", k: 1, m: "hang/model", t: t0, g: "child-healthy" })
+  s.activity.set("child-healthy", now)
+  s.progress.set("child-healthy", now)
+  // A tool is in flight: suspended even though it has no progress and is silent.
+  s.own.set("suspended", { v: "explore", k: 1, m: "hang/model", t: t0, g: "child-suspended", tr: t0 + MIN })
+
+  const reasons = Object.fromEntries(pool.findStuck(s, now).map((entry) => [entry.key, entry.reason]))
+  assert.deepEqual(reasons, { stalled: "stalled" }, `only the no-progress claim stalls:\n${JSON.stringify(reasons)}`)
+
+  // The absolute ceiling still wins over the suspension.
+  const later = t0 + pool.MAX_CLAIM_AGE_MS + MIN
+  const atCeiling = Object.fromEntries(pool.findStuck(s, later).map((entry) => [entry.key, entry.reason]))
+  assert.equal(atCeiling.suspended, "overran", `the ceiling must still bound a tool in flight:\n${JSON.stringify(atCeiling)}`)
+})
+
+test("[US-8] a busy-only claim is counted as stalled before the sweep and logged as stalled", async () => {
+  const clock = fakeClock()
+  const net = stubFetch()
+  const { hooks, stub } = await bootPool("us8-stalled")
+
+  await spawnChild(hooks, { agent: {} }, { callID: "c1", childID: "child-ping-only" })
+  for (let i = 0; i < STALL_PROGRESS / MIN + 1; i++) {
+    clock.advance(MIN)
+    await emit(hooks, "session.status", { sessionID: "child-ping-only", status: { type: "busy" } })
+  }
+
+  // pool_status judges with the reaper's own rule, so it must already see the stall.
+  const before = await hooks.tool.pool_status.execute({}, {})
+  assert.match(before.output, /stalled with no meaningful progress for 10min: 1/, `status must agree with the reaper:\n${before.output}`)
+  assert.match(before.output, /hung past \d+min with \d+min silence: 0/, `a ping-only claim is never silent:\n${before.output}`)
+
+  await spawnSweep(hooks)
+
+  assert.deepEqual(net.aborted, ["child-ping-only"], `a ping-only claim must be stalled, got ${JSON.stringify(net.aborted)}`)
+  const stalledLine = stub.text().find((line) => /^warn stalled .* no meaningful progress for \d+s; aborted session child-ping-only$/.test(line))
+  assert.ok(stalledLine, `the kill must be reported as stalled, not hung:\n${stub.text().join("\n")}`)
+  net.restore()
+  await hooks.dispose()
+})
+
+test("[US-8] a running tool call suspends judgment, and completion resumes it", async () => {
+  const clock = fakeClock()
+  const net = stubFetch()
+  const { hooks } = await bootPool("us8-tool-suspend")
+
+  await spawnChild(hooks, { agent: {} }, { callID: "c1", childID: "child-tool" })
+  await emit(hooks, "message.part.updated", { part: { sessionID: "child-tool", type: "tool", state: { status: "running" } } })
+
+  // Completely silent for well past the stall threshold, but a tool is in flight.
+  clock.advance(STALL_PROGRESS + 2 * MIN)
+  await spawnSweep(hooks)
+  assert.deepEqual(net.aborted, [], `a tool in flight must suspend stall/hung, got ${JSON.stringify(net.aborted)}`)
+
+  // Completion clears the suspension; with no further progress the claim is now
+  // old AND silent, so the ordinary hang rule takes it.
+  await emit(hooks, "message.part.updated", { part: { sessionID: "child-tool", type: "tool", state: { status: "completed" } } })
+  clock.advance(STUCK_IDLE + MIN)
+  await spawnSweep(hooks)
+  assert.deepEqual(net.aborted, ["child-tool"], `completion must resume judgment, got ${JSON.stringify(net.aborted)}`)
+  net.restore()
+  await hooks.dispose()
+})
+
+test("[US-8] a claim with a tool in flight is exempt from the heartbeat TTL", async () => {
+  const clock = fakeClock()
+  const { hooks } = await bootPool("us8-tool-ttl")
+
+  await spawnChild(hooks, { agent: {} }, { callID: "c1", childID: "child-longtool" })
+  await emit(hooks, "message.part.updated", { part: { sessionID: "child-longtool", type: "tool", state: { status: "running" } } })
+
+  // Outlive the heartbeat TTL without a single event: the exemption is what keeps
+  // the slot from being handed out a second time while the tool runs.
+  clock.advance(pool.CLAIM_TTL_MS + 2 * MIN)
+  await spawnSweep(hooks)
+  await hooks["tool.execute.after"]({ tool: "task", sessionID: "trigger", callID: "trigger" }, {})
+
+  const status = await hooks.tool.pool_status.execute({}, {})
+  assert.match(status.output, /1 claim\(s\) in flight/, `the suspended claim must survive the TTL:\n${status.output}`)
   await hooks.dispose()
 })
