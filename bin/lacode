@@ -132,6 +132,16 @@ const USAGE = `lacode — portable notifications and remote exec for LaCode
       startup. --check only reports; it installs nothing. The new version
       takes effect on the next opencode start.
 
+  lacode render [--target <id>] [--all] [--out <dir>] [--dry-run] [--stdout] [--force] [--check]
+      Render repository context for the given target(s).
+      --target <id>  render one target (repeatable); can be combined with --dry-run, --stdout, --force, --check
+      --all          render all available targets
+      --out <dir>    output base directory (default: process.cwd())
+      --dry-run      plan writes without writing to disk
+      --stdout       print to stdout instead of writing to filesystem
+      --force        also overwrite existing files lacking the lacode render marker (refused by default)
+      --check        verify rendered state without FS mutation; print status for each target
+
 Environment:
   OC_LOCAL_USER        desktop user the tunnel authenticates as
   OC_TUNNEL_PORT       reverse-forward listener port (default 10022)
@@ -297,6 +307,21 @@ switch (command) {
       for (const file of report.staleSources ?? []) console.log(`  newer than dist: ${file}`)
     }
     process.exit(0)
+    break
+  }
+
+  case "render": {
+    // dynamic import to avoid bundling the new CLI module into the main binary
+    const { parseRenderArgs, runRender } = await import("../src/lib/render/cli.ts")
+    const parseResult = parseRenderArgs(argv)
+
+    if (!parseResult.ok) {
+      console.error(`lacode render: ${parseResult.error}`)
+      process.exit(2)
+    }
+
+    const exitCode = await runRender(parseResult.action)
+    process.exit(exitCode)
     break
   }
 

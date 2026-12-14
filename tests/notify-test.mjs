@@ -2108,6 +2108,50 @@ await check("health check: broken remote (OC_LOCAL_USER unset) shows exactly one
   }
 })
 
+await check("health check: remote whose OC_LOCAL_USER comes only from the marker file shows no warning toast", async () => {
+  // The VS Code Remote-SSH shape: SSH_CLIENT is set, but OC_LOCAL_USER is not
+  // in the environment -- it lives only in ~/.config/opencode/remote.env,
+  // which postpublish/oc-sync writes. The health check must resolve the user
+  // through the tunnel config (marker included), not read process.env
+  // directly, or a perfectly reachable desktop warns as "unset".
+  const dir = mkdtempSync(join(tmpdir(), "notify-"))
+  const home = mkdtempSync(join(tmpdir(), "notify-marker-home-"))
+  const markerDir = join(home, ".config", "opencode")
+  mkdirSync(markerDir, { recursive: true })
+  writeFileSync(join(markerDir, "remote.env"), "export OC_LOCAL_USER=lawaty\nexport OC_TUNNEL_PORT=10029\n")
+  const sessions = { root: { id: "root", title: "Deploy" } }
+  const client = makeClient(sessions)
+  const prevAdapter = process.env.LACODE_NOTIFY_ADAPTER
+  const prevSshClient = process.env.SSH_CLIENT
+  const prevSshTty = process.env.SSH_TTY
+  const prevLocalUser = process.env.OC_LOCAL_USER
+  const prevHome = process.env.HOME
+  process.env.SSH_CLIENT = "x"
+  delete process.env.OC_LOCAL_USER
+  process.env.LACODE_NOTIFY_ADAPTER = "none"
+  process.env.HOME = home
+  try {
+    const hooks = await Notify({ client, directory: dir })
+    await hooks.event({ event: { type: "session.status", properties: { sessionID: "root", status: { type: "busy" } } } })
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const toasts = client.toasts.filter((t) => t.body?.title === "Notifications are not being delivered")
+    assert(toasts.length === 0, `a marker-resolved remote must not warn, got: ${JSON.stringify(client.toasts)}`)
+  } finally {
+    if (prevAdapter === undefined) delete process.env.LACODE_NOTIFY_ADAPTER
+    else process.env.LACODE_NOTIFY_ADAPTER = prevAdapter
+    if (prevSshClient === undefined) delete process.env.SSH_CLIENT
+    else process.env.SSH_CLIENT = prevSshClient
+    if (prevSshTty === undefined) delete process.env.SSH_TTY
+    else process.env.SSH_TTY = prevSshTty
+    if (prevLocalUser === undefined) delete process.env.OC_LOCAL_USER
+    else process.env.OC_LOCAL_USER = prevLocalUser
+    if (prevHome === undefined) delete process.env.HOME
+    else process.env.HOME = prevHome
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 await check("health check: local adapter=none (no SSH) shows the no-channel toast", async () => {
   const dir = mkdtempSync(join(tmpdir(), "notify-"))
   const sessions = { root: { id: "root", title: "Deploy" } }

@@ -7,6 +7,18 @@ All notable changes to LaCode are recorded here. The format follows
 Versions come from git release commits; the npm version is bumped in the same
 commit as the changelog entry it describes.
 
+## [Unreleased]
+
+## [3.0.0-beta.0] — portable renders and remote-env fallback (2026-12-15)
+
+### Added
+
+- `lacode render` renders LaCode instructions, agent roles, and portable commands for other coding agents (`opencode`, `claude-code`, `codex`, `copilot`, `antigravity`, `generic`), with marker-gated writes, pointer append behavior, `--dry-run`/`--stdout`/`--check`, and `docs/PORTABILITY.md`.
+
+### Changed
+
+- Tunnel remote detection now falls back to the remote-host marker `~/.config/opencode/remote.env` for unset or empty `OC_*` values (environment values still win), and a marker or environment `OC_LOCAL_USER` is treated as a remote signal — fixing VS Code Remote-SSH sessions being misrouted to the local desktop.
+
 ## [2.8.0-beta.11] — progress-based watchdog, time-boxed subagents, notification hardening (2026-12-14)
 
 ### Added

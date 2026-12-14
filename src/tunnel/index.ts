@@ -25,8 +25,12 @@
 //
 // Nothing here knows how the tunnel is established. Configure it with the
 // environment (OC_LOCAL_USER, OC_TUNNEL_PORT, OC_NOTIFY_KEY) or by passing a
-// TunnelConfig; there is no discovery, no system probing, and no writes.
+// TunnelConfig; there is no discovery, no system probing, and no writes. The
+// one exception is the remote-host marker file
+// `<home>/.config/opencode/remote.env`, read as a fallback for the `OC_*`
+// values when the environment does not provide them (the environment wins).
 
+import { readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { NOTIFY_CLOSE_ENV, NOTIFY_SESSION_ENV } from "../lib/notify.ts"
@@ -81,25 +85,82 @@ export type TunnelConfig = {
 }
 
 /**
+ * The remote-host marker file, read as a fallback for the `OC_*` values.
+ *
+ * postpublish/oc-sync writes `<home>/.config/opencode/remote.env` on a remote
+ * host with lines like `export OC_LOCAL_USER=lawaty` and
+ * `export OC_TUNNEL_PORT=10029`. The parsing mirrors `bin/oc`'s
+ * `read_notify_env` where sensible: trim each line, skip blanks and `#`
+ * comments, strip a leading `export `, split on the first `=`, and strip
+ * surrounding single/double quotes. A missing or unreadable marker yields an
+ * empty map; this never throws. The home directory comes from `env.HOME`
+ * (falling back to `homedir()`), so a caller can point resolution at a
+ * different home, as the tests do.
+ */
+const readNotifyEnvFile = (env: NodeJS.ProcessEnv = process.env): Record<string, string> => {
+  let text: string
+  try {
+    text = readFileSync(join(env.HOME || homedir(), ".config", "opencode", "remote.env"), "utf8")
+  } catch {
+    return {}
+  }
+  const values: Record<string, string> = {}
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line || line.startsWith("#")) continue
+    const body = line.startsWith("export ") ? line.slice("export ".length).trim() : line
+    const eq = body.indexOf("=")
+    if (eq <= 0) continue
+    const key = body.slice(0, eq).trim()
+    let value = body.slice(eq + 1).trim()
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1)
+    }
+    if (key) values[key] = value
+  }
+  return values
+}
+
+/**
  * Every value has a default so a caller that knows nothing still gets something
  * that works locally. Reading them from the environment (rather than probing
- * `id -un`, or a per-host marker file) is what keeps this portable: on a remote
- * account `id -un` is frequently root, which is never the desktop user.
+ * `id -un`) is what keeps this portable: on a remote account `id -un` is
+ * frequently root, which is never the desktop user. A value the environment
+ * does not provide falls back to the remote-host marker file; the environment
+ * always wins over the marker.
  */
 export function resolveTunnel(env: NodeJS.ProcessEnv = process.env): TunnelConfig {
-  const port = Number(env.OC_TUNNEL_PORT)
+  const marker = readNotifyEnvFile(env)
+  const pick = (name: string): string => {
+    const fromEnv = env[name]
+    if (fromEnv !== undefined && fromEnv !== "") return fromEnv
+    return marker[name] ?? ""
+  }
+  // An empty marker value must not defeat the defaults below, so the marker is
+  // consulted through `pick` and the numeric/key defaults apply after.
+  const port = Number(pick("OC_TUNNEL_PORT"))
+  const keyFromEnvOrMarker = pick("OC_NOTIFY_KEY")
   return {
-    user: env.OC_LOCAL_USER ?? "",
-    host: env.OC_LOCAL_HOST ?? "",
+    user: pick("OC_LOCAL_USER"),
+    host: pick("OC_LOCAL_HOST"),
     port: Number.isFinite(port) && port > 0 ? port : 10022,
-    key: env.OC_NOTIFY_KEY ?? join(homedir(), ".ssh", "lacode_notify"),
-    connectTimeoutMs: Number(env.OC_CONNECT_TIMEOUT_MS) || 5000,
+    key: keyFromEnvOrMarker || join(env.HOME || homedir(), ".ssh", "lacode_notify"),
+    connectTimeoutMs: Number(pick("OC_CONNECT_TIMEOUT_MS")) || 5000,
   }
 }
 
-/** True when this process is running on the other end of an SSH connection. */
+/**
+ * True when this process is running on the other end of an SSH connection.
+ *
+ * `SSH_CLIENT`/`SSH_TTY` cover an interactive ssh. A VS Code Remote-SSH server
+ * process may have neither, so a non-empty `OC_LOCAL_USER` -- in the
+ * environment or in the remote-host marker file -- is also a remote signal: a
+ * desktop user has only ever been named on a host that is not the desktop.
+ */
 export function isRemote(env: NodeJS.ProcessEnv = process.env): boolean {
-  return Boolean(env.SSH_CLIENT || env.SSH_TTY)
+  if (env.SSH_CLIENT || env.SSH_TTY) return true
+  if (env.OC_LOCAL_USER) return true
+  return Boolean(readNotifyEnvFile(env).OC_LOCAL_USER)
 }
 
 /**

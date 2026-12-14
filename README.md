@@ -375,6 +375,16 @@ provider's response shape or a transient gateway fault cannot fail a spawn
 (`src/lib/provider-compat.ts`). Both degrade silently when the platform or host
 does not support them.
 
+## Use with other coding agents
+
+LaCode can render its instructions, agent roles, and command templates for other coding agents from the canonical source.
+
+```sh
+lacode render --all
+```
+
+Run it from the repository root and commit the generated files. See [docs/PORTABILITY.md](docs/PORTABILITY.md) for targets, safety checks, and verification status.
+
 ## Context map
 
 Agents are stateless between tasks, and exploring your repository is the most

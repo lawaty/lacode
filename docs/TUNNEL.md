@@ -210,6 +210,17 @@ notification regardless.
 | `OC_SSH_TIMEOUT_MS` | `30000` | Ceiling on `forward`. |
 | `OC_TUNNEL_PORT` | `10022` | Reverse-forward listener port. Used when `OC_LOCAL_HOST` is unset. |
 
+The values resolved through the marker — `OC_LOCAL_USER`, `OC_LOCAL_HOST`,
+`OC_TUNNEL_PORT`, `OC_NOTIFY_KEY` and `OC_CONNECT_TIMEOUT_MS` — left unset
+(or empty) in the environment fall back to
+`<home>/.config/opencode/remote.env`, the marker file postpublish/oc-sync
+writes on the remote host (`export OC_LOCAL_USER=…`, `export
+OC_TUNNEL_PORT=…`). The environment always wins over the marker, and the
+defaults above apply when neither provides a value; `OC_SSH_TIMEOUT_MS` is
+read from the environment only. The marker is also a remote signal: a
+non-empty `OC_LOCAL_USER` in it marks the session remote even when
+`SSH_CLIENT`/`SSH_TTY` are absent.
+
 `OC_LOCAL_USER` is read rather than probed on purpose. `id -un` on a remote
 account frequently returns `root`, and a dbus path built from that reaches
 nobody's desktop. Guessing the desktop user is worse than failing.

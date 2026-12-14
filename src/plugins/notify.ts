@@ -4,7 +4,7 @@ import type { Hooks } from "@opencode-ai/plugin"
 import { findNotifyHelper } from "../lib/desktop-notify.ts"
 import { describeNotify } from "../lib/notify-adapter/doctor.ts"
 import { readModes } from "../lib/modes.ts"
-import { isRemote } from "../tunnel/index.ts"
+import { isRemote, resolveTunnel } from "../tunnel/index.ts"
 import {
   NOTIFY_CLOSE_ENV,
   NOTIFY_OUTCOMES,
@@ -338,7 +338,7 @@ export const notifyHooks = (async ({ client, directory }, options?: unknown, dep
       const info = describeNotify({ platform: process.platform, env: process.env })
       let reason: string | undefined
       if (isRemote()) {
-        if (!process.env.OC_LOCAL_USER) reason = "remote session but OC_LOCAL_USER is unset, so notifications cannot reach your desktop"
+        if (!resolveTunnel(process.env).user) reason = "remote session but OC_LOCAL_USER is unset, so notifications cannot reach your desktop"
       } else if (info.adapter === "none") {
         reason = `no desktop notification channel is available (adapter=${info.adapter}, chain=${info.adapterChain ?? "unknown"})`
       }

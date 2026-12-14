@@ -18,7 +18,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { promisify } from "node:util"
 import { ROOT, cleanupAll, scratch, settle } from "./_harness.mjs"
@@ -739,7 +739,7 @@ test("[US-14] doctor reports what the environment resolves to without failing wh
   assert.match(remote.stdout, /OC_LOCAL_USER is unset/, "doctor must say what is missing")
 })
 
-const { describe: describeEnv, localChannel, safeCorrelationKey, safeMessage, safeTitle, sendLocal, sendRemote, soundChannel } =
+const { describe: describeEnv, isRemote, localChannel, resolveTunnel, safeCorrelationKey, safeMessage, safeTitle, sendLocal, sendRemote, soundChannel } =
   await import(join(ROOT, "src", "tunnel", "index.ts"))
 
 /**
@@ -1751,6 +1751,117 @@ test("[US-13] an actionable request that fails is NOT retried (no duplicate perm
   }
   const calls = stub.invocations()
   assert.equal(calls.length, 1, `an actionable request must not be retried, got ${calls.length} invocations`)
+})
+
+/**
+ * A temp HOME whose `.config/opencode/remote.env` names the same desktop user
+ * and tunnel port postpublish/oc-sync writes on a real remote host.
+ */
+const remoteMarkerHome = (lines) => {
+  const home = scratch("remote-home-")
+  const dir = join(home, ".config", "opencode")
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, "remote.env"), lines.join("\n") + "\n")
+  return home
+}
+
+test("[US-13] the remote-host marker alone marks a session remote and resolves the tunnel user and port", () => {
+  // A VS Code Remote-SSH server process can have no SSH_CLIENT/SSH_TTY and no
+  // exported OC_*: without the marker it was misrouted to the local channel.
+  const home = remoteMarkerHome([
+    "# written by postpublish/oc-sync on the remote host",
+    "export OC_LOCAL_USER=lawaty",
+    'export OC_TUNNEL_PORT="10029"',
+    "export OC_CONNECT_TIMEOUT_MS=2500",
+    "OC_LOCAL_HOST=desktop.example",
+    "",
+    "export UNRELATED='kept'",
+  ])
+  const env = { HOME: home }
+  try {
+    assert.equal(isRemote(env), true, "a marker OC_LOCAL_USER is a remote signal on its own")
+    const tunnel = resolveTunnel(env)
+    assert.equal(tunnel.user, "lawaty", `the desktop user comes from the marker: ${JSON.stringify(tunnel)}`)
+    assert.equal(tunnel.port, 10029, `the tunnel port comes from the marker (quotes stripped): ${JSON.stringify(tunnel)}`)
+    assert.equal(tunnel.host, "desktop.example", "a marker line without `export ` parses the same way")
+    assert.equal(tunnel.connectTimeoutMs, 2500, "the connect timeout falls back to the marker too")
+    assert.equal(tunnel.key, join(home, ".ssh", "lacode_notify"), "an unset key keeps the home-relative default")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+
+  // No marker at all: resolution is the old behaviour, unchanged.
+  const bareHome = scratch("no-marker-home-")
+  try {
+    const bare = { HOME: bareHome }
+    assert.equal(isRemote(bare), false, "no SSH signal and no marker means local")
+    assert.deepEqual(resolveTunnel(bare), {
+      user: "",
+      host: "",
+      port: 10022,
+      key: join(bareHome, ".ssh", "lacode_notify"),
+      connectTimeoutMs: 5000,
+    })
+  } finally {
+    rmSync(bareHome, { recursive: true, force: true })
+  }
+})
+
+test("[US-13] environment values override marker values when both are present", () => {
+  const home = remoteMarkerHome([
+    "export OC_LOCAL_USER=marker-user",
+    "export OC_LOCAL_HOST=marker.example",
+    "export OC_TUNNEL_PORT=10029",
+    "export OC_NOTIFY_KEY=/marker/key",
+    "export OC_CONNECT_TIMEOUT_MS=2500",
+  ])
+  try {
+    const tunnel = resolveTunnel({
+      HOME: home,
+      OC_LOCAL_USER: "env-user",
+      OC_LOCAL_HOST: "env.example",
+      OC_TUNNEL_PORT: "34567",
+      OC_NOTIFY_KEY: "/env/key",
+      OC_CONNECT_TIMEOUT_MS: "9000",
+    })
+    assert.equal(tunnel.user, "env-user", "the environment user beats the marker")
+    assert.equal(tunnel.host, "env.example", "the environment host beats the marker")
+    assert.equal(tunnel.port, 34567, "the environment port beats the marker")
+    assert.equal(tunnel.key, "/env/key", "the environment key beats the marker")
+    assert.equal(tunnel.connectTimeoutMs, 9000, "the environment timeout beats the marker")
+
+    // An EMPTY environment value is not a value: the marker still applies.
+    const emptyEnv = resolveTunnel({ HOME: home, OC_LOCAL_USER: "", OC_TUNNEL_PORT: "" })
+    assert.equal(emptyEnv.user, "marker-user", "an empty env user falls back to the marker")
+    assert.equal(emptyEnv.port, 10029, "an empty env port falls back to the marker")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("[US-13] a remote send routed by the marker alone crosses the ssh hop, never the local desktop", async () => {
+  // The transport is stubbed exactly as the US-13 tests above stub it: the ssh
+  // stub records its argv and exits 0, so "it went over the hop" is a file read.
+  const transports = stubTransport()
+  // lacode() scrubs the inherited environment into a temp HOME of its own, so
+  // the marker is planted in THAT home: the subprocess is the real CLI over a
+  // real HOME, carrying no SSH_CLIENT/SSH_TTY/OC_* of its own. (It also
+  // restores nothing because lacode() owns the child's env entirely.)
+  const cliHome = scratch("cli-home-")
+  const markerDir = join(cliHome, ".config", "opencode")
+  mkdirSync(markerDir, { recursive: true })
+  writeFileSync(join(markerDir, "remote.env"), "export OC_LOCAL_USER=lawaty\nexport OC_TUNNEL_PORT=10029\n")
+  try {
+    const result = await lacode(["notify", "T", "M"], { transports, env: { HOME: cliHome } })
+    assert.equal(result.code, 0, `fire-and-forget must exit 0: ${result.stderr}`)
+    const hop = transports.sshArgv()
+    assert.ok(hop.length > 0, "the notification must cross the ssh hop")
+    assert.ok(hop.includes("10029"), `the hop must use the marker's tunnel port: ${JSON.stringify(hop)}`)
+    assert.equal(hop.find((a) => a.includes("@")), "lawaty@localhost", `the hop must name the marker's desktop user: ${JSON.stringify(hop)}`)
+    assert.deepEqual(transports.desktopArgv(), [], "a marker-routed send must never fall back to the local desktop here")
+  } finally {
+    rmSync(cliHome, { recursive: true, force: true })
+  }
 })
 
 test("[US-13] the legacy (no OC_LOCAL_HOST) path retries once without mux", async () => {
