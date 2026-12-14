@@ -205,6 +205,8 @@ const SSH_OPTS = [
   "-o", "ClearAllForwardings=yes",
   "-o", "LogLevel=ERROR",
   "-o", "StrictHostKeyChecking=accept-new",
+  "-o", "ServerAliveInterval=15",
+  "-o", "ServerAliveCountMax=2",
 ]
 
 /**
@@ -294,37 +296,29 @@ export function sendRemote(request: NotifyRequest, tunnel: TunnelConfig): Result
   const timeoutMs = actionable
     ? Math.max(tunnel.connectTimeoutMs + 2000, ACTION_WAIT_MS + 2000)
     : tunnel.connectTimeoutMs + 2000
-  const deliver = (args: string[]): Result => {
-    const result = exec("ssh", args, { timeout: timeoutMs })
-    // The forced command prints the NAME of the clicked button on its stdout,
-    // and ssh carries that back: it is the whole answer to an actionable
-    // request. Empty stdout means the user dismissed the popup without
-    // choosing.
-    const action = actionable ? result.stdout.trim() : ""
-    return {
-      ok: result.ok,
-      detail: result.ok ? undefined : result.stderr || result.detail,
-      transport: "remote",
-      ...(action ? { action } : {}),
-    }
-  }
-  // Direct ssh (default when OC_LOCAL_HOST is set): the caller owns the transport
-  // and ControlPersist keeps one connection warm. There is no reverse forward, no
-  // listening port and no systemd unit -- nothing to sync and nothing to manage.
-  if (tunnel.host) {
-    return deliver([
-      ...SSH_OPTS,
-      ...CONTROL_OPTS,
-      ...connect,
-      "-i",
-      tunnel.key,
-      `${tunnel.user}@${tunnel.host}`,
-      "--",
-      encodePayload(request),
-    ])
-  }
-  // Legacy reverse-forward fallback, kept until every host sets OC_LOCAL_HOST.
-  return deliver([
+  const NO_MUX = ["-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ControlPersist=no"]
+
+  const directNormal = [
+    ...SSH_OPTS,
+    ...CONTROL_OPTS,
+    ...connect,
+    "-i",
+    tunnel.key,
+    `${tunnel.user}@${tunnel.host}`,
+    "--",
+    encodePayload(request),
+  ]
+  const directRetry = [
+    ...SSH_OPTS,
+    ...NO_MUX,
+    ...connect,
+    "-i",
+    tunnel.key,
+    `${tunnel.user}@${tunnel.host}`,
+    "--",
+    encodePayload(request),
+  ]
+  const legacyNormal = [
     ...SSH_OPTS,
     ...connect,
     "-i",
@@ -334,7 +328,58 @@ export function sendRemote(request: NotifyRequest, tunnel: TunnelConfig): Result
     `${tunnel.user}@localhost`,
     "--",
     encodePayload(request),
-  ])
+  ]
+  const legacyRetry = [
+    ...SSH_OPTS,
+    ...NO_MUX,
+    ...connect,
+    "-i",
+    tunnel.key,
+    "-p",
+    String(tunnel.port),
+    `${tunnel.user}@localhost`,
+    "--",
+    encodePayload(request),
+  ]
+
+  // A spawnSync timeout reports as the exec-level detail "ETIMEDOUT" when the
+  // child never arrives; a dead master socket lingers and every notification
+  // rides it -- don't retry. The timeout decision must read that exec-level
+  // detail, not the public Result.detail below, because the public detail is
+  // shadowed by any stderr the child managed to write before it timed out.
+  const deliver = (args: string[]): { result: Result; timedOut: boolean } => {
+    const raw = exec("ssh", args, { timeout: timeoutMs })
+    // The forced command prints the NAME of the clicked button on its stdout,
+    // and ssh carries that back: it is the whole answer to an actionable
+    // request. Empty stdout means the user dismissed the popup without
+    // choosing.
+    const action = actionable ? raw.stdout.trim() : ""
+    const result: Result = {
+      ok: raw.ok,
+      detail: raw.ok ? undefined : raw.stderr || raw.detail,
+      transport: "remote",
+      ...(action ? { action } : {}),
+    }
+    return { result, timedOut: raw.detail === "ETIMEDOUT" }
+  }
+
+  if (tunnel.host) {
+    const first = deliver(directNormal)
+    if (first.result.ok) return first.result
+    if (first.timedOut) return first.result
+    // An actionable request that was delivered can still return non-ok (the
+    // receiver exits 1 when notify-send returns non-zero after display, or
+    // the ssh return path drops), so retrying it would re-raise the same
+    // permission popup. A non-timeout failure of an actionable request is
+    // therefore returned as-is, never retried.
+    if (actionable) return first.result
+    return deliver(directRetry).result
+  }
+  const first = deliver(legacyNormal)
+  if (first.result.ok) return first.result
+  if (first.timedOut) return first.result
+  if (actionable) return first.result
+  return deliver(legacyRetry).result
 }
 
 /**

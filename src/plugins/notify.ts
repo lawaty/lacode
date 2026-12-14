@@ -2,7 +2,9 @@ import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import type { Hooks } from "@opencode-ai/plugin"
 import { findNotifyHelper } from "../lib/desktop-notify.ts"
+import { describeNotify } from "../lib/notify-adapter/doctor.ts"
 import { readModes } from "../lib/modes.ts"
+import { isRemote } from "../tunnel/index.ts"
 import {
   NOTIFY_CLOSE_ENV,
   NOTIFY_OUTCOMES,
@@ -323,6 +325,41 @@ export const notifyHooks = (async ({ client, directory }, options?: unknown, dep
   // Helpers currently running. Bounded by MAX_INFLIGHT_HELPERS; see that constant
   // for why the bound is on the spawn and not on the notification decision.
   let inflight = 0
+  // At most one in-app toast per distinct delivery failure detail per 10 minutes.
+  // Bounded: a noisy failure storm must not grow this map without limit.
+  const deliveryToastSeen = new Map<string, number>()
+  const DELIVERY_TOAST_COOLDOWN_MS = 10 * 60_000
+
+  // One-shot health check on first event (US-style: warn if notifications cannot deliver).
+  // Runs async, never blocks the event path, and never runs more than once per plugin instance.
+  let healthChecked = false
+  const runHealthCheck = async () => {
+    try {
+      const info = describeNotify({ platform: process.platform, env: process.env })
+      let reason: string | undefined
+      if (isRemote()) {
+        if (!process.env.OC_LOCAL_USER) reason = "remote session but OC_LOCAL_USER is unset, so notifications cannot reach your desktop"
+      } else if (info.adapter === "none") {
+        reason = `no desktop notification channel is available (adapter=${info.adapter}, chain=${info.adapterChain ?? "unknown"})`
+      }
+      if (!reason) return
+      void log("warn", reason)
+      try {
+        await client.tui?.showToast?.({
+          body: {
+            title: "Notifications are not being delivered",
+            message: `${reason} — run \`lacode doctor\` for details.`,
+            variant: "warning",
+            duration: 12000,
+          },
+        })
+      } catch {
+        /* no TUI attached */
+      }
+    } catch {
+      /* health check must never throw */
+    }
+  }
 
   // The per-session stores that grow with every session seen; they are capped
   // so a long-running server cannot let them grow without bound. See MAX_TRACKED_SESSIONS.
@@ -597,15 +634,21 @@ export const notifyHooks = (async ({ client, directory }, options?: unknown, dep
         // failed delivery as sent. Stderr is still treated as a failure, because a
         // successful send is silent and there is nothing benign for it to print.
         const ok = code === 0 && noise === ""
-        if (!ok) {
-          void log("warn", `notification not delivered: ${noise || `helper exit ${code}`}`, {
-            title,
-            message,
-          })
-        }
-        // An empty stdout means the user dismissed the popup without choosing.
         const action = actionable ? stdout.trim() : ""
+        const detail = noise || `helper exit ${code}`
+        if (!ok) void log("warn", `notification not delivered: ${detail}`, { title, message })
         finish({ ok, detail: noise || undefined, ...(action ? { action } : {}) })
+        if (!ok) {
+          const now = Date.now()
+          const last = deliveryToastSeen.get(detail) ?? 0
+          if (now - last >= DELIVERY_TOAST_COOLDOWN_MS) {
+            if (deliveryToastSeen.size > 50) deliveryToastSeen.clear()
+            deliveryToastSeen.set(detail, now)
+            void (async () => {
+              try { await client.tui?.showToast?.({ body: { title: "Notification not delivered", message: `${detail} — run \`lacode doctor\` to check your notification channel.`, variant: "error", duration: 10000 } }) } catch { /* no TUI attached */ }
+            })()
+          }
+        }
       })
       if (!actionable) child.unref()
     })
@@ -974,6 +1017,10 @@ export const notifyHooks = (async ({ client, directory }, options?: unknown, dep
 
   return {
     event: async ({ event }) => {
+      if (!healthChecked) {
+        healthChecked = true
+        queueMicrotask(() => void runHealthCheck())
+      }
       try {
         if (event.type === "session.status") {
           // busy is the reliable "work is happening" signal. session.updated also

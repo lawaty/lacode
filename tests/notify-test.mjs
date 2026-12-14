@@ -623,9 +623,12 @@ await check("the plugin is registered by directory, not config", async () => {
 
 const makeClient = (sessions) => {
   const logs = []
+  const toasts = []
   return {
     logs,
+    toasts,
     app: { log: async ({ body }) => logs.push(`${body.level} ${body.message}`) },
+    tui: { showToast: async (args) => { toasts.push(args) } },
     session: {
       get: async ({ path: { id } }) => {
         const info = sessions[id]
@@ -874,6 +877,56 @@ await check("a non-zero helper exit is a failure even with no stderr", async () 
     !client.logs.some((line) => line.startsWith("info notified")),
     `a silent non-zero exit must not be logged as notified: ${JSON.stringify(client.logs)}`,
   )
+
+  delete process.env.OC_NOTIFY_HELPER
+  rmSync(dir, { recursive: true, force: true })
+})
+
+await check("a failed delivery also shows an in-app error toast with the failure detail", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "notify-"))
+  const helper = join(dir, "oc-notify")
+  writeFileSync(helper, "#!/usr/bin/env bash\necho 'oc: could not reach the local desktop' >&2\nexit 0\n", {
+    mode: 0o755,
+  })
+
+  const client = makeClient({ root: { id: "root", title: "Remote task" } })
+  const hooks = await Notify({ client, directory: dir })
+  process.env.OC_NOTIFY_HELPER = helper
+
+  await hooks.event({ event: { type: "session.status", properties: { sessionID: "root", status: { type: "busy" } } } })
+  await hooks.event({ event: { type: "session.idle", properties: { sessionID: "root" } } })
+  await new Promise((resolve) => setTimeout(resolve, 800))
+
+  assert(client.toasts.length === 1, `expected one toast, got ${client.toasts.length}: ${JSON.stringify(client.toasts)}`)
+  const toast = client.toasts[0].body
+  assert(toast.title === "Notification not delivered", `wrong title: ${toast.title}`)
+  assert(toast.variant === "error", `wrong variant: ${toast.variant}`)
+  assert(toast.duration === 10000, `wrong duration: ${toast.duration}`)
+  assert(
+    toast.message === "oc: could not reach the local desktop — run `lacode doctor` to check your notification channel.",
+    `wrong message: ${toast.message}`,
+  )
+
+  delete process.env.OC_NOTIFY_HELPER
+  rmSync(dir, { recursive: true, force: true })
+})
+
+await check("a successful delivery does not show a delivery-failure toast", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "notify-"))
+  const sent = join(dir, "sent.log")
+  const helper = fakeHelper(dir, sent)
+
+  const client = makeClient({ root: { id: "root", title: "Deploy" } })
+  const hooks = await Notify({ client, directory: dir })
+  process.env.OC_NOTIFY_HELPER = helper
+
+  await hooks.event({ event: { type: "session.status", properties: { sessionID: "root", status: { type: "busy" } } } })
+  await hooks.event({ event: { type: "session.idle", properties: { sessionID: "root" } } })
+  await new Promise((resolve) => setTimeout(resolve, 800))
+
+  const lines = existsSync(sent) ? readFileSync(sent, "utf8").trim().split("\n").filter(Boolean) : []
+  assert(lines.length === 1, `expected one notification, got ${lines.length}`)
+  assert(client.toasts.length === 0, `no toast on success: ${JSON.stringify(client.toasts)}`)
 
   delete process.env.OC_NOTIFY_HELPER
   rmSync(dir, { recursive: true, force: true })
@@ -1897,6 +1950,251 @@ test("completion: markCompletion overwrites an existing marker", async () => {
     const content = readFileSync(path, "utf8")
     nodeAssert.ok(content.includes("error"), `marker content should include error: ${content}`)
   } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await check("health check: unavailable channel (adapter=none) shows one warning toast on first event", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "notify-"))
+  const sessions = { root: { id: "root", title: "Deploy" } }
+  const client = makeClient(sessions)
+  const prev = process.env.LACODE_NOTIFY_ADAPTER
+  process.env.LACODE_NOTIFY_ADAPTER = "none"
+  try {
+    const hooks = await Notify({ client, directory: dir })
+    await hooks.event({ event: { type: "session.status", properties: { sessionID: "root", status: { type: "busy" } } } })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const toasts = client.toasts.filter((t) => t.body?.title === "Notifications are not being delivered")
+    assert(toasts.length === 1, `expected 1 health-check toast, got ${toasts.length}: ${JSON.stringify(client.toasts)}`)
+    assert(toasts[0].body.variant === "warning", `wrong variant: ${toasts[0].body.variant}`)
+    assert(toasts[0].body.duration === 12000, `wrong duration: ${toasts[0].body.duration}`)
+    assert(
+      toasts[0].body.message.includes("no desktop notification channel is available") &&
+        toasts[0].body.message.includes("adapter=none") &&
+        toasts[0].body.message.includes("run `lacode doctor`"),
+      `wrong message: ${toasts[0].body.message}`,
+    )
+    assert(
+      client.logs.some((line) => line.includes("warn") && line.includes("no desktop notification channel is available")),
+      `expected warning log, got: ${JSON.stringify(client.logs)}`,
+    )
+  } finally {
+    if (prev === undefined) delete process.env.LACODE_NOTIFY_ADAPTER
+    else process.env.LACODE_NOTIFY_ADAPTER = prev
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await check("health check: healthy channel yields no health-check toast", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "notify-"))
+  const sessions = { root: { id: "root", title: "Deploy" } }
+  const client = makeClient(sessions)
+  const prevAdapter = process.env.LACODE_NOTIFY_ADAPTER
+  const prevSshClient = process.env.SSH_CLIENT
+  const prevSshTty = process.env.SSH_TTY
+  const prevLocalUser = process.env.OC_LOCAL_USER
+  // Force a selected adapter (override skips probe but is not "none") and ensure not treated as remote-missing-user.
+  process.env.LACODE_NOTIFY_ADAPTER = "notify-send"
+  delete process.env.SSH_CLIENT
+  delete process.env.SSH_TTY
+  delete process.env.OC_LOCAL_USER
+  try {
+    const hooks = await Notify({ client, directory: dir })
+    await hooks.event({ event: { type: "session.status", properties: { sessionID: "root", status: { type: "busy" } } } })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const toasts = client.toasts.filter((t) => t.body?.title === "Notifications are not being delivered")
+    assert(toasts.length === 0, `expected no health-check toast, got: ${JSON.stringify(client.toasts)}`)
+  } finally {
+    if (prevAdapter === undefined) delete process.env.LACODE_NOTIFY_ADAPTER
+    else process.env.LACODE_NOTIFY_ADAPTER = prevAdapter
+    if (prevSshClient === undefined) delete process.env.SSH_CLIENT
+    else process.env.SSH_CLIENT = prevSshClient
+    if (prevSshTty === undefined) delete process.env.SSH_TTY
+    else process.env.SSH_TTY = prevSshTty
+    if (prevLocalUser === undefined) delete process.env.OC_LOCAL_USER
+    else process.env.OC_LOCAL_USER = prevLocalUser
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await check("health check: two events still yield only one health-check toast", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "notify-"))
+  const sessions = { root: { id: "root", title: "Deploy" } }
+  const client = makeClient(sessions)
+  const prev = process.env.LACODE_NOTIFY_ADAPTER
+  process.env.LACODE_NOTIFY_ADAPTER = "none"
+  try {
+    const hooks = await Notify({ client, directory: dir })
+    await hooks.event({ event: { type: "session.status", properties: { sessionID: "root", status: { type: "busy" } } } })
+    await hooks.event({ event: { type: "session.idle", properties: { sessionID: "root" } } })
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const toasts = client.toasts.filter((t) => t.body?.title === "Notifications are not being delivered")
+    assert(toasts.length === 1, `expected exactly 1 health-check toast, got ${toasts.length}: ${JSON.stringify(client.toasts)}`)
+  } finally {
+    if (prev === undefined) delete process.env.LACODE_NOTIFY_ADAPTER
+    else process.env.LACODE_NOTIFY_ADAPTER = prev
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// ---------------------------------------------------------------------------
+// FIX A: the health check evaluates remote FIRST. On a headless remote the
+// LOCAL adapter is legitimately "none" even when delivery works through the
+// SSH hop, so an adapter=none-first check warns on a healthy remote and
+// gives a broken remote the wrong message.
+// ---------------------------------------------------------------------------
+
+await check("health check: healthy remote (OC_LOCAL_USER set, adapter=none) shows no warning toast", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "notify-"))
+  const sessions = { root: { id: "root", title: "Deploy" } }
+  const client = makeClient(sessions)
+  const prevAdapter = process.env.LACODE_NOTIFY_ADAPTER
+  const prevSshClient = process.env.SSH_CLIENT
+  const prevSshTty = process.env.SSH_TTY
+  const prevLocalUser = process.env.OC_LOCAL_USER
+  process.env.SSH_CLIENT = "x"
+  process.env.OC_LOCAL_USER = "me"
+  process.env.LACODE_NOTIFY_ADAPTER = "none"
+  try {
+    const hooks = await Notify({ client, directory: dir })
+    await hooks.event({ event: { type: "session.status", properties: { sessionID: "root", status: { type: "busy" } } } })
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const toasts = client.toasts.filter((t) => t.body?.title === "Notifications are not being delivered")
+    assert(toasts.length === 0, `healthy remote must not warn, got: ${JSON.stringify(client.toasts)}`)
+  } finally {
+    if (prevAdapter === undefined) delete process.env.LACODE_NOTIFY_ADAPTER
+    else process.env.LACODE_NOTIFY_ADAPTER = prevAdapter
+    if (prevSshClient === undefined) delete process.env.SSH_CLIENT
+    else process.env.SSH_CLIENT = prevSshClient
+    if (prevSshTty === undefined) delete process.env.SSH_TTY
+    else process.env.SSH_TTY = prevSshTty
+    if (prevLocalUser === undefined) delete process.env.OC_LOCAL_USER
+    else process.env.OC_LOCAL_USER = prevLocalUser
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await check("health check: broken remote (OC_LOCAL_USER unset) shows exactly one OC_LOCAL_USER toast", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "notify-"))
+  const sessions = { root: { id: "root", title: "Deploy" } }
+  const client = makeClient(sessions)
+  const prevAdapter = process.env.LACODE_NOTIFY_ADAPTER
+  const prevSshClient = process.env.SSH_CLIENT
+  const prevSshTty = process.env.SSH_TTY
+  const prevLocalUser = process.env.OC_LOCAL_USER
+  process.env.SSH_CLIENT = "x"
+  delete process.env.OC_LOCAL_USER
+  process.env.LACODE_NOTIFY_ADAPTER = "none"
+  try {
+    const hooks = await Notify({ client, directory: dir })
+    await hooks.event({ event: { type: "session.status", properties: { sessionID: "root", status: { type: "busy" } } } })
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const toasts = client.toasts.filter((t) => t.body?.title === "Notifications are not being delivered")
+    assert(toasts.length === 1, `expected exactly 1 health-check toast, got ${toasts.length}: ${JSON.stringify(client.toasts)}`)
+    assert(
+      toasts[0].body.message.includes("OC_LOCAL_USER is unset"),
+      `broken remote must name OC_LOCAL_USER, got: ${toasts[0].body.message}`,
+    )
+  } finally {
+    if (prevAdapter === undefined) delete process.env.LACODE_NOTIFY_ADAPTER
+    else process.env.LACODE_NOTIFY_ADAPTER = prevAdapter
+    if (prevSshClient === undefined) delete process.env.SSH_CLIENT
+    else process.env.SSH_CLIENT = prevSshClient
+    if (prevSshTty === undefined) delete process.env.SSH_TTY
+    else process.env.SSH_TTY = prevSshTty
+    if (prevLocalUser === undefined) delete process.env.OC_LOCAL_USER
+    else process.env.OC_LOCAL_USER = prevLocalUser
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await check("health check: local adapter=none (no SSH) shows the no-channel toast", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "notify-"))
+  const sessions = { root: { id: "root", title: "Deploy" } }
+  const client = makeClient(sessions)
+  const prevAdapter = process.env.LACODE_NOTIFY_ADAPTER
+  const prevSshClient = process.env.SSH_CLIENT
+  const prevSshTty = process.env.SSH_TTY
+  const prevLocalUser = process.env.OC_LOCAL_USER
+  delete process.env.SSH_CLIENT
+  delete process.env.SSH_TTY
+  process.env.LACODE_NOTIFY_ADAPTER = "none"
+  try {
+    const hooks = await Notify({ client, directory: dir })
+    await hooks.event({ event: { type: "session.status", properties: { sessionID: "root", status: { type: "busy" } } } })
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const toasts = client.toasts.filter((t) => t.body?.title === "Notifications are not being delivered")
+    assert(toasts.length === 1, `expected exactly 1 health-check toast, got ${toasts.length}: ${JSON.stringify(client.toasts)}`)
+    assert(
+      toasts[0].body.message.includes("no desktop notification channel"),
+      `local none must name the missing channel, got: ${toasts[0].body.message}`,
+    )
+  } finally {
+    if (prevAdapter === undefined) delete process.env.LACODE_NOTIFY_ADAPTER
+    else process.env.LACODE_NOTIFY_ADAPTER = prevAdapter
+    if (prevSshClient === undefined) delete process.env.SSH_CLIENT
+    else process.env.SSH_CLIENT = prevSshClient
+    if (prevSshTty === undefined) delete process.env.SSH_TTY
+    else process.env.SSH_TTY = prevSshTty
+    if (prevLocalUser === undefined) delete process.env.OC_LOCAL_USER
+    else process.env.OC_LOCAL_USER = prevLocalUser
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// ---------------------------------------------------------------------------
+// FIX B: a slow/hung failure toast must not race the delivery result. The
+// exit handler now settles the delivery promise FIRST and fires the toast
+// afterwards, so a never-resolving showToast cannot delay resolution into
+// the HELPER_TIMEOUT_MS timer (which would log a spurious timeout and hide
+// the real detail). The harness cannot observe the deliver promise directly
+// (makeClient has no deliver seam and Notify is opaque), so this asserts
+// the externally visible contract instead: the warn log is written promptly
+// (finish() settled before the toast hangs, so announce()'s failure path
+// runs), the toast was attempted exactly once, and the test does not hang.
+// ---------------------------------------------------------------------------
+
+await check("FIX B: a never-resolving failure toast does not block the delivery outcome", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "notify-"))
+  const helper = join(dir, "oc-notify")
+  writeFileSync(helper, "#!/usr/bin/env bash\necho 'oc: could not reach the local desktop' >&2\nexit 0\n", {
+    mode: 0o755,
+  })
+  const prevHelper = process.env.OC_NOTIFY_HELPER
+  try {
+    const sessions = { root: { id: "root", title: "Remote task" } }
+    let toastAttempts = 0
+    const client = {
+      logs: [],
+      app: { log: async ({ body }) => { client.logs.push(`${body.level} ${body.message}`) } },
+      // A toast RPC that never resolves: the pre-fix bug awaited this before
+      // settling the delivery, so a hung toast hung the result too.
+      tui: { showToast: () => { toastAttempts++; return new Promise(() => {}) } },
+      session: {
+        get: async ({ path: { id } }) => {
+          const info = sessions[id]
+          if (!info) return { error: { name: "NotFound" } }
+          return { data: info }
+        },
+      },
+    }
+    const hooks = await Notify({ client, directory: dir })
+    process.env.OC_NOTIFY_HELPER = helper
+    await hooks.event({ event: { type: "session.status", properties: { sessionID: "root", status: { type: "busy" } } } })
+    await hooks.event({ event: { type: "session.idle", properties: { sessionID: "root" } } })
+    await new Promise((resolve) => setTimeout(resolve, 800))
+    assert(
+      client.logs.some((line) => line.includes("notification not delivered: oc: could not reach the local desktop")),
+      `warn log must be written promptly despite the hung toast: ${JSON.stringify(client.logs)}`,
+    )
+    assert(
+      !client.logs.some((line) => line.includes("helper timed out")),
+      `no spurious timeout may be logged for the real failure: ${JSON.stringify(client.logs)}`,
+    )
+    assert(toastAttempts === 1, `the failure toast must still be attempted exactly once, got ${toastAttempts}`)
+  } finally {
+    if (prevHelper === undefined) delete process.env.OC_NOTIFY_HELPER
+    else process.env.OC_NOTIFY_HELPER = prevHelper
     rmSync(dir, { recursive: true, force: true })
   }
 })

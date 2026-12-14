@@ -1530,3 +1530,249 @@ test("[US-30] the correlation key maps to the same file name on both sides of th
   })
   assert.deepEqual(closed.gdbusClosed(), ["42"], "the closer must find the file the raiser wrote")
 })
+
+// ---------------------------------------------------------------------------
+// ssh transport hardening (keepalive + dead-mux retry)
+// ---------------------------------------------------------------------------
+
+/**
+ * A programmable ssh stub: records argv as NUL records per invocation and
+ * decides exit behavior from SSH_STUB_PLAN (a JSON array of steps, consumed in
+ * order). Each step: { "exit": 0, "stderr": "...", "sleep": <seconds> }.
+ * Omitted fields default to exit 0, no stderr, no sleep.
+ */
+const stubSshPlan = (plan) => {
+  const bin = scratch("stub-ssh-plan-")
+  const log = join(bin, "ssh.invocations")
+  const planFile = join(bin, "plan.json")
+  const countFile = join(bin, "count")
+  writeFileSync(planFile, JSON.stringify(plan))
+  writeFileSync(countFile, "0")
+  writeFileSync(
+    join(bin, "ssh"),
+    `#!/bin/sh
+log=${JSON.stringify(log)}
+countfile=${JSON.stringify(countFile)}
+planfile=${JSON.stringify(planFile)}
+n=$(cat "$countfile")
+n=$((n+1))
+echo "$n" > "$countfile"
+# record one invocation: args separated by NUL, invocation separated by double-NUL sentinel
+for a in "$@"; do printf '%s\\0' "$a" >> "$log"; done
+printf '\\0' >> "$log"
+# pick plan step (1-based)
+step=$(node -e "const p=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')); const i=Number(process.argv[2])-1; const s=p[i]||p[p.length-1]||{}; process.stdout.write(JSON.stringify(s))" "$planfile" "$n")
+exitcode=$(node -e "const s=JSON.parse(process.argv[1]); process.stdout.write(String(s.exit??0))" "$step")
+stderr=$(node -e "const s=JSON.parse(process.argv[1]); process.stdout.write(String(s.stderr??''))" "$step")
+sleep_s=$(node -e "const s=JSON.parse(process.argv[1]); process.stdout.write(String(s.sleep??0))" "$step")
+# stderr BEFORE the sleep: a step that both writes stderr and hangs must get
+# its stderr into the pipe before spawnSync's timeout kills it, which is the
+# only way the stderr-shadowed-timeout case can exist at all. Steps with no
+# sleep are unaffected (the write still precedes the exit).
+if [ -n "$stderr" ]; then printf '%s\\n' "$stderr" >&2; fi
+if [ "$sleep_s" != "0" ]; then sleep "$sleep_s"; fi
+exit "$exitcode"
+`,
+  )
+  chmodSync(join(bin, "ssh"), 0o755)
+  const invocations = () => {
+    if (!existsSync(log)) return []
+    const raw = readFileSync(log, "utf8")
+    // invocations separated by \0\0 sentinel (we append an extra \0 after each argv list)
+    const chunks = raw.split("\0\0").filter((c) => c.length > 0)
+    return chunks.map((c) => {
+      const parts = c.split("\0")
+      if (parts[parts.length - 1] === "") parts.pop()
+      return parts
+    })
+  }
+  return { bin, invocations }
+}
+
+test("[US-13] ssh argv contains ServerAlive keepalive options", async () => {
+  const transports = stubTransport()
+  const { code } = await lacode(["notify", "T", "M"], {
+    transports,
+    env: { SSH_CLIENT: "10.0.0.1 51000 10.0.0.2 22", OC_LOCAL_USER: "desktop-user", OC_LOCAL_HOST: "desktop.example" },
+  })
+  assert.equal(code, 0)
+  const hop = transports.sshArgv()
+  const i = hop.indexOf("ServerAliveInterval=15")
+  const j = hop.indexOf("ServerAliveCountMax=2")
+  assert.ok(i >= 0, `missing ServerAliveInterval=15: ${JSON.stringify(hop)}`)
+  assert.ok(j >= 0, `missing ServerAliveCountMax=2: ${JSON.stringify(hop)}`)
+  // they must be ssh options (preceded by -o)
+  assert.equal(hop[i - 1], "-o")
+  assert.equal(hop[j - 1], "-o")
+})
+
+test("[US-13] no-mux retry flags appear before the destination host argument", async () => {
+  // Force a mux-ish failure on first attempt, success on retry, so we can inspect the retry argv.
+  const stub = stubSshPlan([
+    { exit: 255, stderr: "mux_client_request_session: session request failed: Session open refused by peer" },
+    { exit: 0 },
+  ])
+  const { code } = await lacode(["notify", "T", "M"], {
+    transports: stub,
+    env: { SSH_CLIENT: "10.0.0.1 51000 10.0.0.2 22", OC_LOCAL_USER: "desktop-user", OC_LOCAL_HOST: "desktop.example" },
+  })
+  assert.equal(code, 0, "retry must succeed")
+  const calls = stub.invocations()
+  assert.equal(calls.length, 2, `expected 2 ssh invocations (fail then retry), got ${calls.length}`)
+  const retry = calls[1]
+  const hostIdx = retry.indexOf("desktop-user@desktop.example")
+  assert.ok(hostIdx >= 0, `retry argv must target host: ${JSON.stringify(retry)}`)
+  for (const flag of ["ControlMaster=no", "ControlPath=none", "ControlPersist=no"]) {
+    const idx = retry.indexOf(flag)
+    assert.ok(idx >= 0, `retry argv missing ${flag}: ${JSON.stringify(retry)}`)
+    assert.ok(idx < hostIdx, `${flag} (idx ${idx}) must appear BEFORE host (idx ${hostIdx}) or ssh treats it as remote command; argv=${JSON.stringify(retry)}`)
+  }
+  // and the no-mux flags must NOT be present in the normal (first) attempt
+  const first = calls[0]
+  assert.ok(!first.includes("ControlMaster=no"), "normal attempt must not force ControlMaster=no")
+})
+
+test("[US-13] mux-ish first failure is retried without mux and returns ok on success", async () => {
+  const stub = stubSshPlan([
+    { exit: 255, stderr: "ControlSocket /home/u/.ssh/lacode-cm-x already exists, disabling multiplexing" },
+    { exit: 0 },
+  ])
+  const result = await lacode(["notify", "opencode — done", "body", "normal", "utilities-terminal"], {
+    transports: stub,
+    env: { SSH_CLIENT: "10.0.0.1 51000 10.0.0.2 22", OC_LOCAL_USER: "desktop-user", OC_LOCAL_HOST: "desktop.example" },
+  })
+  assert.equal(result.code, 0)
+  const calls = stub.invocations()
+  assert.equal(calls.length, 2, "must retry once")
+  assert.ok(calls[1].includes("ControlPath=none"), "retry must disable mux")
+  assert.ok(calls[1].includes("desktop-user@desktop.example"))
+  // payload is preserved, byte-identical between the two attempts: the retry
+  // re-sends the same notification, it must not re-encode or alter it.
+  assert.equal(calls[1][calls[1].length - 1].split("\n")[0], "opencode — done")
+  assert.equal(calls[0].at(-1), calls[1].at(-1), "the payload must be byte-identical on the retry")
+})
+
+test("[US-13] ETIMEDOUT first attempt is NOT retried", async () => {
+  // Make ssh sleep longer than the tunnel connect timeout so spawnSync reports ETIMEDOUT.
+  // OC_CONNECT_TIMEOUT_MS=100 => timeoutMs = 2100ms in sendRemote.
+  const stub = stubSshPlan([
+    { sleep: 5, exit: 0 },
+    { exit: 0 },
+  ])
+  const result = await lacode(["notify", "T", "M"], {
+    transports: stub,
+    env: {
+      SSH_CLIENT: "10.0.0.1 51000 10.0.0.2 22",
+      OC_LOCAL_USER: "desktop-user",
+      OC_LOCAL_HOST: "desktop.example",
+      OC_CONNECT_TIMEOUT_MS: "100",
+    },
+  })
+  // fire-and-forget CLI exits 0 even on failure, but it must NOT have retried
+  const calls = stub.invocations()
+  assert.equal(calls.length, 1, `ETIMEDOUT must not be retried, got ${calls.length} invocations`)
+  // Non-vacuous: the stub wrote no stderr, so the public detail is the
+  // exec-level "ETIMEDOUT" itself, surfaced on the CLI's stderr. This proves
+  // the single invocation above is a timeout being honoured, not some other
+  // failure that also happened not to retry.
+  assert.match(result.stderr ?? "", /ETIMEDOUT/, `the timed-out detail must be reported: ${result.stderr}`)
+  assert.equal(result.code, 0)
+})
+
+test("[US-13] a failed send is retried at most once", async () => {
+  // 255 then 255: the no-mux retry also fails, and there must be no third
+  // attempt -- one retry, never a loop against a dead master socket.
+  const stub = stubSshPlan([
+    { exit: 255, stderr: "mux dead" },
+    { exit: 255, stderr: "still dead" },
+    { exit: 0 },
+  ])
+  const result = await lacode(["notify", "T", "M"], {
+    transports: stub,
+    env: { SSH_CLIENT: "10.0.0.1 51000 10.0.0.2 22", OC_LOCAL_USER: "desktop-user", OC_LOCAL_HOST: "desktop.example" },
+  })
+  assert.equal(result.code, 0)
+  const calls = stub.invocations()
+  assert.equal(calls.length, 2, `exactly 2 ssh invocations (first + one retry), got ${calls.length}`)
+})
+
+test("[US-13] a timeout that also wrote stderr is NOT retried (exec-level ETIMEDOUT, not the shadowed public detail)", async () => {
+  // Regression for the stderr-shadow bug: the stub writes text to stderr
+  // BEFORE sleeping past the spawn timeout, so spawnSync reports ETIMEDOUT
+  // (raw.detail) while the public Result.detail is that stderr text. The old
+  // code tested the public detail, saw stderr instead of "ETIMEDOUT", and
+  // retried. The timeout decision must use the exec-level detail.
+  const stub = stubSshPlan([
+    { stderr: "banner written before hanging", sleep: 5, exit: 0 },
+    { exit: 0 },
+  ])
+  const result = await lacode(["notify", "T", "M"], {
+    transports: stub,
+    env: {
+      SSH_CLIENT: "10.0.0.1 51000 10.0.0.2 22",
+      OC_LOCAL_USER: "desktop-user",
+      OC_LOCAL_HOST: "desktop.example",
+      OC_CONNECT_TIMEOUT_MS: "100",
+    },
+  })
+  assert.equal(result.code, 0)
+  const calls = stub.invocations()
+  assert.equal(calls.length, 1, `a stderr-shadowed timeout must not be retried, got ${calls.length} invocations`)
+  // The public detail stays exactly as before: the stderr text, not
+  // "ETIMEDOUT" -- only the retry decision changed.
+  assert.match(result.stderr ?? "", /banner written before hanging/, `the public detail must still be the stderr text: ${result.stderr}`)
+})
+
+test("[US-13] an actionable request that fails is NOT retried (no duplicate permission popup)", async () => {
+  // An actionable (permission/question) request that was actually delivered
+  // can still come back non-ok -- the receiver exits 1 when notify-send
+  // returns non-zero after display, or the ssh return path drops -- and a
+  // retry would re-raise the same permission popup. So a non-timeout failure
+  // of an actionable request returns the first result without retrying.
+  // Actionable here is built the way the US-25 sender test builds it: a
+  // requestID on the request ("p1"), which makes safeRequestId non-undefined
+  // and therefore `actionable` true in sendRemote.
+  const stub = stubSshPlan([
+    { exit: 255, stderr: "receiver exited 1 after display" },
+    { exit: 0 },
+  ])
+  const tunnel = { user: "desktop-user", host: "desktop.example", port: 10022, key: join(scratch("hop-key-"), "k"), connectTimeoutMs: 1000 }
+  const previous = process.env.PATH
+  process.env.PATH = `${stub.bin}:${previous ?? ""}`
+  try {
+    const result = sendRemote(
+      { title: "opencode — Fix the login", message: "Awaiting your permission", urgency: "critical", icon: "dialog-error", sound: "permission", requestID: "p1" },
+      tunnel,
+    )
+    assert.equal(result.ok, false, `the first attempt failed, so the result is a failure: ${JSON.stringify(result)}`)
+  } finally {
+    if (previous === undefined) delete process.env.PATH
+    else process.env.PATH = previous
+  }
+  const calls = stub.invocations()
+  assert.equal(calls.length, 1, `an actionable request must not be retried, got ${calls.length} invocations`)
+})
+
+test("[US-13] the legacy (no OC_LOCAL_HOST) path retries once without mux", async () => {
+  // With OC_LOCAL_HOST unset the hop is the legacy reverse-forward port path;
+  // its retry must carry the no-mux flags (ControlPath=none) before the host
+  // argument, exactly like the direct path's retry.
+  const stub = stubSshPlan([
+    { exit: 255, stderr: "legacy first attempt failed" },
+    { exit: 0 },
+  ])
+  const result = await lacode(["notify", "T", "M"], {
+    transports: stub,
+    env: { SSH_CLIENT: "10.0.0.1 51000 10.0.0.2 22", OC_LOCAL_USER: "desktop-user", OC_TUNNEL_PORT: "10022" },
+  })
+  assert.equal(result.code, 0)
+  const calls = stub.invocations()
+  assert.equal(calls.length, 2, `legacy path must retry once, got ${calls.length} invocations`)
+  assert.ok(calls[0].includes("desktop-user@localhost"), `the legacy hop targets localhost: ${JSON.stringify(calls[0])}`)
+  assert.ok(calls[1].includes("ControlPath=none"), `the legacy retry must disable mux: ${JSON.stringify(calls[1])}`)
+  assert.ok(!calls[0].includes("ControlPath=none"), "the legacy normal attempt must not force ControlPath=none")
+  const hostIdx = calls[1].indexOf("desktop-user@localhost")
+  assert.ok(hostIdx >= 0, `retry argv must target the legacy host: ${JSON.stringify(calls[1])}`)
+  assert.ok(calls[1].indexOf("ControlPath=none") < hostIdx, "ControlPath=none must appear before the destination in the legacy retry")
+  assert.equal(calls[0].at(-1), calls[1].at(-1), "the payload must be byte-identical on the legacy retry")
+})
