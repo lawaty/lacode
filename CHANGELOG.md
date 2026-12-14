@@ -7,6 +7,20 @@ All notable changes to LaCode are recorded here. The format follows
 Versions come from git release commits; the npm version is bumped in the same
 commit as the changelog entry it describes.
 
+## [2.8.0-beta.11] — progress-based watchdog, time-boxed subagents, notification hardening (2026-12-14)
+
+### Added
+
+- Watchdog tiering: a tool call in flight suspends hung/stalled judgment and exempts the claim from the heartbeat TTL; a claim with no meaningful progress for 10 minutes is killed as `stalled`; the 30-minute absolute ceiling is unchanged and checked first. Progress is a streaming delta, completed tool call, step-finish tokens, completed assistant message, or todo/compaction — busy/retry pings and `session.updated` churn are not progress.
+- Advisory 2–20 minute time-box rule injected into agent prompts: subagents return a coherent batch and say where to resume; primary agents size tasks in minutes and continue partial results via `task_id`.
+- Notifications: a one-shot delivery health check logs and toasts when notifications cannot reach the desktop, and repeated delivery failures raise a rate-limited error toast.
+- `notify` remote SSH delivery sets `ServerAlive` keepalive options and retries once without `ControlMaster` mux on a mux-related failure (never on timeout or an actionable permission prompt).
+
+### Changed
+
+- `README`, `OPERATIONS`, and `USER-STORIES` document the watchdog tiers, the time-box rule, and the new user stories; hang and orphan tests use streaming deltas for progress.
+- `reaper armed`, `pool_status`, and abort reports distinguish `stalled` and `overran` from `hung`.
+
 ## [2.8.0-beta.10] — pooled reasoning stripped and interleaved emission disabled (2026-12-12)
 
 ### Fixed
