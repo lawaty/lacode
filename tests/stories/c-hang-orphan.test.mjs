@@ -52,7 +52,8 @@ const spawnChild = async (t, { callID, sessionID = "parent", childID, agent = "e
   await spawn(t.hooks, t.cfg, { subagent: agent, callID, sessionID })
   await emit(t.hooks, "session.created", { info: { id: childID, parentID: sessionID } })
 }
-const keepAlive = (t, sessionID) => emit(t.hooks, "message.part.updated", { part: { sessionID, type: "text" } })
+const keepAlive = (t, sessionID) =>
+  emit(t.hooks, "message.part.updated", { part: { sessionID, type: "text" }, delta: "x" })
 
 test("[US-9] a live claim keeps its slot past the TTL instead of being handed out twice", async () => {
   const clock = fakeClock()
