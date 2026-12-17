@@ -71,6 +71,7 @@ function installRemote(version) {
  */
 export function timerInstallRemote(version) {
   const candidates = [
+    `$HOME/.cache/opencode/packages/${PACKAGE}@${version}/node_modules/${PACKAGE}/scripts/refresh-pool.mjs`,
     `$HOME/.cache/opencode/node_modules/${PACKAGE}/scripts/refresh-pool.mjs`,
     `$HOME/.config/opencode/node_modules/${PACKAGE}/scripts/refresh-pool.mjs`,
   ]

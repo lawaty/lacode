@@ -9,6 +9,12 @@ commit as the changelog entry it describes.
 
 ## [Unreleased]
 
+## [3.0.0-beta.2] — sync-hosts timer probe fix (2026-12-18)
+
+### Fixed
+
+- The postpublish host sync now finds the refresh script in opencode's package-cache layout (`~/.cache/opencode/packages/@lawaty/lacode@<version>/node_modules/...`), so the per-host timer ensure runs instead of warning `NO_REFRESH_SCRIPT` on hosts using that layout.
+
 ## [3.0.0-beta.1] — pool refresh timer coverage and stale standby fix (2026-12-18)
 
 ### Fixed

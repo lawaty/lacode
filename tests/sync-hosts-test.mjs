@@ -352,9 +352,12 @@ test("sync-hosts dry run prints the planned commands and runs nothing", (t) => {
   assert.ok(result.stdout.includes(EXPECTED), result.stdout)
   assert.match(result.stdout, /ssh -o BatchMode=yes -o ConnectTimeout=8 host-a/)
   assert.match(result.stdout, /nothing was run/)
-  // timer install is part of the per-host plan (uses both candidate script paths).
+  // timer install is part of the per-host plan (package-cache candidate first,
+  // then the two older candidates).
   const planned = timerInstallRemote(VERSION)
   assert.match(result.stdout, /--install-timer --stable/)
+  assert.ok(planned.includes(`$HOME/.cache/opencode/packages/${PACKAGE}@${VERSION}/node_modules/${PACKAGE}/scripts/refresh-pool.mjs`), planned)
+  assert.ok(planned.indexOf(`$HOME/.cache/opencode/packages/${PACKAGE}@${VERSION}/node_modules/${PACKAGE}/scripts/refresh-pool.mjs`) < planned.indexOf("$HOME/.cache/opencode/node_modules/@lawaty/lacode/scripts/refresh-pool.mjs"), "package-cache candidate is probed first: " + planned)
   assert.ok(planned.includes("$HOME/.cache/opencode/node_modules/@lawaty/lacode/scripts/refresh-pool.mjs"), planned)
   assert.ok(planned.includes("$HOME/.config/opencode/node_modules/@lawaty/lacode/scripts/refresh-pool.mjs"), planned)
   // dry-run prints the exact planned timer command line.
@@ -370,6 +373,8 @@ test("sync-hosts includes the timer install command in the real per-host ssh pla
   const timer = sshCalls.find((args) => String(args[args.length - 1]).includes("--install-timer --stable"))
   assert.ok(timer, "a timer install ssh call was made")
   const command = timer[timer.length - 1]
+  assert.ok(command.includes(`$HOME/.cache/opencode/packages/${PACKAGE}@${VERSION}/node_modules/${PACKAGE}/scripts/refresh-pool.mjs`), command)
+  assert.ok(command.indexOf(`$HOME/.cache/opencode/packages/${PACKAGE}@${VERSION}/node_modules/${PACKAGE}/scripts/refresh-pool.mjs`) < command.indexOf("$HOME/.cache/opencode/node_modules/@lawaty/lacode/scripts/refresh-pool.mjs"), "package-cache candidate is probed first: " + command)
   assert.ok(command.includes("$HOME/.cache/opencode/node_modules/@lawaty/lacode/scripts/refresh-pool.mjs"), command)
   assert.ok(command.includes("$HOME/.config/opencode/node_modules/@lawaty/lacode/scripts/refresh-pool.mjs"), command)
 })
