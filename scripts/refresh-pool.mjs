@@ -243,6 +243,16 @@ export function buildPool(input) {
   }
   const { header } = splitHeaderAndSlots(input?.currentPoolText ?? "")
   const existingStandby = extractStandbyBlock(input?.currentPoolText ?? "")
+  // Drop provably-dead standby entries before the never-shrink comparison so a
+  // model with a recorded hard failure cannot survive across refreshes.
+  const existingStandbyFiltered = (() => {
+    const kept = existingStandby.filter((line) => {
+      const parsed = parsePoolSlots(line)
+      if (parsed.length === 0) return true
+      return !parsed.some((entry) => excluded.has(entry.model))
+    })
+    return kept.some((line) => parsePoolSlots(line).length > 0) ? kept : []
+  })()
   const outSlots = selection.map((entry) => formatGeneratedLine(entry.model, entry.weight, entry.bucket, entry.context, ceilingOf(entry)))
   // Paid last resort: up to two lines, after the standby block. Never part of
   // `selection`. Always written when the scan found winners so the tier stays
@@ -258,13 +268,13 @@ export function buildPool(input) {
   // Populate the standby tier from the scan, excluding the primaries and paid
   // models. A scan that yields fewer standbys than the current file keeps the
   // current block (never shrink on a degraded scan), mirroring US-41.
-  const excludeStandby = new Set([...selection.map((entry) => entry.model), ...paidWinners.map((winner) => winner.model)])
+  const excludeStandby = new Set([...selection.map((entry) => entry.model), ...paidWinners.map((winner) => winner.model), ...excluded])
   const computedStandby = selectStandbys(scores, { exclude: excludeStandby })
   const computedBlock =
     computedStandby.length > 0
       ? ["# --- standby ---", ...computedStandby.map((entry) => formatGeneratedLine(entry.model, 1, undefined, entry.context, undefined))]
       : []
-  const standbyBlock = computedBlock.length >= existingStandby.length ? computedBlock : existingStandby
+  const standbyBlock = computedBlock.length >= existingStandbyFiltered.length ? computedBlock : existingStandbyFiltered
   const goMode = parsePoolSlots(outSlots.join("\n")).some((slot) => providerOf(slot.model) === "opencode-go")
   const comment = refreshComment(input?.now ?? new Date(), scores.generatedAt, goMode)
   const outHeader = withRefreshComment(header, comment)
@@ -833,7 +843,9 @@ function installTimerUnits(stable = false) {
     execFileSync("systemctl", ["--user", "enable", "--now", REFRESH_TIMER_NAME], { stdio: "inherit" })
     try {
       execFileSync("loginctl", ["enable-linger", userInfo().username], { stdio: "ignore" })
-    } catch {}
+    } catch (error) {
+      console.error(`warning: could not enable linger for ${userInfo().username}; ${REFRESH_TIMER_NAME} only fires while the user manager is alive (${String(error?.message ?? error)})`)
+    }
   } catch (error) {
     console.error(`failed to install systemd user timer: ${String(error?.message ?? error)}`)
     console.error(`unit files written:`)

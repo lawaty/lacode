@@ -10,6 +10,8 @@ import { test } from "node:test"
 import {
   TIMER_MIGRATION_ENV,
   runTimerMigration,
+  timerMigrationServiceUnitPath,
+  timerMigrationStableScriptPath,
   timerMigrationStatePath,
   timerMigrationUnitPath,
 } from "../src/lib/timer-migration.ts"
@@ -93,16 +95,26 @@ test("skipped when the systemctl probe rejects", async () => {
   }
 })
 
-test("up-to-date when the state version matches AND the timer unit exists", async () => {
+function writeTimerArtifacts(home, version = "1.0.0") {
+  const statePath = timerMigrationStatePath(home)
+  mkdirSync(dirname(statePath), { recursive: true })
+  writeFileSync(statePath, JSON.stringify({ version: 1, timersVersion: version }) + "\n")
+
+  for (const file of [timerMigrationUnitPath(home), timerMigrationServiceUnitPath(home), timerMigrationStableScriptPath(home)]) {
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, "[Unit]\n")
+  }
+  // systemctl --user enable creates the wants symlink; we model it as an existing file.
+  const wants = join(home, ".config", "systemd", "user", "timers.target.wants", "lacode-refresh-pool.timer")
+  mkdirSync(dirname(wants), { recursive: true })
+  writeFileSync(wants, "[Unit]\n")
+  return statePath
+}
+
+test("up-to-date when the state version matches AND timer/service/script/wants all exist", async () => {
   const home = scratch()
   try {
-    const statePath = timerMigrationStatePath(home)
-    mkdirSync(dirname(statePath), { recursive: true })
-    writeFileSync(statePath, JSON.stringify({ version: 1, timersVersion: "1.0.0" }) + "\n")
-
-    const unitPath = timerMigrationUnitPath(home)
-    mkdirSync(dirname(unitPath), { recursive: true })
-    writeFileSync(unitPath, "[Unit]\n")
+    writeTimerArtifacts(home)
 
     const calls = []
     const result = await runTimerMigration({
@@ -150,6 +162,70 @@ test("reinstalls when the stamp matches but the timer unit is missing", async ()
       timersVersion: "1.0.0",
       installedAt: "2026-11-06T12:00:00.000Z",
     })
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("reinstalls when the stamp matches but the stable script is missing", async () => {
+  const home = scratch()
+  try {
+    writeTimerArtifacts(home)
+    rmSync(timerMigrationStableScriptPath(home), { force: true })
+
+    const calls = []
+    const result = await runTimerMigration({
+      env: {},
+      platform: "linux",
+      version: "1.0.0",
+      home,
+      run: makeRun(calls),
+    })
+    assert.deepEqual(result, { action: "installed", version: "1.0.0" })
+    assert.ok(calls.find((call) => call[0] === process.execPath), "installer should run")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("reinstalls when the stamp matches but the service unit is missing", async () => {
+  const home = scratch()
+  try {
+    writeTimerArtifacts(home)
+    rmSync(timerMigrationServiceUnitPath(home), { force: true })
+
+    const calls = []
+    const result = await runTimerMigration({
+      env: {},
+      platform: "linux",
+      version: "1.0.0",
+      home,
+      run: makeRun(calls),
+    })
+    assert.deepEqual(result, { action: "installed", version: "1.0.0" })
+    assert.ok(calls.find((call) => call[0] === process.execPath), "installer should run")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("reinstalls when the stamp matches but the wants symlink is missing", async () => {
+  const home = scratch()
+  try {
+    writeTimerArtifacts(home)
+    const wants = join(home, ".config", "systemd", "user", "timers.target.wants", "lacode-refresh-pool.timer")
+    rmSync(wants, { force: true })
+
+    const calls = []
+    const result = await runTimerMigration({
+      env: {},
+      platform: "linux",
+      version: "1.0.0",
+      home,
+      run: makeRun(calls),
+    })
+    assert.deepEqual(result, { action: "installed", version: "1.0.0" })
+    assert.ok(calls.find((call) => call[0] === process.execPath), "installer should run")
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

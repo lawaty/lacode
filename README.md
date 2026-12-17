@@ -363,8 +363,9 @@ Two more surfaces that need no configuration:
   LaCode waits up to ten minutes for the click. See
   [Notifications](docs/NOTIFICATIONS.md).
 
-Two background repairs need no configuration: on Linux, a one-per-version timer
-migration installs or refreshes a systemd user timer that runs `refresh-pool`
+Two background repairs need no configuration: on Linux, a timer migration
+installs or refreshes a systemd user timer that runs `refresh-pool` and
+self-heals a missing service unit, stable script, or enablement symlink
 (`src/lib/timer-migration.ts`). That timer runs every 12 hours, catches a slot
 missed while the machine was off with `Persistent=true`, and deliberately has no
 startup trigger; a degraded run rechecks on a 15-minute cadence, and a scan

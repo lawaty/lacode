@@ -9,6 +9,15 @@ commit as the changelog entry it describes.
 
 ## [Unreleased]
 
+## [3.0.0-beta.1] — pool refresh timer coverage and stale standby fix (2026-12-18)
+
+### Fixed
+
+- The twice-daily pool refresh timer now self-heals: the load-time migration reinstalls it when the service unit, stable script, or enablement symlink is missing, and the postpublish host sync ensures it on every host instead of relying on a once-per-version opportunistic install.
+- `pool_status` structure health no longer counts standby slots against the 10-primary head/tail contract, so a correctly refreshed pool is no longer reported `BROKEN`.
+- The pool refresh drops hard-failed models from the carried-over standby block instead of retaining them across degraded scans.
+- A failed `loginctl enable-linger` during timer install now warns instead of failing silently.
+
 ## [3.0.0-beta.0] — portable renders and remote-env fallback (2026-12-15)
 
 ### Added

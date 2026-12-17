@@ -2765,9 +2765,12 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           }
 
           const total = [...snap.counts.values()].reduce((sum, n) => sum + n, 0)
-          const normalSlots = slots.filter((slot) => !slot.lastResort)
           const reserveSlots = slots.filter((slot) => slot.lastResort)
           const standbySlots = slots.filter((slot) => slot.standby)
+          // Structure/contract health is about the primary pool only. Standby and
+          // last-resort are separate tiers (excluded by the refresher/selector too),
+          // so they must not inflate the slot count or break head/tail checks.
+          const normalSlots = slots.filter((slot) => !slot.lastResort && !slot.standby)
           const activeStandbys = standbySlots.filter((slot) => !snap.cooling.has(slot.model) && !s.quarantine.has(slot.model)).length
           const quarantinedNow = [...s.quarantine.values()]
           const coolingNow = [...snap.cooling.entries()].filter(([, st]) => st.until > now)

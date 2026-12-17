@@ -65,6 +65,19 @@ export function timerMigrationUnitPath(home = homedir()): string {
   return join(home, ".config", "systemd", "user", "lacode-refresh-pool.timer")
 }
 
+export function timerMigrationServiceUnitPath(home = homedir()): string {
+  return join(home, ".config", "systemd", "user", "lacode-refresh-pool.service")
+}
+
+// Keep in sync with STABLE_SCRIPT in scripts/refresh-pool.mjs.
+export function timerMigrationStableScriptPath(home = homedir()): string {
+  return join(home, ".local", "lib", "lacode", "refresh-pool.mjs")
+}
+
+function timerMigrationWantsPath(home = homedir()): string {
+  return join(home, ".config", "systemd", "user", "timers.target.wants", "lacode-refresh-pool.timer")
+}
+
 function readState(path: string): TimerMigrationState {
   try {
     return JSON.parse(readFileSync(path, "utf8")) as TimerMigrationState
@@ -94,7 +107,13 @@ export async function runTimerMigration(options: TimerMigrationOptions = {}): Pr
   const home = options.home ?? homedir()
   const statePath = options.statePath ?? timerMigrationStatePath(home)
   const state = readState(statePath)
-  if (state.timersVersion === version && existsSync(timerMigrationUnitPath(home))) {
+  if (
+    state.timersVersion === version &&
+    existsSync(timerMigrationUnitPath(home)) &&
+    existsSync(timerMigrationServiceUnitPath(home)) &&
+    existsSync(timerMigrationStableScriptPath(home)) &&
+    existsSync(timerMigrationWantsPath(home))
+  ) {
     return { action: "up-to-date", version }
   }
 

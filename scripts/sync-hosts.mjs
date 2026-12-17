@@ -64,6 +64,22 @@ function installRemote(version) {
   return `OC="\${OC:-$HOME/.opencode/bin/opencode}"; if [ ! -x "$OC" ]; then echo NO_OPENCODE; else "$OC" plugin "${PACKAGE}@${version}" -g -f; fi`
 }
 
+/**
+ * Ensure the twice-daily refresh timer on a host after install. Uses the
+ * package's own entrypoint so unit rendering stays in one place. Non-fatal:
+ * the caller warns and continues.
+ */
+export function timerInstallRemote(version) {
+  const candidates = [
+    `$HOME/.cache/opencode/node_modules/${PACKAGE}/scripts/refresh-pool.mjs`,
+    `$HOME/.config/opencode/node_modules/${PACKAGE}/scripts/refresh-pool.mjs`,
+  ]
+  const probe = candidates
+    .map((p) => `if [ -f "${p}" ]; then SCRIPT="${p}"; fi`)
+    .join("; ")
+  return `${probe}; if [ -z "\${SCRIPT:-}" ]; then SCRIPT=$(node -e "try{process.stdout.write(require('path').join(require('path').dirname(require.resolve('${PACKAGE}/package.json')),'scripts','refresh-pool.mjs'))}catch{}" 2>/dev/null); fi; if [ -n "\${SCRIPT:-}" ] && [ -f "$SCRIPT" ]; then node "$SCRIPT" --install-timer --stable; else echo "NO_REFRESH_SCRIPT ${PACKAGE}@${version}"; exit 2; fi`
+}
+
 /** The node version string the capability check reported, or a fallback. */
 function helperDetail(output) {
   const match = /HELPER_UNUSABLE[ \t]*(\S+)/.exec(output)
@@ -636,39 +652,49 @@ function syncHost(host, version, auth, opts = {}) {
 
   const disabledShims = disableShims(host)
 
+  // Ensure the refresh timer on this host (idempotent). Non-fatal: warn but do
+  // not block config normalization / the rest of the sync.
+  let timerWarning = null
+  const timer = runSsh(host, timerInstallRemote(version), undefined, INSTALL_TIMEOUT_MS)
+  if (!timer.ok) {
+    const detail = installDetail(timer) || (timer.timedOut ? "install timed out" : `exit ${timer.status ?? "unknown"}`)
+    timerWarning = `timer install failed: ${detail}`
+    console.error(`${c.yellow(symbols.warn)} ${host}: ${timerWarning}`)
+  }
+
   const read = runSsh(host, REMOTE_READ)
-  if (!read.ok) return { host, status: "failed", reason: "cannot read config", shims: disabledShims, retried }
+  if (!read.ok) return { host, status: "failed", reason: "cannot read config", shims: disabledShims, retried, timerWarning }
   let config
   try {
     config = parseJsonc(read.output)
   } catch {
-    return { host, status: "failed", reason: "config not normalized (unparseable)", shims: disabledShims, retried }
+    return { host, status: "failed", reason: "config not normalized (unparseable)", shims: disabledShims, retried, timerWarning }
   }
 
   const next = normalizeConfig(config, version)
-  if (!next) return { host, status: "failed", reason: "config not normalized (unparseable)", shims: disabledShims, retried }
+  if (!next) return { host, status: "failed", reason: "config not normalized (unparseable)", shims: disabledShims, retried, timerWarning }
   if (JSON.stringify(config) !== JSON.stringify(next)) {
     const backup = runSsh(host, REMOTE_BACKUP)
-    if (!backup.ok) return { host, status: "failed", reason: "backup failed", shims: disabledShims, retried }
+    if (!backup.ok) return { host, status: "failed", reason: "backup failed", shims: disabledShims, retried, timerWarning }
     const body = JSON.stringify(next, null, 2) + "\n"
     const write = runSsh(host, REMOTE_WRITE, body)
-    if (!write.ok) return { host, status: "failed", reason: "write failed", shims: disabledShims, retried }
+    if (!write.ok) return { host, status: "failed", reason: "write failed", shims: disabledShims, retried, timerWarning }
   }
 
   const verify = runSsh(host, REMOTE_READ)
-  if (!verify.ok) return { host, status: "failed", reason: "verification failed", shims: disabledShims, retried }
+  if (!verify.ok) return { host, status: "failed", reason: "verification failed", shims: disabledShims, retried, timerWarning }
   let after
   try {
     after = parseJsonc(verify.output)
   } catch {
-    return { host, status: "failed", reason: "verification failed (unparseable)", shims: disabledShims, retried }
+    return { host, status: "failed", reason: "verification failed (unparseable)", shims: disabledShims, retried, timerWarning }
   }
 
   const expected = `${PACKAGE}@${version}`
   const plugin = after && Array.isArray(after.plugin) ? after.plugin : []
   const lacode = plugin.filter(isLacodeEntry)
   if (lacode.length !== 1 || specifierOf(lacode[0]) !== expected) {
-    return { host, status: "failed", reason: "verification failed", shims: disabledShims, retried }
+    return { host, status: "failed", reason: "verification failed", shims: disabledShims, retried, timerWarning }
   }
 
   let authText = null
@@ -687,11 +713,11 @@ function syncHost(host, version, auth, opts = {}) {
   }
 
   if (authFailed) {
-    return { host, status: "warn", reason: authText, shims: disabledShims, retried, auth: null }
+    return { host, status: "warn", reason: authText, shims: disabledShims, retried, auth: null, timerWarning }
   }
 
   const capability = runSsh(host, REMOTE_HELPER_CHECK)
-  if (capability.output.includes("HELPER_OK")) return { host, status: "ok", shims: disabledShims, retried, auth: authText }
+  if (capability.output.includes("HELPER_OK")) return { host, status: "ok", shims: disabledShims, retried, auth: authText, timerWarning }
   if (capability.output.includes("HELPER_UNUSABLE")) {
     return {
       host,
@@ -700,6 +726,7 @@ function syncHost(host, version, auth, opts = {}) {
       shims: disabledShims,
       retried,
       auth: authText,
+      timerWarning,
     }
   }
   return {
@@ -709,6 +736,7 @@ function syncHost(host, version, auth, opts = {}) {
     shims: disabledShims,
     retried,
     auth: authText,
+    timerWarning,
   }
 }
 
@@ -723,6 +751,7 @@ function printDryRun(hosts, version) {
     console.log(`  ${formatSsh(host, REMOTE_LIST_PLUGINS)}`)
     console.log(`  ${formatSsh(host, 'mv "$HOME/.config/opencode/plugins/<shim>" "$HOME/.config/opencode/lacode-plugin-shim.disabled-<epoch>-<shim>"')}`)
     console.log(`  ${formatSsh(host, "python3 -c '<auth helper>'")}`)
+    console.log(`  ${formatSsh(host, timerInstallRemote(version))}`)
     console.log(`  ${formatSsh(host, REMOTE_HELPER_CHECK)}`)
   }
   console.log(`dry run: ${hosts.length} host${hosts.length === 1 ? "" : "s"}, nothing was run`)

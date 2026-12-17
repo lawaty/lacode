@@ -23,6 +23,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
+import { timerInstallRemote } from "../scripts/sync-hosts.mjs"
+
 const REPO = fileURLToPath(new URL("..", import.meta.url))
 const SCRIPT = join(REPO, "scripts", "sync-hosts.mjs")
 const PACKAGE = "@lawaty/lacode"
@@ -66,6 +68,16 @@ if (command.includes(" plugin ") && command.includes("@lawaty/lacode@")) {
     process.exit(1)
   }
   process.stdout.write(process.env.FAKE_SSH_NO_OPENCODE === "1" ? "NO_OPENCODE\\n" : "INSTALLED\\n")
+  process.exit(0)
+}
+
+if (command.includes("--install-timer")) {
+  if (process.env.FAKE_SSH_TIMER_EXIT) {
+    if (process.env.FAKE_SSH_TIMER_STDOUT) process.stdout.write(process.env.FAKE_SSH_TIMER_STDOUT)
+    if (process.env.FAKE_SSH_TIMER_STDERR) process.stderr.write(process.env.FAKE_SSH_TIMER_STDERR)
+    process.exit(Number(process.env.FAKE_SSH_TIMER_EXIT))
+  }
+  process.stdout.write("TIMER_OK\n")
   process.exit(0)
 }
 
@@ -202,6 +214,9 @@ function setup(t, options = {}) {
   if (options.installExit !== undefined) env.FAKE_SSH_INSTALL_EXIT = String(options.installExit)
   if (options.installStdout !== undefined) env.FAKE_SSH_INSTALL_STDOUT = options.installStdout
   if (options.installStderr !== undefined) env.FAKE_SSH_INSTALL_STDERR = options.installStderr
+  if (options.timerExit !== undefined) env.FAKE_SSH_TIMER_EXIT = String(options.timerExit)
+  if (options.timerStderr !== undefined) env.FAKE_SSH_TIMER_STDERR = options.timerStderr
+  if (options.timerStdout !== undefined) env.FAKE_SSH_TIMER_STDOUT = options.timerStdout
   if (options.env) Object.assign(env, options.env)
 
   return { root, state, log: env.FAKE_SSH_LOG, npmLog: env.FAKE_NPM_LOG, env }
@@ -337,6 +352,44 @@ test("sync-hosts dry run prints the planned commands and runs nothing", (t) => {
   assert.ok(result.stdout.includes(EXPECTED), result.stdout)
   assert.match(result.stdout, /ssh -o BatchMode=yes -o ConnectTimeout=8 host-a/)
   assert.match(result.stdout, /nothing was run/)
+  // timer install is part of the per-host plan (uses both candidate script paths).
+  const planned = timerInstallRemote(VERSION)
+  assert.match(result.stdout, /--install-timer --stable/)
+  assert.ok(planned.includes("$HOME/.cache/opencode/node_modules/@lawaty/lacode/scripts/refresh-pool.mjs"), planned)
+  assert.ok(planned.includes("$HOME/.config/opencode/node_modules/@lawaty/lacode/scripts/refresh-pool.mjs"), planned)
+  // dry-run prints the exact planned timer command line.
+  assert.ok(result.stdout.includes(planned), result.stdout)
+})
+
+test("sync-hosts includes the timer install command in the real per-host ssh plan", (t) => {
+  const { log, env } = setup(t)
+  const result = run({ ...env, OC_HOSTS: "host-a", LACODE_SYNC_NO_WAIT: "1" })
+
+  assert.equal(result.status, 0, result.stderr)
+  const sshCalls = calls(log)
+  const timer = sshCalls.find((args) => String(args[args.length - 1]).includes("--install-timer --stable"))
+  assert.ok(timer, "a timer install ssh call was made")
+  const command = timer[timer.length - 1]
+  assert.ok(command.includes("$HOME/.cache/opencode/node_modules/@lawaty/lacode/scripts/refresh-pool.mjs"), command)
+  assert.ok(command.includes("$HOME/.config/opencode/node_modules/@lawaty/lacode/scripts/refresh-pool.mjs"), command)
+})
+
+test("sync-hosts warns but continues when the remote timer install fails", (t) => {
+  const { state, log, env } = setup(t, { timerExit: 2, timerStderr: "NO_REFRESH_SCRIPT\n" })
+  const result = run({ ...env, OC_HOSTS: "host-a", LACODE_SYNC_NO_WAIT: "1" })
+
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /host-a: ok/, "config normalization still succeeds")
+  assert.match(result.stdout, /summary: 1 ok, 0 warn, 0 skipped, 0 failed/)
+  // warning names the host and the timer failure
+  assert.match(result.stderr + result.stdout, /host-a: timer install failed/)
+  assert.match(result.stderr + result.stdout, /NO_REFRESH_SCRIPT/)
+
+  // config normalization still ran (written file exists) despite timer failure.
+  assert.ok(existsSync(join(state, "written.jsonc")), "the normalized config was written")
+  const sshCalls = calls(log)
+  assert.ok(sshCalls.some((args) => String(args[args.length - 1]).includes(" plugin ")), "install ran")
+  assert.ok(sshCalls.some((args) => String(args[args.length - 1]).includes("HELPER_OK")), "capability check still ran after timer failure")
 })
 
 test("sync-hosts with no hosts exits 0 and says so", (t) => {

@@ -145,6 +145,54 @@ test("poolSlotCount and shouldKeepPool ignore the paid reserve", () => {
   )
 })
 
+test("carried-over standby drops models present in excludedModels (degraded scan)", () => {
+  const current = [
+    ...CURRENT_POOL.trimEnd().split("\n"),
+    "",
+    "# --- standby ---",
+    "groq/old-ok  1  c:131072",
+    "groq/dead-model  1  c:131072",
+    "",
+  ].join("\n")
+  // No provider rows => selectStandbys returns nothing (computed block empty),
+  // so the carry-over path would normally keep the existing standby block.
+  // The dead model must be filtered out before the never-shrink comparison.
+  const { text } = buildPool({
+    scores: makeScores({ providers: [] }),
+    currentPoolText: current,
+    now: NOW,
+    excludedModels: new Set(["groq/dead-model"]),
+  })
+  assert.ok(!text.includes("groq/dead-model"), `dead standby model must not survive carry-over:\n${text}`)
+  assert.ok(text.includes("groq/old-ok"), `healthy standby model must be preserved:\n${text}`)
+})
+
+test("healthy scan replaces the standby block wholesale", () => {
+  const current = [
+    ...CURRENT_POOL.trimEnd().split("\n"),
+    "",
+    "# --- standby ---",
+    "groq/old-standby  1  c:131072",
+    "",
+  ].join("\n")
+  // Provide a provider row that selectStandbys will pick as a standby (scorable,
+  // not in selection, not paid). Use a large-context openrouter model so it is
+  // eligible and the computed block is non-empty (>= existing length of 2 lines? marker+1).
+  const scores = makeScores({
+    providers: [
+      {
+        provider: "openrouter",
+        rows: [
+          { model: "openrouter/fresh-standby:free", ok: true, score: 80, context: 256000 },
+        ],
+      },
+    ],
+  })
+  const { text } = buildPool({ scores, currentPoolText: current, now: NOW })
+  assert.ok(text.includes("openrouter/fresh-standby:free"), `healthy scan should write computed standby:\n${text}`)
+  assert.ok(!text.includes("groq/old-standby"), `healthy scan should replace old standby block wholesale:\n${text}`)
+})
+
 // `readPaidReserve` was removed: paidReserve is now a numeric runtime cap (0
 // disables), and the writer always keeps the paid lines warm.
 

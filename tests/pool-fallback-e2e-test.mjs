@@ -263,6 +263,67 @@ test("pool_status uses provider-neutral structure line when opencode-go is unava
   await hooks.dispose()
 })
 
+test("pool_status ignores standby and lastresort in structure health", async () => {
+  const text = [
+    "opencode-go/a  4  c:1048576",
+    "opencode-go/b  4  c:1048576",
+    "opencode-go/c  4  c:1048576",
+    "opencode-go/d  4  c:1048576",
+    "openrouter/a  2  c:131072",
+    "openrouter/b  2  c:131072",
+    "openrouter/c  2  c:131072",
+    "openrouter/d  2  c:131072",
+    "openrouter/e  2  c:131072",
+    "opencode/zen  2  b:opencode  c:1048576",
+    "# --- standby ---",
+    "groq/s1  1  c:131072",
+    "groq/s2  1  c:131072",
+    "groq/s3  1  c:131072",
+    "groq/s4  1  c:131072",
+    "groq/s5  1  c:131072",
+    "opencode-go/paid1  2  c:1048576  lastresort",
+    "opencode-go/paid2  2  c:1048576  lastresort",
+  ].join("\n")
+  const parsed = pool.parseSlotText(text, "e2e")
+  const stub = stubInput()
+  const dir = scratch()
+  const file = join(scratch(), "pool.txt")
+  writeFileSync(file, text)
+  const hooks = await bootLaCode(stub, { id: "e2e-standby-health", dir, modelsFile: file })
+  await hooks.config(configFor(parsed.slots.map((slot) => slot.model)))
+
+  const status = (await hooks.tool.pool_status.execute({}, {})).output
+  assert.match(status, /pool structure: intact \(10\/10 slots, head=4 opencode-go, tail=opencode\/zen\)/, status)
+  assert.doesNotMatch(status, /BROKEN/, status)
+
+  // A real head/tail violation on primaries must still be reported broken.
+  const brokenText = [
+    "opencode-go/a  4  c:1048576",
+    "openrouter/a  2  c:131072",
+    "openrouter/b  2  c:131072",
+    "openrouter/c  2  c:131072",
+    "openrouter/d  2  c:131072",
+    "openrouter/e  2  c:131072",
+    "openrouter/f  2  c:131072",
+    "openrouter/g  2  c:131072",
+    "openrouter/h  2  c:131072",
+    "openrouter/i  2  c:131072",
+    "# --- standby ---",
+    "groq/s1  1  c:131072",
+  ].join("\n")
+  const brokenParsed = pool.parseSlotText(brokenText, "e2e-broken")
+  const brokenFile = join(scratch(), "pool-broken.txt")
+  writeFileSync(brokenFile, brokenText)
+  const brokenHooks = await bootLaCode(stub, { id: "e2e-standby-broken", dir: scratch(), modelsFile: brokenFile })
+  await brokenHooks.config(configFor(brokenParsed.slots.map((slot) => slot.model)))
+  const brokenStatus = (await brokenHooks.tool.pool_status.execute({}, {})).output
+  assert.match(brokenStatus, /pool structure: BROKEN/, brokenStatus)
+  assert.match(brokenStatus, /tail=missing/, brokenStatus)
+  await brokenHooks.dispose()
+
+  await hooks.dispose()
+})
+
 test("parsePoolSlots reads the whole ordered list", () => {
   const text = [
     "opencode-go/a  4",
