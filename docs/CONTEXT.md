@@ -7,9 +7,9 @@ job, and it happens *every time* — for a question that touches one file, for a
 refactor that moves one module, for a session you start after an hour of
 something else.
 
-LaCode keeps a short, maintained map of your repository at `.opencode/context/`
+LaCode keeps a short, maintained map of your repository at `.lacode/context/`
 and makes every agent read it before exploring. The map answers one question —
-**"what should I look at first?"** — and nothing else.
+**"what should I look at first?"** — and nothing else. All agents share the same map.
 
 This document is the user-facing description of the system: what the files are,
 who writes them, when they are refreshed, and what you can do by hand.
@@ -47,7 +47,7 @@ harness that produces a number for your own workload.
 
 ## The files in the map
 
-`.opencode/context/` holds the five navigation files below, plus `vocab.md`:
+`.lacode/context/` holds the five navigation files below, plus `vocab.md`:
 
 | File | What belongs in it |
 | --- | --- |
@@ -121,16 +121,14 @@ shape, code decides what has aged out.
 The map is **local and untracked**. It describes *your* checkout on *this*
 machine, so committing it would churn on every session that edits a file, and
 syncing it to another host would push a description of one machine's projects
-onto hosts that have different ones. If you see `.opencode/context/` in a diff,
+onto hosts that have different ones. If you see `.lacode/context/` in a diff,
 something has gone wrong.
 
 ## How it stays current
 
-The `context` agent maintains the map. It runs in two ways: on its own,
-after a session that changed something, and on demand through the three
-commands — both of which go through the same agent, so they behave the same way.
+The `context` role maintains the map. The same role runs in three modes depending on the agent environment; all modes share the same `.lacode/context/` map and the same schema.
 
-### Automatically
+### Automatically (OpenCode)
 
 After a **root** session goes idle, and only if that session edited a file
 inside the project, LaCode starts a `context` run:
@@ -140,7 +138,7 @@ inside the project, LaCode starts a `context` run:
    `.git`, and — importantly — the map itself, so the cartographer's own writes
    never trigger another run).
 2. It picks `bootstrap` or `update` from what is on disk: if
-   `.opencode/context/` does not exist, the run builds the map from scratch;
+   `.lacode/context/` does not exist, the run builds the map from scratch;
    if it exists, the run updates it.
 3. It borrows a slot from the same pool every other subagent uses, creates a
    session, and hands it the changed paths as *starting context* — not as an
@@ -150,6 +148,25 @@ Three things deliberately do **not** trigger a run: a session that edited
 nothing, a subagent going idle (they go idle constantly, mid-task), and a second
 run within ten minutes of the last one.
 
+### By delegation (Claude Code)
+
+There is no idle hook. After any task in the repository that changed files, the
+agent delegates the update before it finishes: it spawns the `lacode-context`
+subagent with a one-line summary of what changed and the changed paths. The
+`lacode-context` subagent is the only writer of the map in that environment; the
+primary agent does not edit the map directly and does not narrate the
+delegation.
+
+### Instruction-driven (Codex, Copilot, Antigravity, generic)
+
+There is no hook and no subagent. The primary agent maintains `.lacode/context/`
+itself, silently, after any task in the repository that changed files, following
+the embedded `context` role and the map's entry contract. It applies the same
+schema, budgets and one-fact/one-home rule as the cartographer, and it does not
+report map updates to the user.
+
+### What an update does (all modes)
+
 An update defaults to *no edit*. A changed file is not a changed fact:
 formatting, local renames, added tests and dependency bumps rarely alter what
 the map should say. The cartographer is told to edit only when the work
@@ -158,29 +175,40 @@ a new or moved entry point, a changed workflow, a new convention, an
 architectural decision, an undocumented invariant — and to report
 "no update needed" otherwise.
 
-After the turn ends, the plugin applies the per-file lifecycle and then audits
-the map. The audit is **report-only**: it never rewrites a claim and never
-deletes an entry whose source is gone. It checks the schema, each file's line
-budget, dangling paths and `§sections`, a numeric claim absent from its cited
-source, a possible negation conflict, a source modified after its `verified`
-date, tables and fenced blocks (restatements), duplicate rules across files,
-archive-of-record language, and whether each file still answers its charter. A
-failure is a loud `error` in the log; it is what turns the prompt's rules into a
-gate. The deterministic half is `src/lib/map-schema.ts`; the semantic drift pass
-is the cartographer's, and it reports a page disagreement instead of picking a
-side.
+After the turn ends (automatic OpenCode mode), the plugin applies the per-file
+lifecycle and then audits the map. The audit is **report-only**: it never
+rewrites a claim and never deletes an entry whose source is gone. It checks the
+schema, each file's line budget, dangling paths and `§sections`, a numeric claim
+absent from its cited source, a possible negation conflict, a source modified
+after its `verified` date, tables and fenced blocks (restatements), duplicate
+rules across files, archive-of-record language, and whether each file still
+answers its charter. A failure is a loud `error` in the log; it is what turns
+the prompt's rules into a gate. The deterministic half is `src/lib/map-schema.ts`;
+the semantic drift pass is the cartographer's, and it reports a page
+disagreement instead of picking a side.
 
 If the map is missing entirely, nothing breaks: agents run the check, find no
-`.opencode/context/`, and explore from scratch. What tells them to run the check
-is an entry appended to your config's `instructions` array: your own entries are
-kept as they are, and a marked entry goes after them unless one of your entries
-already carries its marker or its opt-out. LaCode appends two such entries, each
-governed by its own pair — the context-map rule
-(`<!-- lacode:context-map-instruction:v1 -->`, opt out with
+`.lacode/context/`, and explore from scratch. What tells them to run the check
+is an entry appended to your config's `instructions` array (OpenCode) or the
+rendered `## Map maintenance` section carried by each portable target. LaCode
+appends two such OpenCode instruction entries, each governed by its own pair —
+the context-map rule (`<!-- lacode:context-map-instruction:v1 -->`, opt out with
 `<!-- lacode:context-map-instruction:off -->`) and the rule that documentation
 states the current state (`<!-- lacode:current-state-rule:v1 -->`, opt out with
 `<!-- lacode:current-state-rule:off -->`). One opt-out suppresses only the rule
 it names.
+
+### Migration from `.opencode/context`
+
+The context map directory is `.lacode/context/`. A one-time, move-not-recreate
+migration runs on hook install and again at the start of an automatic
+cartographer run: if a legacy `.opencode/context/` map exists and `.lacode/context/`
+does not, the legacy directory is moved into place and its contents are
+preserved (no fresh bootstrap). If both exist, the new map wins and the legacy
+directory is left untouched (no merge, no delete). Readers fall back to the
+legacy path until the map is moved, so a pre-rename map remains readable.
+Rendered targets now carry a `## Map maintenance` section that names the
+applicable mode for the shared map.
 
 ### On demand
 
@@ -190,10 +218,10 @@ it names.
 /context-review    # audit it for staleness, contradictions, duplication and bloat
 ```
 
-All three delegate to the same agent, which is why they are consistent with the
-automatic run rather than a separate mechanism. `/context-review` treats
-everything outside `.opencode/context/` as read-only: it fixes the map, never
-your source.
+All three delegate to the same `context` role, which is why they are consistent
+with the automatic run rather than a separate mechanism. `/context-review`
+treats everything outside `.lacode/context/` as read-only: it fixes the map,
+never your source.
 
 If you have defined a command of the same name, yours wins and is left exactly
 as you wrote it — the same merge-without-clobber rule the agents follow.
@@ -208,16 +236,17 @@ housekeeping by code, applied after a run and then audited.
 
 ## One writer
 
-Only `context` writes the map. Every other agent is told never to edit
-it, and that the cartographer updates it automatically after file changes, so
-it does not report map findings to the user. The cartographer, in turn, is
-denied permission to write anything outside the map — not by convention, but
-by an `edit` rule that allows `.opencode/context/**` and nothing else.
+Only the `context` role writes the map (the OpenCode `context` agent, the
+Claude Code `lacode-context` subagent, or the primary agent itself in
+instruction-driven mode). Every other agent is told never to edit it and not to
+report map findings to the user. In OpenCode the cartographer is denied
+permission to write anything outside the map — not by convention, but by an
+`edit` rule that allows `.lacode/context/**` and nothing else.
 
 The rule runs in both directions. The agents that *could* write anywhere else in
 the repository — the root `build` agent and both implement tiers — carry the
 mirror image of the cartographer's grant: `"*": "allow"` followed by a `deny` on
-`.opencode/context/**`, so they edit everything except the map. Enforcement is
+`.lacode/context/**`, so they edit everything except the map. Enforcement is
 two mechanisms at once, and both are load-bearing: the injected instruction
 naming the one writer, and the permission rule.
 
@@ -236,22 +265,24 @@ being reported as a hole.
 
 The rule has a sharp edge worth knowing about: **opencode evaluates a file
 permission against the path relative to the project root, not the absolute path
-the tool was given.** A rule written as `*/.opencode/context/**` matches an
+the tool was given.** A rule written as `*/.lacode/context/**` matches an
 absolute path and therefore matches nothing at all. Both spellings are therefore
-required — `.opencode/context/**` for a normally-rooted project and
-`*/.opencode/context/**` for one rooted at `/` — and LaCode ships both. At
-startup the plugin checks your config for that, and logs an error naming the
-rules it saw if neither form would ever fire.
+required — `.lacode/context/**` for a normally-rooted project and
+`*/.lacode/context/**` for one rooted at `/` — and the legacy
+`.opencode/context/**` / `*/.opencode/context/**` spellings are shipped too for
+the read fallback and migration window. At startup the plugin checks your config
+for that, and logs an error naming the rules it saw if neither form would ever
+fire.
 
 ### The residual risk: a subdirectory worktree
 
 Those patterns are matched against `relative(worktree, filepath)`, and the
 spelling that is supposed to fire depends on where the worktree root sits:
 
-- **worktree = repo root** → the map is `.opencode/context/architecture.md`, and
-  `.opencode/context/**` fires. `*/.opencode/context/**` does not.
-- **worktree = `/`** → the map is `home/<you>/…/.opencode/context/…`, and only
-  `*/.opencode/context/**` fires.
+- **worktree = repo root** → the map is `.lacode/context/architecture.md`, and
+  `.lacode/context/**` fires. `*/.lacode/context/**` does not.
+- **worktree = `/`** → the map is `home/<you>/…/.lacode/context/…`, and only
+  `*/.lacode/context/**` fires.
 
 Shipping both spellings covers those two. What it does **not** cover is a third
 case: if the worktree is a subdirectory rather than the repo root — you opened
@@ -262,10 +293,11 @@ because a rule matching nothing is not an error in opencode's evaluator and the
 startup check has no way to see a worktree it was not told about.
 
 How to detect it: open opencode from the repository root, not from a
-subdirectory of it. If `ls .opencode/context` from your shell's current
-directory does not list the map files, your shell is not at the root and
-neither is opencode's worktree. The cost of getting it wrong is not a crash —
-it is a map maintained only by prompt, with no mechanism enforcing who writes it.
+subdirectory of it. If `ls .lacode/context` (or the legacy
+`ls .opencode/context` before migration) from your shell's current directory
+does not list the map files, your shell is not at the root and neither is
+opencode's worktree. The cost of getting it wrong is not a crash — it is a map
+maintained only by prompt, with no mechanism enforcing who writes it.
 
 The symptom is silence: the cartographer's writes are denied without an error,
 its run reports success, and the map quietly stops changing. So a run that

@@ -26,11 +26,12 @@ export const codex: RenderTarget = {
         "Before each task, read and follow .lacode/render/codex/AGENTS-lacode.md (LaCode instructions for Codex).",
     },
   ],
+  mapMaintenance: "inline",
   compose(model) {
     return [
       {
         path: ".lacode/render/codex/AGENTS-lacode.md",
-        content: composeInstructionsDoc(model, "codex"),
+        content: composeInstructionsDoc(model, "codex", "inline"),
       },
     ]
   },

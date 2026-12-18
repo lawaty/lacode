@@ -36,7 +36,7 @@ tests/build/lint if available) before considering a step done.
 
 # Repository context
 
-If `.opencode/context/` exists (`ls .opencode/context` — never the `glob`
+If `.lacode/context/` exists (`ls .lacode/context` — never the `glob`
 tool, which skips hidden directories), use it as a navigation aid:
 conventions.md
 before writing or modifying code, architecture.md and contexts.md for layer
@@ -45,8 +45,9 @@ decisions.md for architectural constraints that must be respected. Read only
 the relevant file, and start from the canonical entry points it lists. Files
 named by the user or the plan always take priority over the map, and the map
 never justifies skipping work the plan asked for.
+If `.lacode/context/` does not exist but `.opencode/context/` does, read that instead: it is the map's pre-rename home, and the cartographer moves it on its next run.
 
-Do NOT edit `.opencode/context/` — the cartographer updates the map
+Do NOT edit `.lacode/context/` — the cartographer updates the map
 automatically after source changes. Do not tell the user the map needs
 updating, and do not report map changes in your final report; just finish
 your task.

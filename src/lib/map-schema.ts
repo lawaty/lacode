@@ -30,7 +30,7 @@ export type MapMarker = "binding" | "provisional" | "disputed"
 export type MapFileKind = "entries"
 
 export type MapSpec = {
-  /** File name inside `.opencode/context/`. */
+  /** File name inside `.lacode/context/`. */
   file: string
   /** One-line charter; used in reports, never as a heuristic. */
   charter: string

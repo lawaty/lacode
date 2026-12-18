@@ -8,19 +8,19 @@ The agent keeps the session todo list in sync automatically with the todo tool: 
 
 ## Flow
 
-1. **Scope** — Default to `HEAD`, including untracked files. If a base branch is named, use its merge-base. Use the task or plan from the named file when one applies. Files already staged are already approved; report them as approved.
-2. **Inventory** — Read the change with the four git commands from the prompt: `git status --porcelain`, `git diff --name-status -M`, `git diff --numstat`, and `git ls-files -o --exclude-standard`.
-3. **Group** — Group files into features. Mechanically verify every changed or untracked file is in exactly one group, then stop until you approve the grouping before reviewing features.
-4. **Review one feature** — Read docs/map first. Inspect with a focused `git diff -- <paths>`; read untracked files directly. Apply attention checks, separate mechanical from logic-core work, flag test-quality issues, and cite `[binding]` rules when they apply.
+1. **Scope** — Default to `HEAD`, including untracked files. If a base branch is named, use its merge-base. Use the task or plan from the named file when one applies. Files already staged are already approved; treat them as approved without listing them.
+2. **Inventory** — Read the change with unstaged/untracked git commands only: `git diff --name-status -M`, `git diff --numstat`, `git diff --name-only`, and `git ls-files -o --exclude-standard` for untracked files. Staged files are never inventoried or listed.
+3. **Group** — Group files into features. Mechanically verify every changed or untracked file is in exactly one group, then stop until you approve the grouping before reviewing features. Staged files are approved by definition and are never listed.
+4. **Review one feature** — Read docs/map first. Inspect with a focused `git diff -- <paths>`; read untracked files directly. Apply attention checks, separate mechanical from logic-core work, flag test-quality issues, and cite `[binding]` rules when they apply. When advancing to the next feature, automatically list that feature's unstaged and untracked files (`git diff --name-only -- <paths>` for modified tracked files and `git ls-files -o --exclude-standard -- <paths>` for untracked files, scoped to that feature's paths) before reviewing it — this happens without being asked. Staged files are never listed: staging is your approval signal, and only you stage.
 5. **Decide** — You decide by staging: a file you stage is approved, and anything left unstaged or untracked is not. The agent does not run `git add` unless you explicitly ask for or approve staging. `NEEDS CHANGE` lists findings and leaves the feature unapproved. `DEFER` leaves it unapproved.
 6. **FIX (on request)** — Make the minimal edit for exactly the named findings, show `git diff -- <paths>` and the updated findings, and leave the fix unstaged and unapproved; it is re-reviewed and only becomes approved when you stage it.
-7. **Wrap up** — Summarize what is approved (staged), what needs change, and what was deferred, and how many files remain unapproved.
+7. **Wrap up** — Summarize what needs change (unstaged, with findings), what was deferred, and how many files remain unapproved. Staged files are approved by definition and are never listed — only you stage, and a staged file is treated as approved without being listed.
 
 ## Permissions
 
 The agent may edit ordinary files when you explicitly ask it to fix findings.
 
-- **Edit** allows ordinary files (source, tests, docs) and denies the context map (`.opencode/context/**` and `*/.opencode/context/**`) and `AGENTS.md` (both spellings), with those narrow denies declared LAST.
+- **Edit** allows ordinary files (source, tests, docs) and denies the context map (`.lacode/context/**` and `*/.lacode/context/**`, plus the legacy `.opencode/context/**` spellings) and `AGENTS.md` (both spellings), with those narrow denies declared LAST.
 - **Bash** is a last-match table. The read-only git/text commands (`git status/diff/log/show/ls-files`, `sort`, `uniq`, `comm`, `wc`, `printf`) run without a prompt. `git add` **asks** (soft-prohibited) so staging happens only with explicit user approval, and every other command **asks** — including commit/push/reset/checkout/stash/clean, redirection/output forms, and difftool/`--ext-diff`. The dangerous forms (`>`, backtick, `$(`, `--output`, `--ext-diff`, `git difftool`) are declared last so they always prompt even when an earlier allow matches, and the `git add*` ask is declared last as the staging guard.
 - **Web**: `webfetch` and `websearch` **ask**. **Filesystem**: `external_directory` **ask**.
 - **Task** asks for every subagent spawn, including `explore`, because explore's bash is `allow` and a spawn is therefore a write path.

@@ -647,6 +647,91 @@ test("[US-12] the idle event after a parked question sends no duplicate finished
   assert.match(sent[0].message, /Awaiting your response/, "the only notification is the question")
 })
 
+test("[US-57] a nested question is auto-rejected and announced as unanswerable", async () => {
+  // A subagent's question cannot reach the user; leaving it pending hangs the
+  // child. The guard rejects it so the child can proceed, and the notification
+  // names what was rejected instead of pretending a human can answer.
+  const stub = stubInput({
+    sessions: {
+      "explore-session": { id: "explore-session", parentID: "expert", title: "explore" },
+      expert: { id: "expert", parentID: "root", title: "expert" },
+      root: { id: "root", title: "root" },
+    },
+  })
+  const sent = []
+  const rejects = []
+  const hooks = await notifyHooks(
+    stub.input,
+    undefined,
+    {
+      deliver: async (title, message, urgency, sound, requestID, sessionID) => {
+        sent.push({ title, message, urgency, sound, requestID, sessionID })
+        return { ok: true }
+      },
+      // Real isNestedSession path runs via client.session.get; only reject is stubbed.
+      rejectQuestion: async (requestID) => {
+        rejects.push(requestID)
+        return true
+      },
+    },
+  )
+  const emit = (type, properties) => hooks.event({ event: { type, properties } })
+
+  await busy(emit, "explore-session")
+  await emit("question.asked", {
+    sessionID: "explore-session",
+    id: "req-nested",
+    questions: [{ question: "Which approach?" }],
+  })
+  await settle(100)
+
+  assert.deepEqual(rejects, ["req-nested"], `nested question must be rejected once: ${JSON.stringify(rejects)}`)
+  assert.equal(sent.length, 1, `expected one notification, got ${JSON.stringify(sent)}`)
+  assert.match(sent[0].message, /Nested question auto-rejected \(unanswerable\):/, sent[0].message)
+  assert.match(sent[0].message, /Which approach\?/, sent[0].message)
+})
+
+test("[US-57] a depth-1 question is not auto-rejected", async () => {
+  // A direct child of the root session is the normal case: the user can see and
+  // answer it, so the guard must not reject it.
+  const stub = stubInput({
+    sessions: {
+      child: { id: "child", parentID: "root", title: "explore" },
+      root: { id: "root", title: "root" },
+    },
+  })
+  const sent = []
+  const rejects = []
+  const hooks = await notifyHooks(
+    stub.input,
+    undefined,
+    {
+      deliver: async (title, message, urgency, sound, requestID, sessionID) => {
+        sent.push({ title, message, urgency, sound, requestID, sessionID })
+        return { ok: true }
+      },
+      rejectQuestion: async (requestID) => {
+        rejects.push(requestID)
+        return true
+      },
+    },
+  )
+  const emit = (type, properties) => hooks.event({ event: { type, properties } })
+
+  await busy(emit, "child")
+  await emit("question.asked", {
+    sessionID: "child",
+    id: "req-depth1",
+    questions: [{ question: "Which directory?" }],
+  })
+  await settle(100)
+
+  assert.deepEqual(rejects, [], `depth-1 question must not be rejected: ${JSON.stringify(rejects)}`)
+  assert.equal(sent.length, 1, `expected one notification, got ${JSON.stringify(sent)}`)
+  assert.match(sent[0].message, /Which directory\?/, sent[0].message)
+  assert.doesNotMatch(sent[0].message, /auto-rejected/i, sent[0].message)
+})
+
 test("[US-12] a parked question is cleared by a reply, a rejection, or an error", async () => {
   // Each of these unblocks the session. If `pending` survived any of them, every
   // later real completion for that session would be silently suppressed.

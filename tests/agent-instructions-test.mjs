@@ -87,17 +87,24 @@ const ABS_AGENTS_MD = "some/where/AGENTS.md"
   // two-writer file, which is the one rule the whole map depends on.
   const instr = buildAgentSet()[AGENT_INSTRUCTIONS_WRITER]
   const read = instr.permission.read
-  const MAP = ".opencode/context/architecture.md"
-  const ABS_MAP = "home/user/project/.opencode/context/conventions.md"
+  const MAP = ".lacode/context/architecture.md"
+  const ABS_MAP = "home/user/project/.lacode/context/conventions.md"
+  const LEGACY_MAP = ".opencode/context/architecture.md"
+  const LEGACY_ABS_MAP = "home/user/project/.opencode/context/conventions.md"
 
   assert(winner(read, MAP)?.action === "allow", `read must reach the context map, got ${JSON.stringify(read)}`)
   assert(winner(read, ABS_MAP)?.action === "allow", "read must reach it in the '/'-rooted spelling too")
-  assert(winner(read, ".opencode/context/nested/anything.md")?.action === "allow", "the grant is the whole map directory, not five filenames")
+  assert(winner(read, ".lacode/context/nested/anything.md")?.action === "allow", "the grant is the whole map directory, not five filenames")
+  // Transition window: legacy pre-rename map remains readable.
+  assert(winner(read, LEGACY_MAP)?.action === "allow", `read must reach the legacy context map, got ${JSON.stringify(read)}`)
+  assert(winner(read, LEGACY_ABS_MAP)?.action === "allow", "read must reach the legacy map in the '/'-rooted spelling too")
   // Both spellings must be declared AFTER the broad deny, or the grant is inert:
   // opencode takes the LAST matching rule.
   const entries = Object.keys(read)
-  assert(entries.indexOf(".opencode/context/**") > entries.indexOf("*"), "the map allow must sit after the broad deny")
-  assert(entries.indexOf("*/.opencode/context/**") > entries.indexOf("*"), "and so must the '/'-rooted spelling")
+  assert(entries.indexOf(".lacode/context/**") > entries.indexOf("*"), "the map allow must sit after the broad deny")
+  assert(entries.indexOf("*/.lacode/context/**") > entries.indexOf("*"), "and so must the '/'-rooted spelling")
+  assert(entries.indexOf(".opencode/context/**") > entries.indexOf("*"), "the legacy map allow must sit after the broad deny")
+  assert(entries.indexOf("*/.opencode/context/**") > entries.indexOf("*"), "and so must the legacy '/'-rooted spelling")
   // Nothing else rode in on the way: the agent still cannot read ordinary source.
   assert(winner(read, "src/agents.ts")?.action === "deny", "read must still deny ordinary source")
   assert(winner(read, "/etc/hosts")?.action === "deny", "read must still deny anything outside the two paths")
@@ -108,7 +115,7 @@ const ABS_AGENTS_MD = "some/where/AGENTS.md"
 
   // The prompt has to say so, or a permitted read is one the agent never takes.
   assert(/READ-ONLY/i.test(instr.prompt), "the prompt must state the map is read-only to it")
-  assert(/\.opencode\/context\//.test(instr.prompt), "the prompt must point it at the map")
+  assert(/\.lacode\/context\//.test(instr.prompt), "the prompt must point it at the map")
 }
 
 // --- no other agent can spawn the instructions agent ---
@@ -133,11 +140,11 @@ const ABS_AGENTS_MD = "some/where/AGENTS.md"
 // --- the writer guard: instructions is the one exemption, everyone else is caught ---
 {
   const dir = mkdtempSync(join(tmpdir(), "instr-writer-"))
-  const map = join(dir, ".opencode", "context")
+  const map = join(dir, ".lacode", "context")
   // A config that passes Direction 1 (the map is writable) and Direction 2 (no
   // second map writer), so anything reported comes from Direction 3.
-  const MAP_EDIT = { "*": "deny", ".opencode/context/**": "allow", "*/.opencode/context/**": "allow" }
-  const CARTOGRAPHER_EDIT = { "*": "allow", "*/.opencode/context/**": "deny", ".opencode/context/**": "deny", "AGENTS.md": "deny", "*/AGENTS.md": "deny" }
+  const MAP_EDIT = { "*": "deny", ".lacode/context/**": "allow", "*/.lacode/context/**": "allow" }
+  const CARTOGRAPHER_EDIT = { "*": "allow", "*/.lacode/context/**": "deny", ".lacode/context/**": "deny", "AGENTS.md": "deny", "*/AGENTS.md": "deny" }
   const COPYCAT_EDIT = { "*": "deny", "AGENTS.md": "allow", "*/AGENTS.md": "allow" }
 
   // The shipped set, with the instructions agent in it, is accepted.

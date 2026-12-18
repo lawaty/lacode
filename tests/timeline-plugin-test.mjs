@@ -1202,7 +1202,7 @@ test("a normal project task with relative paths still expands", async () => {
             input: {
               description: "Investigate local routing",
               subagent_type: "explore",
-              prompt: "Read .opencode/context/architecture.md and src/lib/pool.ts and investigate the routing",
+              prompt: "Read .lacode/context/architecture.md and src/lib/pool.ts and investigate the routing",
             },
             output: '<task id="ses_local" state="completed">\nlocal task output',
             metadata: { sessionId: "ses_local" },

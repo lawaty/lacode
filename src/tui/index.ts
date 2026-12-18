@@ -16,8 +16,10 @@ import type { ParsedQuestion } from "../voice/parse.ts"
 import { createVoiceClient } from "../voice/transport.ts"
 import { VOICE_PROTOCOL_VERSION } from "../voice/protocol.ts"
 import timelineMod from "./timeline.tsx"
+import { runPauseSubagent } from "./pause.ts"
 import { readModes, toggleMode, type ModeName } from "../lib/modes.ts"
 import { isYoloPermission } from "../lib/permission-kinds.ts"
+import { installClipboardShim } from "./clipboard-shim.ts"
 
 export type VoiceOptions = {
   enabled?: boolean
@@ -402,6 +404,12 @@ async function answerWithText(
 }
 
 const tui: TuiPlugin = async (api, options) => {
+  // Install the remote clipboard shim before any await: opencode's native
+  // Ctrl+Shift+V paste spawns wl-paste/xclip with PATH at spawn time, so the
+  // wrappers must be on PATH before the TUI starts handling input. The shim is
+  // synchronous and never throws, so it cannot prevent plugin load.
+  installClipboardShim()
+
   // The timeline sidebar is a separate feature from voice. Register it FIRST:
   // a voice option that turns the rest off, or a throw anywhere in the voice
   // setup below, must never cost the sidebar. This is also why it sits above
@@ -692,6 +700,7 @@ const tui: TuiPlugin = async (api, options) => {
     },
     { name: "lacode.mode.yolo", title: "Mode: toggle YOLO (auto-approve file/directory access)", category: "Modes", namespace: "palette", slashName: "yolo", run: async () => runToggleMode("yolo") },
     { name: "lacode.mode.status", title: "Mode: show YOLO status", category: "Modes", namespace: "palette", slashName: "modes", run: async () => runModeStatus() },
+    { name: "lacode.pause.subagent", title: "Pause: abort running sub-agent", category: "Pause", namespace: "palette", run: async () => runPauseSubagent(api) },
   ]
 
   const bindings: Array<{ key: string; cmd: string; desc: string }> = []
@@ -701,6 +710,7 @@ const tui: TuiPlugin = async (api, options) => {
   if (opts.answers) {
     bindings.push({ key: opts.answerKey, cmd: "lacode.voice.answer", desc: "Voice answer" })
   }
+  bindings.push({ key: "alt+p", cmd: "lacode.pause.subagent", desc: "Pause: abort running sub-agent" })
 
   api.keymap.registerLayer({ mode: "base", commands, bindings } as any)
 }

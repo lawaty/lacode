@@ -2,6 +2,7 @@ import { parseJsonc } from "./jsonc.ts"
 import { readFileSync } from "node:fs"
 import * as path from "node:path"
 import { AGENT_INSTRUCTIONS_WRITER } from "./agent-instructions.ts"
+import { CONTEXT_DIR } from "./context-dir.ts"
 
 // A plugin module's exports ARE its plugins: opencode iterates every export of a
 // plugin file and calls it, then uses the return value as a hooks object
@@ -11,8 +12,6 @@ import { AGENT_INSTRUCTIONS_WRITER } from "./agent-instructions.ts"
 // the catch below swallows it, and the plugin registry is left holding undefined.
 // Every later hook dispatch then fails on that entry ("undefined is not an object
 // (evaluating 'hooks.config')"), taking the whole process down.
-
-const CONTEXT_DIR = path.join(".opencode", "context")
 
 /** The agent family allowed to write the map, including every hidden slot variant. */
 const WRITER = "context"
@@ -44,7 +43,7 @@ const compilePattern = (pattern: string) => {
  * LAST match wins, because opencode evaluates the flattened entries of a
  * permission object with findLast over Object.entries order. There is no
  * specificity sorting: a broad `"*": "allow"` written AFTER a narrow
- * `.opencode/context/**": "deny"` overrides it, and one written BEFORE loses.
+ * `.lacode/context/**": "deny"` overrides it, and one written BEFORE loses.
  * That is why the narrow rules in every agent here are declared last, and why
  * "does an allow appear somewhere in this table" is the wrong question to ask —
  * a `deny` correctly sitting behind an `allow` would be reported as a hole.
@@ -101,13 +100,13 @@ const agentsForm = (mapDir: string, projectRoot?: string) => {
 //
 // opencode evaluates a file permission against the path RELATIVE TO THE PROJECT ROOT,
 // not the absolute path the tool was handed: a write of
-// /repo/.opencode/context/architecture.md is logged and evaluated as
-// ".opencode/context/architecture.md". Patterns compile to anchored regexes (* -> .*)
+// /repo/.lacode/context/architecture.md is logged and evaluated as
+// ".lacode/context/architecture.md". Patterns compile to anchored regexes (* -> .*)
 // and the LONGEST match wins, so neither form covers every project on its own:
 //
-//   ".opencode/context/**"    fires for a normally-rooted project, but not when the
+//   ".lacode/context/**"    fires for a normally-rooted project, but not when the
 //                             project root is "/" (the form is then home/.../...)
-//   "*/.opencode/context/**"  fires only when the project root is "/"
+//   "*/.lacode/context/**"  fires only when the project root is "/"
 //
 // So the rule to check is whichever form applies to THIS project's root. Checking the
 // absolute path instead is what let commit 6f6af0a "fix" a working rule into a silently

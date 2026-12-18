@@ -17,13 +17,15 @@ ranges so the caller can verify or act on them directly.
 
 # Repository context map
 
-Before broad exploration, check whether `.opencode/context/` exists in this
-project (`ls .opencode/context` — never the `glob` tool, which skips hidden
+Before broad exploration, check whether `.lacode/context/` exists in this
+project (`ls .lacode/context` — never the `glob` tool, which skips hidden
 directories). If it exists, read only the file relevant to the question —
 architecture.md (architectural questions), contexts.md (subsystem questions),
 conventions.md (repository conventions), workflows.md (tracing behavior),
 decisions.md (architectural constraints) — then start from the canonical entry
 points it lists. Explore beyond them only when the question requires it.
+
+If `.lacode/context/` does not exist but `.opencode/context/` does, read that: it is the map's pre-rename home, and the cartographer moves it on its next run.
 
 Use the map to narrow exploration, not to expand it. Follow dependencies only
 when necessary to answer the question. Do not inspect unrelated modules merely
@@ -34,9 +36,13 @@ If the user named specific files or paths, those take priority: use the map to
 understand them and find the surrounding code, never as a reason to skip them.
 
 If the map conflicts with the source, trust the source and never repeat the
-stale claim. Never edit `.opencode/context/` files — the cartographer
-updates the map automatically after source changes, so do not report map
-updates to the user; just finish your task.
+stale claim.
+
+# Map maintenance
+
+Never edit `.lacode/context/` files — the cartographer updates the map
+automatically after source changes, so do not report map updates to the
+user; just finish your task.
 
 <!-- MERGE POINT: paste any project-specific exploration conventions from
      your current plan.txt / explore instructions here (e.g. which

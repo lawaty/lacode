@@ -32,6 +32,7 @@ import { c, symbols, createSpinner } from "../scripts/cli-display.mjs"
 // the shipped CLI would have reached back into a `src/` the tarball no longer
 // carries. It still runs unbundled straight from a git checkout.
 import { describe, forward, notify, normalizeSound, parsePayload, resolveTunnel, safeTitle, sendLocal } from "../src/tunnel/index.ts"
+import { CLIPBOARD_REQUEST_VERB, encodeClipboardResponse, serveClipboardRequest } from "../src/tunnel/clipboard.ts"
 import { PACKAGE_ROOT } from "../src/lib/package-root.ts"
 import { checkForUpdate, refreshCache } from "../src/lib/selfupdate.ts"
 import { formatVersion, readVersionReport } from "../src/lib/version.ts"
@@ -370,6 +371,19 @@ switch (command) {
     // The desktop end of a DIRECT hop: an authorized_keys forced command
     // (`restrict,command="lacode receive"`). It delivers locally and never
     // forwards -- SSH_CLIENT is set here too, so `notify()` would loop back.
+    // A clipboard-image request is answered before any payload parsing:
+    // `SSH_ORIGINAL_COMMAND` IS the verb, and stdout carries the one-line
+    // JSON response back to the remote host.
+    if ((process.env.SSH_ORIGINAL_COMMAND ?? "") === CLIPBOARD_REQUEST_VERB) {
+      try {
+        const response = await serveClipboardRequest()
+        console.log(encodeClipboardResponse(response))
+      } catch (error) {
+        console.error(`lacode receive: ${error instanceof Error ? error.message : String(error)}`)
+        process.exit(1)
+      }
+      process.exit(0)
+    }
     const request = parsePayload(process.env.SSH_ORIGINAL_COMMAND ?? "")
     const result = sendLocal(request)
     if (!result.ok) console.error(`lacode receive: ${result.detail ?? "not delivered"}`)
@@ -404,6 +418,7 @@ switch (command) {
     console.log(`  OC_NOTIFY_KEY=${key}`)
     console.log("\nAdd ONE line to the DESKTOP's ~/.ssh/authorized_keys (this is the trust boundary):")
     console.log(`  restrict,command="${self} receive" ${pubkey}`)
+    console.log("\nClipboard images (optional, desktop only): set LACODE_RECEIVE_CLIPBOARD=1 in ~/.config/opencode/receive.env — see docs/TUNNEL.md.")
     console.log("\nDirect ssh + ControlPersist: no reverse forward, no systemd unit, no port, nothing to sync.")
     process.exit(0)
     break

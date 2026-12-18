@@ -52,9 +52,10 @@ export const ENTRY_POINTS = [
   { subpath: "bin/lacode-voice", in: "bin/lacode-voice", out: "dist/lacode-voice.js", executable: true },
 ]
 
-/** Never inlined: the peer SDK the host provides, and everything node ships. */
+/** Never inlined: host-provided peers, declared runtime deps resolved from node_modules, and everything node ships. */
 export const EXTERNAL = [
   "@opencode-ai/plugin",
+  "@opencode-ai/sdk",
   "jsonc-parser",
   "solid-js",
   "@opentui/solid",

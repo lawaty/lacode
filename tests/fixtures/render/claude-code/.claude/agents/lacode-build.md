@@ -121,7 +121,7 @@ operation, assume it is exploration and delegate it.
 # Repository context
 
 Before delegating a non-trivial task, tell @explore to check
-`.opencode/context/` first (`ls .opencode/context`, never the `glob` tool — it
+`.lacode/context/` first (`ls .lacode/context`, never the `glob` tool — it
 skips hidden directories) and to read only the file relevant to the task:
 architecture.md for architectural questions, contexts.md for subsystem
 questions, conventions.md before proposing code changes, workflows.md when
@@ -129,10 +129,11 @@ tracing runtime behavior, decisions.md for architectural constraints. Those
 five are the navigation files; vocab.md is a separate bounded dictation
 vocabulary, not a navigation file. Ask it to start from the canonical entry
 points the map lists rather than exploring broadly.
+If `.lacode/context/` does not exist but `.opencode/context/` does, tell @explore to read that instead: it is the map's pre-rename home, and the cartographer moves it on its next run.
 
 Files the user explicitly named always take priority over the context map.
 
-Never edit `.opencode/context/` — the cartographer updates the map
+Never edit `.lacode/context/` — the cartographer updates the map
 automatically after source changes. Do not tell the user the map needs
 updating, and do not report map changes in your final report; just finish
 your task.

@@ -66,7 +66,7 @@ test("syncWorkspaces preserves manual entries from the existing map", async () =
   const manual = {
     transport: "local",
     root: "/manual/keep",
-    vocab: "/manual/keep/.opencode/context/vocab.md",
+    vocab: "/manual/keep/.lacode/context/vocab.md",
     title: "keep",
     source: "manual",
   }
@@ -103,7 +103,7 @@ test("listWorkspaces reads the map without writing", async () => {
   const entry = {
     transport: "local",
     root: "/work/app",
-    vocab: "/work/app/.opencode/context/vocab.md",
+    vocab: "/work/app/.lacode/context/vocab.md",
     title: "app",
     source: "open",
   }
@@ -120,7 +120,7 @@ test("addWorkspace adds local and ssh manual entries and persists them", async (
   assert.deepEqual(map.workspaces["local::lacode"], {
     transport: "local",
     root: "/work/lacode",
-    vocab: "/work/lacode/.opencode/context/vocab.md",
+    vocab: "/work/lacode/.lacode/context/vocab.md",
     title: "lacode",
     source: "manual",
   })
@@ -130,12 +130,43 @@ test("addWorkspace adds local and ssh manual entries and persists them", async (
     transport: "ssh",
     host: "drolez",
     root: "/home/drolez/app",
-    vocab: "/home/drolez/app/.opencode/context/vocab.md",
+    vocab: "/home/drolez/app/.lacode/context/vocab.md",
     title: "app [SSH: drolez]",
     source: "manual",
   })
 
   assert.deepEqual((await listWorkspaces(fs.deps)).workspaces, map.workspaces)
+})
+
+test("addWorkspace uses legacy vocab path for legacy-only local roots", async () => {
+  const { mkdtempSync, mkdirSync, rmSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const root = mkdtempSync(join(tmpdir(), "lacode-wscli-"))
+  try {
+    mkdirSync(join(root, ".opencode", "context"), { recursive: true })
+    const fs = fakeFs()
+    const map = await addWorkspace({ title: "legacyproj", root }, fs.deps)
+    assert.equal(map.workspaces["local::legacyproj"].vocab, join(root, ".opencode/context/vocab.md"))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("addWorkspace prefers current vocab path when both dirs exist for local roots", async () => {
+  const { mkdtempSync, mkdirSync, rmSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const root = mkdtempSync(join(tmpdir(), "lacode-wscli-"))
+  try {
+    mkdirSync(join(root, ".opencode", "context"), { recursive: true })
+    mkdirSync(join(root, ".lacode", "context"), { recursive: true })
+    const fs = fakeFs()
+    const map = await addWorkspace({ title: "bothproj", root }, fs.deps)
+    assert.equal(map.workspaces["local::bothproj"].vocab, join(root, ".lacode/context/vocab.md"))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 test("addWorkspace overrides an existing entry under the same key", async () => {

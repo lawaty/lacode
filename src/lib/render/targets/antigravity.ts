@@ -26,11 +26,12 @@ export const antigravity: RenderTarget = {
         "Before each task, read and follow .lacode/render/antigravity/instructions.md (LaCode instructions for Antigravity).",
     },
   ],
+  mapMaintenance: "inline",
   compose(model) {
     return [
       {
         path: ".lacode/render/antigravity/instructions.md",
-        content: composeInstructionsDoc(model, "antigravity"),
+        content: composeInstructionsDoc(model, "antigravity", "inline"),
       },
     ]
   },

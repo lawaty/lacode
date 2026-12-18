@@ -21,6 +21,7 @@ export const openCode: RenderTarget = {
       policy: "marker-gated",
     },
   ],
+  mapMaintenance: "auto",
   compose(model) {
     return [
       {

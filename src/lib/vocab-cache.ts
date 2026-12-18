@@ -1,5 +1,5 @@
 // Load the workspace vocabulary for the rewrite. Local workspaces derive from
-// .opencode/context/vocab.md (with the manifest fallback); remote workspaces
+// .lacode/context/vocab.md (with the manifest fallback); remote workspaces
 // read a local stale-while-revalidate cache and never block on ssh. Pure lib
 // module: no plugin export, all I/O through injected seams.
 
@@ -16,6 +16,7 @@ import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import type { WorkspaceEntry } from "./workspace-map.ts"
 import { deriveProjectVocabulary, parseVocabMd } from "./project-vocabulary.ts"
+import { CONTEXT_DIR, LEGACY_CONTEXT_DIR } from "./context-dir.ts"
 
 export type VocabCacheDeps = {
   readFile?: (path: string) => Promise<string | null>
@@ -73,6 +74,13 @@ function shellQuote(value: string): string {
   return "'" + value.replace(/'/g, "'\\''") + "'"
 }
 
+function legacyRemoteVocabPath(vocabPath: string): string | null {
+  const nextSuffix = `/${CONTEXT_DIR}/vocab.md`
+  const legacySuffix = `/${LEGACY_CONTEXT_DIR}/vocab.md`
+  if (!vocabPath.endsWith(nextSuffix)) return null
+  return vocabPath.slice(0, -nextSuffix.length) + legacySuffix
+}
+
 export function cacheKey(entry: Pick<WorkspaceEntry, "host" | "vocab">): string {
   const host = typeof entry?.host === "string" ? entry.host : ""
   const vocab = typeof entry?.vocab === "string" ? entry.vocab : ""
@@ -95,11 +103,17 @@ function makeDefaultRefresh(cacheFile: string, deps: VocabCacheDeps): (host: str
   return (host, remoteVocabPath) => {
     if (!isValidHost(host)) return
     try {
+      const legacy = legacyRemoteVocabPath(remoteVocabPath)
+      const cmd = legacy
+        // Try the current path first; on a legacy-only project fall back to
+        // the pre-rename legacy context vocab without new SSH plumbing.
+        ? `cat ${shellQuote(remoteVocabPath)} 2>/dev/null || cat ${shellQuote(legacy)}`
+        : `cat ${shellQuote(remoteVocabPath)}`
       const child = spawn("ssh", [
         "-o", "BatchMode=yes",
         "-o", "ConnectTimeout=3",
         "--", host,
-        "cat " + shellQuote(remoteVocabPath),
+        cmd,
       ], { detached: true, stdio: ["ignore", "pipe", "ignore"] })
       try {
         child.unref()

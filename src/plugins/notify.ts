@@ -30,6 +30,7 @@ import {
   type SessionInfo,
 } from "../lib/notify.ts"
 import { isYoloPermission } from "../lib/permission-kinds.ts"
+import { createQuestionRejector, isNestedSession } from "../lib/question-guard.ts"
 
 // Desktop notification when a session needs you: a finished turn, or a question
 // it cannot proceed without.
@@ -228,6 +229,8 @@ export type NotifyDeps = {
    * dismissal is observable without a desktop, a helper or a D-Bus session.
    */
   close?: (sessionID: string) => void
+  nestedQuestion?: (sessionID: string) => Promise<boolean>
+  rejectQuestion?: (requestID: string) => Promise<boolean | void>
   maxInflightHelpers?: number
   helperTimeoutMs?: number
 }
@@ -254,7 +257,7 @@ export type NotifyOptions = {
 }
 
 // A factory returning hooks, not a Plugin -- see the note in ./agent-pool.ts.
-export const notifyHooks = (async ({ client, directory }, options?: unknown, deps: NotifyDeps = {}): Promise<Hooks> => {
+export const notifyHooks = (async ({ client, directory, serverUrl }, options?: unknown, deps: NotifyDeps = {}): Promise<Hooks> => {
   // Overridable so a test can drive both bounds without waiting 30 seconds or
   // starting four real helpers. The defaults are what ship.
   const maxInflight = deps.maxInflightHelpers ?? MAX_INFLIGHT_HELPERS
@@ -450,6 +453,10 @@ export const notifyHooks = (async ({ client, directory }, options?: unknown, dep
 
   const log = (level: "debug" | "info" | "warn" | "error", message: string, extra?: Record<string, unknown>) =>
     client.app.log({ body: { service: SERVICE, level, message, extra } }).catch(() => {})
+
+  const nestedQuestion = deps.nestedQuestion ?? ((sessionID: string) => isNestedSession(client, sessionID))
+  const rejectQuestion =
+    deps.rejectQuestion ?? createQuestionRejector(serverUrl, (message, extra) => log("debug", message, extra))
 
   // Answer ONE permission request from a notification click.
   //
@@ -1083,7 +1090,21 @@ export const notifyHooks = (async ({ client, directory }, options?: unknown, dep
           // never-went-busy rule -- and if it was never seen busy, treat it as busy.
           rememberActive(sessionID)
           const headline = questionHeadline(properties.questions)
-          void announce(sessionID, "question", headline || undefined)
+          void (async () => {
+            try {
+              if (requestID) {
+                const nested = await nestedQuestion(sessionID).catch(() => false)
+                if (nested) {
+                  await rejectQuestion(requestID).catch(() => {})
+                  void announce(sessionID, "question", `Nested question auto-rejected (unanswerable): ${headline || "no question text"} — the subagent will proceed on its own`)
+                  return
+                }
+              }
+            } catch {
+              // Never throw from the async handler; fall through to normal announce.
+            }
+            void announce(sessionID, "question", headline || undefined)
+          })()
           return
         }
 

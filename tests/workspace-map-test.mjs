@@ -19,10 +19,42 @@ test("decodeWorkspaceUri decodes local paths and preserves case", () => {
   assert.deepEqual(decodeWorkspaceUri("file:///home/me/My%20Project"), {
     transport: "local",
     root: "/home/me/My Project",
-    vocab: "/home/me/My Project/.opencode/context/vocab.md",
+    vocab: "/home/me/My Project/.lacode/context/vocab.md",
   })
   assert.equal(decodeWorkspaceUri("file:///").root, "/")
-  assert.equal(decodeWorkspaceUri("file:///").vocab, "/.opencode/context/vocab.md")
+  assert.equal(decodeWorkspaceUri("file:///").vocab, "/.lacode/context/vocab.md")
+})
+
+test("decodeWorkspaceUri falls back to legacy vocab path for legacy-only local roots", async () => {
+  const { mkdtempSync, mkdirSync, rmSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const root = mkdtempSync(join(tmpdir(), "lacode-wsmap-"))
+  try {
+    mkdirSync(join(root, ".opencode", "context"), { recursive: true })
+    const uri = "file://" + root.replace(/ /g, "%20")
+    const decoded = decodeWorkspaceUri(uri)
+    assert.equal(decoded.transport, "local")
+    assert.equal(decoded.vocab, join(root, ".opencode/context/vocab.md"))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("decodeWorkspaceUri prefers .lacode/context when both exist for local roots", async () => {
+  const { mkdtempSync, mkdirSync, rmSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const root = mkdtempSync(join(tmpdir(), "lacode-wsmap-"))
+  try {
+    mkdirSync(join(root, ".opencode", "context"), { recursive: true })
+    mkdirSync(join(root, ".lacode", "context"), { recursive: true })
+    const uri = "file://" + root
+    const decoded = decodeWorkspaceUri(uri)
+    assert.equal(decoded.vocab, join(root, ".lacode/context/vocab.md"))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 test("decodeWorkspaceUri decodes plain and hex SSH authorities", () => {
@@ -30,7 +62,7 @@ test("decodeWorkspaceUri decodes plain and hex SSH authorities", () => {
     transport: "ssh",
     host: "drolez",
     root: "/home/drolez/public_html",
-    vocab: "/home/drolez/public_html/.opencode/context/vocab.md",
+    vocab: "/home/drolez/public_html/.lacode/context/vocab.md",
   })
 
   const token = Buffer.from(JSON.stringify({ hostName: "Cartyssey" }), "utf8").toString("hex")
@@ -38,7 +70,7 @@ test("decodeWorkspaceUri decodes plain and hex SSH authorities", () => {
     transport: "ssh",
     host: "Cartyssey",
     root: "/home/Cartyssey/Public HTML",
-    vocab: "/home/Cartyssey/Public HTML/.opencode/context/vocab.md",
+    vocab: "/home/Cartyssey/Public HTML/.lacode/context/vocab.md",
   })
 })
 
@@ -123,7 +155,7 @@ test("buildWorkspaceMap applies manual entries last and clears ambiguity", () =>
   const manual = {
     transport: "local",
     root: "/chosen/app",
-    vocab: "/chosen/app/.opencode/context/vocab.md",
+    vocab: "/chosen/app/.lacode/context/vocab.md",
     title: "app",
     source: "manual",
   }
@@ -144,7 +176,7 @@ test("resolveWindow reports unknown, ambiguous, and unique titles", () => {
       {
         transport: "local",
         root: "/manual/work - app",
-        vocab: "/manual/work - app/.opencode/context/vocab.md",
+        vocab: "/manual/work - app/.lacode/context/vocab.md",
         title: "work - app",
         source: "manual",
       },
@@ -182,7 +214,7 @@ test("readWorkspaceMap loosely validates records", async () => {
   const entry = {
     transport: "local",
     root: "/work/app",
-    vocab: "/work/app/.opencode/context/vocab.md",
+    vocab: "/work/app/.lacode/context/vocab.md",
     title: "app",
     source: "open",
   }

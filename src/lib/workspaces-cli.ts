@@ -5,7 +5,9 @@ import {
   writeFile as fsWriteFile,
 } from "node:fs/promises"
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { join, posix } from "node:path"
+import { CONTEXT_DIR } from "./context-dir.ts"
+import { resolveContextDir } from "./context-path.ts"
 import type { WorkspaceEntry, WorkspaceMap } from "./workspace-map.ts"
 import {
   buildWorkspaceMap,
@@ -93,10 +95,13 @@ export async function addWorkspace(
     existing = await readWorkspaceMap(d.mapPath, d.readFile)
     const transport = input.host ? "ssh" : "local"
     const title = input.title || displayFor({ transport, host: input.host, root: input.root })
+    const vocab = transport === "local"
+      ? posix.join(input.root, resolveContextDir(input.root), "vocab.md")
+      : posix.join(input.root, CONTEXT_DIR, "vocab.md")
     const entry: WorkspaceEntry = {
       transport,
       root: input.root,
-      vocab: `${input.root}/.opencode/context/vocab.md`,
+      vocab,
       title,
       source: "manual",
     }

@@ -368,6 +368,324 @@ await check("image command enforces the 20 MiB total-bytes cap", async () => {
   assert.equal(readdirSync(dir).length, 2)
 })
 
+await check("remote: ok bytes inject before text and local clipboard is not called", async () => {
+  const { input, logs, toasts } = makeInput()
+  const dir = mkdtempSync(join(tmpdir(), "lacode-image-"))
+  let localCalls = 0
+  const hooks = await imagePasteHooks(input, { dir }, {
+    isRemote: () => true,
+    readClipboard: async () => { localCalls++; return PNG2 },
+    readRemoteClipboard: async () => ({ ok: true, bytes: PNG }),
+  })
+  const out = { parts: [{ type: "text", text: "hi" }] }
+  await hooks["command.execute.before"]({ command: "image-in-cb", sessionID: "s", arguments: "hi" }, out)
+  assert.equal(localCalls, 0)
+  assert.equal(out.parts.length, 2)
+  assert.equal(out.parts[0].type, "file")
+  assert.equal(out.parts[0].mime, "image/png")
+  assert.equal(out.parts[0].url, "data:image/png;base64," + PNG.toString("base64"))
+  assert.equal(out.parts[0].filename, "clipboard-" + HASH.slice(0, 8) + ".png")
+  assert.deepEqual(out.parts[1], { type: "text", text: "hi" })
+  assert.deepEqual(readFileSync(join(dir, HASH + ".png")), PNG)
+  assert.equal(logs.length, 0)
+  assert.equal(toasts.length, 0)
+})
+
+await check("remote: no-image toasts desktop text and local clipboard is not called", async () => {
+  const { input, logs, toasts } = makeInput()
+  const dir = mkdtempSync(join(tmpdir(), "lacode-image-"))
+  let localCalls = 0
+  const hooks = await imagePasteHooks(input, { dir }, {
+    isRemote: () => true,
+    readClipboard: async () => { localCalls++; return PNG },
+    readRemoteClipboard: async () => ({ ok: false, code: "no-image" }),
+  })
+  const out = { parts: [{ type: "text", text: "hi" }] }
+  await hooks["command.execute.before"]({ command: "image-in-cb", sessionID: "s", arguments: "hi" }, out)
+  assert.equal(localCalls, 0)
+  assert.equal(out.parts.length, 1)
+  assert.equal(logs.length, 1)
+  assert.equal(logs[0].body.service, "image-paste")
+  assert.equal(logs[0].body.level, "warn")
+  assert.equal(logs[0].body.message, "No image on the desktop clipboard")
+  assert.equal(toasts.length, 1)
+  assert.equal(toasts[0].body.message, "No image on the desktop clipboard")
+  assert.equal(toasts[0].body.variant, "warning")
+  assert.equal(readdirSync(dir).length, 0)
+})
+
+await check("remote: denied toasts disabled text and local clipboard is not called", async () => {
+  const { input, logs, toasts } = makeInput()
+  const dir = mkdtempSync(join(tmpdir(), "lacode-image-"))
+  let localCalls = 0
+  const hooks = await imagePasteHooks(input, { dir }, {
+    isRemote: () => true,
+    readClipboard: async () => { localCalls++; return PNG },
+    readRemoteClipboard: async () => ({ ok: false, code: "denied" }),
+  })
+  const out = { parts: [{ type: "text", text: "hi" }] }
+  await hooks["command.execute.before"]({ command: "image-in-cb", sessionID: "s", arguments: "hi" }, out)
+  assert.equal(localCalls, 0)
+  assert.equal(out.parts.length, 1)
+  assert.equal(logs.length, 1)
+  assert.equal(logs[0].body.message, "remote clipboard is disabled on the desktop — see docs/TUNNEL.md")
+  assert.equal(toasts.length, 1)
+  assert.equal(toasts[0].body.message, "remote clipboard is disabled on the desktop — see docs/TUNNEL.md")
+  assert.equal(readdirSync(dir).length, 0)
+})
+
+await check("remote: too-large code toasts desktop too-large text and local clipboard is not called", async () => {
+  const { input, logs, toasts } = makeInput()
+  const dir = mkdtempSync(join(tmpdir(), "lacode-image-"))
+  let localCalls = 0
+  const hooks = await imagePasteHooks(input, { dir }, {
+    isRemote: () => true,
+    readClipboard: async () => { localCalls++; return PNG },
+    readRemoteClipboard: async () => ({ ok: false, code: "too-large", detail: "999 bytes exceeds 100" }),
+  })
+  const out = { parts: [{ type: "text", text: "hi" }] }
+  await hooks["command.execute.before"]({ command: "image-in-cb", sessionID: "s", arguments: "hi" }, out)
+  assert.equal(localCalls, 0)
+  assert.equal(out.parts.length, 1)
+  assert.equal(logs.length, 1)
+  assert.equal(logs[0].body.message, "image too large on the desktop clipboard: 999 bytes exceeds 100")
+  assert.equal(toasts.length, 1)
+  assert.equal(toasts[0].body.message, "image too large on the desktop clipboard")
+  assert.equal(readdirSync(dir).length, 0)
+})
+
+await check("remote: transport failure toasts short detail, warns full detail, no local fallback", async () => {
+  const { input, logs, toasts } = makeInput()
+  const dir = mkdtempSync(join(tmpdir(), "lacode-image-"))
+  let localCalls = 0
+  const hooks = await imagePasteHooks(input, { dir }, {
+    isRemote: () => true,
+    readClipboard: async () => { localCalls++; return PNG },
+    readRemoteClipboard: async () => ({ ok: false, code: "transport", detail: "ssh timed out after 5s" }),
+  })
+  const out = { parts: [{ type: "text", text: "hi" }] }
+  await hooks["command.execute.before"]({ command: "image-in-cb", sessionID: "s", arguments: "hi" }, out)
+  assert.equal(localCalls, 0)
+  assert.equal(out.parts.length, 1)
+  assert.equal(logs.length, 1)
+  assert.equal(logs[0].body.message, "remote clipboard unavailable: ssh timed out after 5s")
+  assert.equal(toasts.length, 1)
+  assert.equal(toasts[0].body.message, "remote clipboard unavailable: ssh timed out after 5s")
+  assert.equal(readdirSync(dir).length, 0)
+})
+
+await check("remote: transport detail is truncated in toast but full in warn", async () => {
+  const { input, logs, toasts } = makeInput()
+  const dir = mkdtempSync(join(tmpdir(), "lacode-image-"))
+  const detail = "x".repeat(300)
+  const hooks = await imagePasteHooks(input, { dir }, {
+    isRemote: () => true,
+    readRemoteClipboard: async () => ({ ok: false, code: "transport", detail }),
+  })
+  const out = { parts: [{ type: "text", text: "hi" }] }
+  await hooks["command.execute.before"]({ command: "image-in-cb", sessionID: "s", arguments: "hi" }, out)
+  assert.equal(out.parts.length, 1)
+  assert.equal(logs.length, 1)
+  assert.equal(logs[0].body.message, `remote clipboard unavailable: ${detail}`)
+  assert.equal(toasts.length, 1)
+  assert.ok(toasts[0].body.message.length < detail.length, "toast detail must be truncated")
+  assert.ok(toasts[0].body.message.endsWith("…"))
+  assert.equal(toasts[0].body.message, `remote clipboard unavailable: ${"x".repeat(117)}…`)
+})
+
+await check("remote: missing tunnel user (no-tunnel) toasts setup message and local clipboard is not called", async () => {
+  const { input, logs, toasts } = makeInput()
+  const dir = mkdtempSync(join(tmpdir(), "lacode-image-"))
+  let localCalls = 0
+  const hooks = await imagePasteHooks(input, { dir }, {
+    isRemote: () => true,
+    resolveTunnel: () => ({ user: "" }),
+    readClipboard: async () => { localCalls++; return PNG },
+  })
+  const out = { parts: [{ type: "text", text: "hi" }] }
+  await hooks["command.execute.before"]({ command: "image-in-cb", sessionID: "s", arguments: "hi" }, out)
+  assert.equal(localCalls, 0)
+  assert.equal(out.parts.length, 1)
+  assert.equal(logs.length, 1)
+  assert.equal(logs[0].body.message, "remote clipboard unavailable: run lacode tunnel setup (docs/TUNNEL.md): OC_LOCAL_USER is unset")
+  assert.equal(toasts.length, 1)
+  assert.equal(toasts[0].body.message, "remote clipboard unavailable: run lacode tunnel setup (docs/TUNNEL.md)")
+  assert.equal(readdirSync(dir).length, 0)
+})
+
+await check("remote: a throwing readRemoteClipboard degrades to a toast and never falls back locally", async () => {
+  const { input, logs, toasts } = makeInput()
+  const dir = mkdtempSync(join(tmpdir(), "lacode-image-"))
+  let localCalls = 0
+  const hooks = await imagePasteHooks(input, { dir }, {
+    isRemote: () => true,
+    readClipboard: async () => { localCalls++; return PNG },
+    readRemoteClipboard: async () => { throw new Error("kaboom") },
+  })
+  const out = { parts: [{ type: "text", text: "hi" }] }
+  await hooks["command.execute.before"]({ command: "image-in-cb", sessionID: "s", arguments: "hi" }, out)
+  assert.equal(localCalls, 0)
+  assert.equal(out.parts.length, 1)
+  assert.equal(logs.length, 1)
+  assert.equal(logs[0].body.message, "remote clipboard unavailable: kaboom")
+  assert.equal(toasts.length, 1)
+  assert.equal(toasts[0].body.message, "remote clipboard unavailable: kaboom")
+  assert.equal(readdirSync(dir).length, 0)
+})
+
+await check("remote: bridge disabled falls back to the local clipboard", async () => {
+  const { input, logs, toasts } = makeInput()
+  const dir = mkdtempSync(join(tmpdir(), "lacode-image-"))
+  let remoteCalls = 0
+  const hooks = await imagePasteHooks(input, { dir, remoteClipboard: false }, {
+    isRemote: () => true,
+    readClipboard: async () => PNG,
+    readRemoteClipboard: async () => { remoteCalls++; return { ok: true, bytes: PNG2 } },
+  })
+  const out = { parts: [{ type: "text", text: "hi" }] }
+  await hooks["command.execute.before"]({ command: "image-in-cb", sessionID: "s", arguments: "hi" }, out)
+  assert.equal(remoteCalls, 0)
+  assert.equal(out.parts.length, 2)
+  assert.equal(out.parts[0].type, "file")
+  assert.equal(out.parts[0].url, "data:image/png;base64," + PNG.toString("base64"))
+  assert.equal(logs.length, 0)
+  assert.equal(toasts.length, 0)
+})
+
+await check("non-remote: local clipboard path is used and remote is not consulted", async () => {
+  const { input, logs, toasts } = makeInput()
+  const dir = mkdtempSync(join(tmpdir(), "lacode-image-"))
+  let remoteCalls = 0
+  const hooks = await imagePasteHooks(input, { dir }, {
+    isRemote: () => false,
+    readClipboard: async () => PNG,
+    readRemoteClipboard: async () => { remoteCalls++; return { ok: false, code: "denied" } },
+  })
+  const out = { parts: [{ type: "text", text: "hi" }] }
+  await hooks["command.execute.before"]({ command: "image-in-cb", sessionID: "s", arguments: "hi" }, out)
+  assert.equal(remoteCalls, 0)
+  assert.equal(out.parts.length, 2)
+  assert.equal(out.parts[0].type, "file")
+  assert.equal(out.parts[0].url, "data:image/png;base64," + PNG.toString("base64"))
+  assert.equal(logs.length, 0)
+  assert.equal(toasts.length, 0)
+})
+
+await check("remote: ok bytes without an image signature hit the unsupported-format path", async () => {
+  const { input, logs, toasts } = makeInput()
+  const dir = mkdtempSync(join(tmpdir(), "lacode-image-"))
+  let localCalls = 0
+  const hooks = await imagePasteHooks(input, { dir }, {
+    isRemote: () => true,
+    readClipboard: async () => { localCalls++; return PNG },
+    readRemoteClipboard: async () => ({ ok: true, bytes: UNKNOWN }),
+  })
+  const out = { parts: [{ type: "text", text: "hi" }] }
+  await hooks["command.execute.before"]({ command: "image-in-cb", sessionID: "s", arguments: "hi" }, out)
+  assert.equal(localCalls, 0)
+  assert.equal(out.parts.length, 1)
+  const logEntry = logs.find((l) => l.body && l.body.service === "image-paste" && l.body.level === "warn" && l.body.message === "unsupported clipboard image format (expected PNG, JPEG, GIF or WebP)")
+  assert.ok(logEntry, "expected warn log")
+  const toastEntry = toasts.find((t) => t.body && t.body.title === "lacode" && t.body.message === "unsupported clipboard image format (expected PNG, JPEG, GIF or WebP)" && t.body.variant === "warning")
+  assert.ok(toastEntry, "expected toast")
+  assert.equal(readdirSync(dir).length, 0)
+})
+
+await check("remote: ok bytes over maxBytes hit the existing too-large path", async () => {
+  const { input, logs, toasts } = makeInput()
+  const dir = mkdtempSync(join(tmpdir(), "lacode-image-"))
+  let localCalls = 0
+  const hooks = await imagePasteHooks(input, { dir, maxBytes: 8 }, {
+    isRemote: () => true,
+    readClipboard: async () => { localCalls++; return PNG2 },
+    readRemoteClipboard: async () => ({ ok: true, bytes: PNG }),
+  })
+  const out = { parts: [{ type: "text", text: "hi" }] }
+  await hooks["command.execute.before"]({ command: "image-in-cb", sessionID: "s", arguments: "hi" }, out)
+  assert.equal(localCalls, 0)
+  assert.equal(out.parts.length, 1)
+  const logEntry = logs.find((l) => l.body && l.body.service === "image-paste" && l.body.level === "warn" && l.body.message === "image too large: 16 bytes, max 8")
+  assert.ok(logEntry, "expected warn log")
+  const toastEntry = toasts.find((t) => t.body && t.body.title === "lacode" && t.body.message === "image too large: 16 bytes, max 8" && t.body.variant === "warning")
+  assert.ok(toastEntry, "expected toast")
+  assert.equal(readdirSync(dir).length, 0)
+})
+
+await check("env LACODE_IMAGE_REMOTE_CLIPBOARD=0 disables the bridge while remote", async () => {
+  const { input, logs, toasts } = makeInput()
+  const dir = mkdtempSync(join(tmpdir(), "lacode-image-"))
+  let remoteCalls = 0
+  const prev = process.env.LACODE_IMAGE_REMOTE_CLIPBOARD
+  process.env.LACODE_IMAGE_REMOTE_CLIPBOARD = "0"
+  try {
+    const hooks = await imagePasteHooks(input, { dir }, {
+      isRemote: () => true,
+      readClipboard: async () => PNG,
+      readRemoteClipboard: async () => { remoteCalls++; return { ok: true, bytes: PNG2 } },
+    })
+    const out = { parts: [{ type: "text", text: "hi" }] }
+    await hooks["command.execute.before"]({ command: "image-in-cb", sessionID: "s", arguments: "hi" }, out)
+    assert.equal(remoteCalls, 0)
+    assert.equal(out.parts.length, 2)
+    assert.equal(out.parts[0].url, "data:image/png;base64," + PNG.toString("base64"))
+    assert.equal(logs.length, 0)
+    assert.equal(toasts.length, 0)
+  } finally {
+    if (prev === undefined) delete process.env.LACODE_IMAGE_REMOTE_CLIPBOARD
+    else process.env.LACODE_IMAGE_REMOTE_CLIPBOARD = prev
+  }
+})
+
+await check("env LACODE_IMAGE_REMOTE_CLIPBOARD=false disables the bridge while remote", async () => {
+  const { input, logs, toasts } = makeInput()
+  const dir = mkdtempSync(join(tmpdir(), "lacode-image-"))
+  let remoteCalls = 0
+  const prev = process.env.LACODE_IMAGE_REMOTE_CLIPBOARD
+  process.env.LACODE_IMAGE_REMOTE_CLIPBOARD = "false"
+  try {
+    const hooks = await imagePasteHooks(input, { dir }, {
+      isRemote: () => true,
+      readClipboard: async () => PNG,
+      readRemoteClipboard: async () => { remoteCalls++; return { ok: true, bytes: PNG2 } },
+    })
+    const out = { parts: [{ type: "text", text: "hi" }] }
+    await hooks["command.execute.before"]({ command: "image-in-cb", sessionID: "s", arguments: "hi" }, out)
+    assert.equal(remoteCalls, 0)
+    assert.equal(out.parts.length, 2)
+    assert.equal(out.parts[0].url, "data:image/png;base64," + PNG.toString("base64"))
+    assert.equal(logs.length, 0)
+    assert.equal(toasts.length, 0)
+  } finally {
+    if (prev === undefined) delete process.env.LACODE_IMAGE_REMOTE_CLIPBOARD
+    else process.env.LACODE_IMAGE_REMOTE_CLIPBOARD = prev
+  }
+})
+
+await check("remoteClipboard option true wins over a disabling env value", async () => {
+  const { input, logs, toasts } = makeInput()
+  const dir = mkdtempSync(join(tmpdir(), "lacode-image-"))
+  let localCalls = 0
+  const prev = process.env.LACODE_IMAGE_REMOTE_CLIPBOARD
+  process.env.LACODE_IMAGE_REMOTE_CLIPBOARD = "0"
+  try {
+    const hooks = await imagePasteHooks(input, { dir, remoteClipboard: true }, {
+      isRemote: () => true,
+      readClipboard: async () => { localCalls++; return PNG2 },
+      readRemoteClipboard: async () => ({ ok: true, bytes: PNG }),
+    })
+    const out = { parts: [{ type: "text", text: "hi" }] }
+    await hooks["command.execute.before"]({ command: "image-in-cb", sessionID: "s", arguments: "hi" }, out)
+    assert.equal(localCalls, 0)
+    assert.equal(out.parts.length, 2)
+    assert.equal(out.parts[0].url, "data:image/png;base64," + PNG.toString("base64"))
+    assert.equal(logs.length, 0)
+    assert.equal(toasts.length, 0)
+  } finally {
+    if (prev === undefined) delete process.env.LACODE_IMAGE_REMOTE_CLIPBOARD
+    else process.env.LACODE_IMAGE_REMOTE_CLIPBOARD = prev
+  }
+})
+
 if (failures > 0) {
   process.stdout.write(`\nFAIL: ${failures} check(s) failed\n`)
   process.exit(1)

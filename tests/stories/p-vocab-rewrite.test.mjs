@@ -3,7 +3,7 @@
 //   The flow under test: Hex (local, VS Code) transform -> `lacode vocab-rewrite`
 //   (transcript on stdin, `context.windowTitle`) -> a deterministic
 //   ~/.config/lacode/workspaces.json map (window title -> local/ssh workspace ->
-//   <root>/.opencode/context/vocab.md) -> local read or remote
+//   <root>/.lacode/context/vocab.md) -> local read or remote
 //   stale-while-revalidate cache -> buildRewritePrompt with the vocab block ->
 //   `opencode run --pure` with OpenCode's default; on limit/cooldown fall back to
 //   non-cooling opencode-go pool slots; any failure returns the original
@@ -28,7 +28,7 @@ import { rewriteTranscript } from "../../src/lib/vocab-rewrite.ts"
 const LOCAL = {
   transport: "local",
   root: "/work/proj",
-  vocab: "/work/proj/.opencode/context/vocab.md",
+  vocab: "/work/proj/.lacode/context/vocab.md",
   title: "proj",
   source: "open",
 }
@@ -36,7 +36,7 @@ const REMOTE = {
   transport: "ssh",
   host: "devbox",
   root: "/home/dev/proj",
-  vocab: "/home/dev/proj/.opencode/context/vocab.md",
+  vocab: "/home/dev/proj/.lacode/context/vocab.md",
   title: "proj [SSH: devbox]",
   source: "open",
 }
@@ -84,7 +84,7 @@ test("[US-50] the workspace map resolves a known window title to its entry", () 
   assert.deepEqual(resolved.entry, {
     transport: "local",
     root: "/work/proj",
-    vocab: "/work/proj/.opencode/context/vocab.md",
+    vocab: "/work/proj/.lacode/context/vocab.md",
     title: "proj",
     source: "open",
   })
@@ -120,7 +120,7 @@ test("[US-50] manual entries are preserved and resolve a previously ambiguous ti
   const manual = {
     transport: "local",
     root: "/chosen/proj",
-    vocab: "/chosen/proj/.opencode/context/vocab.md",
+    vocab: "/chosen/proj/.lacode/context/vocab.md",
     title: "proj",
     source: "manual",
   }

@@ -65,6 +65,13 @@ export type ExecOptions = {
   timeout?: number
   env?: NodeJS.ProcessEnv
   extraFd?: number
+  /**
+   * Per-call cap on the child's stdout/stderr (`spawnSync`'s `maxBuffer`, in
+   * bytes). Absent means the spawnSync default (1 MiB), which truncates a
+   * large payload once the buffer fills; a caller expecting one passes its
+   * own ceiling instead of changing the default for notifications.
+   */
+  maxBuffer?: number
 }
 
 export type ExecResult = {

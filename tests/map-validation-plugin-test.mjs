@@ -92,7 +92,7 @@ const validMap = () => ({
 
 test("a completed run applies the lifecycle, validates, reports and never rewrites a disagreement", async () => {
   const root = scratch("map-plugin-proj-")
-  const map = join(root, ".opencode", "context")
+  const map = join(root, ".lacode", "context")
   mkdirSync(map, { recursive: true })
   write(root, "docs/DESIGN.md", "# Design\n\n## The shape\n\nThe entry point admits requests and the store applies mutations.\n")
   write(root, "src/app.ts", "export const admit = (request: string) => request\n")
@@ -176,13 +176,13 @@ test("bootstrap prompt includes vocab.md creation wording", async () => {
   const prompt = stub.prompts[0].body.parts[0].text
   assert.ok(prompt.includes("Bootstrap the repository context map"), prompt)
   assert.ok(prompt.includes("five navigation files within their line budgets"), prompt)
-  assert.ok(prompt.includes("create `.opencode/context/vocab.md`"), prompt)
+  assert.ok(prompt.includes("create `.lacode/context/vocab.md`"), prompt)
   assert.ok(prompt.includes("at most 40 `- term` lines"), prompt)
 })
 
 test("update prompt includes vocab ensure/refresh wording", async () => {
   const root = scratch("map-plugin-proj-")
-  const map = join(root, ".opencode", "context")
+  const map = join(root, ".lacode", "context")
   mkdirSync(map, { recursive: true })
   for (const [name, text] of Object.entries(validMap())) writeFileSync(join(map, name), text)
   const stub = stubInput({ sessions: { root: { id: "root", title: "main" } }, directory: root })
@@ -197,7 +197,7 @@ test("update prompt includes vocab ensure/refresh wording", async () => {
   const prompt = stub.prompts[0].body.parts[0].text
   assert.ok(prompt.includes("Incremental context update"), prompt)
   assert.ok(prompt.includes("Update a navigation context file only if"), prompt)
-  assert.ok(prompt.includes("ensure `.opencode/context/vocab.md` exists"), prompt)
+  assert.ok(prompt.includes("ensure `.lacode/context/vocab.md` exists"), prompt)
   assert.ok(prompt.includes("create it if missing"), prompt)
   assert.ok(prompt.includes("refresh it only when project terminology or names changed"), prompt)
   assert.ok(prompt.includes("vocab is already current"), prompt)

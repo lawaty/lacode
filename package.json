@@ -1,6 +1,6 @@
 {
   "name": "@lawaty/lacode",
-  "version": "3.0.0-beta.2",
+  "version": "3.0.0-beta.3",
   "description": "Ultimate opencode setup for Go users — cost-controlled pooled subagents, hang recovery, and notifications for opencode.",
   "license": "MIT",
   "type": "module",
@@ -90,6 +90,7 @@
     "tag": "beta"
   },
   "dependencies": {
+    "@opencode-ai/sdk": "1.18.34",
     "jsonc-parser": "^3.3.1"
   }
 }

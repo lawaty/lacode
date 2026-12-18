@@ -4,6 +4,7 @@
 
 import { readFile } from "node:fs/promises"
 import { basename, join } from "node:path"
+import { resolveVocabPath } from "./context-path.ts"
 
 export type ProjectVocabularyOptions = {
   root: string;
@@ -71,7 +72,7 @@ const passes = (s: string): boolean => {
   return true
 }
 
-// Parse the curated .opencode/context/vocab.md. Only dash bullets are read;
+// Parse the curated .lacode/context/vocab.md. Only dash bullets are read;
 // headings, blank lines, comments and every other line are ignored. Each term
 // is kept verbatim (no last-"/"-segment normalization), filtered by passes(),
 // deduped case-insensitively with first case/order preserved, then capped.
@@ -286,7 +287,7 @@ export async function deriveProjectVocabulary(opts: ProjectVocabularyOptions): P
   // falls through to the manifest derivation below.
   let vocabText: string | null = null
   try {
-    vocabText = await read(join(root, ".opencode", "context", "vocab.md"))
+    vocabText = await read(resolveVocabPath(root))
   } catch {
     vocabText = null
   }

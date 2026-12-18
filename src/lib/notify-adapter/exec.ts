@@ -20,11 +20,14 @@ import type { ExecOptions, ExecResult, ExecSeam } from "./types.ts"
  * what it has always been.
  */
 export const exec = (command: string, args: string[], options: ExecOptions = {}): ExecResult => {
-  const { timeout, env, extraFd } = options
+  const { timeout, env, extraFd, maxBuffer } = options
   try {
     const result = spawnSync(command, args, {
       timeout,
       encoding: "utf8",
+      // Only when the caller asked for one: an absent maxBuffer keeps the
+      // spawnSync default, so notification calls are unchanged.
+      ...(maxBuffer !== undefined ? { maxBuffer } : {}),
       stdio: extraFd === undefined ? ["ignore", "pipe", "pipe"] : ["ignore", "pipe", "pipe", extraFd],
       ...(env ? { env: { ...process.env, ...env } } : {}),
     })

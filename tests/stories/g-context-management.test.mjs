@@ -5,7 +5,7 @@
 //   US-21  one writer keeps the map coherent
 //   US-22  on-demand map operations: /context-init, /context-update, /context-review
 //
-// The feature under test is the codemap at `.opencode/context/`: five navigation files, one
+// The feature under test is the codemap at `.lacode/context/`: five navigation files, one
 // writing agent, an automatic refresh, and three slash commands.
 //
 // Two things are asserted here that no other suite asserts, and both are worth
@@ -24,13 +24,21 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { AGENTS, POOLED_BASES } from "../../src/agents.ts"
 import { COMMANDS } from "../../src/commands.ts"
 import { verifyWriterRule } from "../../src/lib/writer-rule.ts"
-import { contextAutoUpdateHooks } from "../../src/plugins/context-autoupdate.ts"
+import { contextAutoUpdateHooks, migrateLegacyContextDir } from "../../src/plugins/context-autoupdate.ts"
+import {
+  CONTEXT_DIR,
+  CONTEXT_DIR_GLOB,
+  CONTEXT_DIR_GLOB_ANY,
+  LEGACY_CONTEXT_DIR,
+  LEGACY_CONTEXT_DIR_GLOB,
+  LEGACY_CONTEXT_DIR_GLOB_ANY,
+} from "../../src/lib/context-dir.ts"
 import { ROOT, PRESET, bootLaCode, cleanupAll, emptyConfig, fakeClock, presetModels, scratch, settle, stubInput } from "./_harness.mjs"
 
 test.after(cleanupAll)
@@ -39,7 +47,7 @@ test.after(cleanupAll)
 const MAP_FILES = ["architecture.md", "contexts.md", "conventions.md", "workflows.md", "decisions.md"]
 
 /** A file inside the map, in the form opencode evaluates it from a normal root. */
-const MAP_FILE = ".opencode/context/architecture.md"
+const MAP_FILE = `${CONTEXT_DIR}/architecture.md`
 
 // ---------------------------------------------------------------------------
 // A permission evaluator, copied from opencode's semantics as documented in
@@ -113,7 +121,7 @@ const withHome = async (home, fn) => {
  */
 const bootAutoupdate = async ({ withMap = false, sessions = {} } = {}) => {
   const root = scratch("proj-")
-  const mapDir = join(root, ".opencode", "context")
+  const mapDir = join(root, ".lacode", "context")
   if (withMap) {
     mkdirSync(mapDir, { recursive: true })
     for (const name of MAP_FILES) writeFileSync(join(mapDir, name), `# ${name}\n`)
@@ -307,7 +315,7 @@ test("[US-20] the run is told to bootstrap when the map is absent and to update 
   const bootstrap = promptedWith(cold.stub)
   assert.match(bootstrap, /Bootstrap the repository context map/, "the bootstrap procedure must be invoked")
   assert.ok(bootstrap.includes("write the five navigation files within their line budgets"), "bootstrap must name the five navigation files explicitly")
-  assert.ok(bootstrap.includes("create `.opencode/context/vocab.md`"), "bootstrap must require vocab.md creation")
+  assert.ok(bootstrap.includes("create `.lacode/context/vocab.md`"), "bootstrap must require vocab.md creation")
   assert.ok(bootstrap.includes("at most 40 `- term` lines"), "bootstrap must state the vocab cap")
 
   const warm = await bootAutoupdate({ withMap: true })
@@ -317,7 +325,7 @@ test("[US-20] the run is told to bootstrap when the map is absent and to update 
   const text = promptedWith(warm.stub)
   assert.match(text, /Incremental context update/, "the update procedure must be invoked")
   assert.ok(text.includes("Update a navigation context file only if"), "update must scope edits to navigation context files")
-  assert.ok(text.includes("ensure `.opencode/context/vocab.md` exists"), "update must ensure vocab.md exists")
+  assert.ok(text.includes("ensure `.lacode/context/vocab.md` exists"), "update must ensure vocab.md exists")
   assert.ok(text.includes("create it if missing"), "update must create missing vocab.md")
   assert.ok(text.includes("refresh it only when project terminology or names changed"), "update must only refresh vocab on terminology/name changes")
   // An update that rewrites the map wholesale is a regression, not a refresh.
@@ -344,7 +352,7 @@ test("[US-20] idle with nothing pending, a child session, or an ignored path spa
     "node_modules/dep/index.js",
     "dist/bundle.js",
     "coverage/lcov.info",
-    ".opencode/context/architecture.md",
+    ".lacode/context/architecture.md",
     "../elsewhere/file.ts",
   ]) {
     await noise.hooks.event({ event: { type: "file.edited", properties: { file } } })
@@ -615,7 +623,7 @@ test("[US-21] vocab.md is writable only by the cartographer, denied for every ot
   // It lives in the same directory as the five navigation files, so the
   // directory-glob permission already covers it: no new permission literal is
   // needed, and adding one would only create a second source of truth to drift.
-  const VOCAB_FILE = ".opencode/context/vocab.md"
+  const VOCAB_FILE = ".lacode/context/vocab.md"
 
   // The cartographer can write it, by the same directory grant that lets it
   // write the navigation files.
@@ -631,8 +639,8 @@ test("[US-21] vocab.md is writable only by the cartographer, denied for every ot
   // evaluates: a vocab-specific literal would be a second rule to keep in sync.
   for (const name of ["build", "implement", "review"]) {
     const rule = cfg.agent[name].permission.edit
-    assert.equal(rule[".opencode/context/**"], "deny", `${name} must deny the map directory, which covers vocab.md`)
-    assert.equal(rule["*/.opencode/context/**"], "deny", `${name} must deny the map directory in the leading-* spelling too`)
+    assert.equal(rule[".lacode/context/**"], "deny", `${name} must deny the map directory, which covers vocab.md`)
+    assert.equal(rule["*/.lacode/context/**"], "deny", `${name} must deny the map directory in the leading-* spelling too`)
   }
 })
 
@@ -645,7 +653,7 @@ test("[US-21] every agent that can write files carries a narrow-last deny on bot
 
   // The exact pattern strings context's own allow uses. Whatever makes
   // the allow match makes the deny match, so a typo cannot creep into one side.
-  const SPELLINGS = ["*/.opencode/context/**", ".opencode/context/**"]
+  const SPELLINGS = ["*/.lacode/context/**", ".lacode/context/**"]
 
   // Every agent that can write anything is a potential second writer, and the
   // three gap agents are named explicitly so a regression names itself.
@@ -715,11 +723,11 @@ test("[US-21] the writer rule covers both path spellings opencode actually evalu
 
   const edit = cfg.agent["context"].permission.edit
   // Normally-rooted project: the evaluated path is relative to the project root.
-  assert.equal(verdict(edit, ".opencode/context/architecture.md"), "allow", "the relative spelling must be allowed")
-  // Project root "/": the same file is evaluated as home/<you>/.opencode/context/...
-  assert.equal(verdict(edit, "home/someone/.opencode/context/architecture.md"), "allow", "the leading-* spelling must be allowed too")
+  assert.equal(verdict(edit, ".lacode/context/architecture.md"), "allow", "the relative spelling must be allowed")
+  // Project root "/": the same file is evaluated as home/<you>/.lacode/context/...
+  assert.equal(verdict(edit, "home/someone/.lacode/context/architecture.md"), "allow", "the leading-* spelling must be allowed too")
   // …and the cost of allowing both must be zero: nothing outside the map opens up.
-  for (const file of ["src/index.ts", ".opencode/contexts/architecture.md", "context/architecture.md", ".opencode/plans/plan.md"]) {
+  for (const file of ["src/index.ts", ".lacode/contexts/architecture.md", "context/architecture.md", ".opencode/plans/plan.md"]) {
     assert.equal(verdict(edit, file), "deny", `${file} must stay closed to the cartographer`)
   }
 })
@@ -732,7 +740,7 @@ test("[US-21] the writer rule is checked in both directions: the map is writable
   await hooks.dispose()
 
   const ROOT_UNDER_TEST = "/srv/work/app"
-  const MAP_UNDER_TEST = `${ROOT_UNDER_TEST}/.opencode/context`
+  const MAP_UNDER_TEST = `${ROOT_UNDER_TEST}/.lacode/context`
 
   /** A config file carrying exactly the agent permissions given. */
   const configFile = (agents) => {
@@ -750,7 +758,7 @@ test("[US-21] the writer rule is checked in both directions: the map is writable
     Object.fromEntries(Object.entries(cfg.agent).map(([name, def]) => [name, { permission: def.permission }])),
   )
   for (const root of [ROOT_UNDER_TEST, "/", "/root"]) {
-    const map = root === ROOT_UNDER_TEST ? MAP_UNDER_TEST : `${root === "/" ? "/home/someone" : root}/.opencode/context`
+    const map = root === ROOT_UNDER_TEST ? MAP_UNDER_TEST : `${root === "/" ? "/home/someone" : root}/.lacode/context`
     const problem = verifyWriterRule(shippedFile, map, root)
     assert.equal(problem, undefined, `the shipped agent table must be clean for project root ${root}: ${problem}`)
   }
@@ -767,7 +775,7 @@ test("[US-21] the writer rule is checked in both directions: the map is writable
   const blanket = verifyWriterRule(
     configFile({
       build: { permission: { edit: "allow" } },
-      "context": { permission: { edit: { "*": "deny", "*/.opencode/context/**": "allow", ".opencode/context/**": "allow" } } },
+      "context": { permission: { edit: { "*": "deny", "*/.lacode/context/**": "allow", ".lacode/context/**": "allow" } } },
     }),
     MAP_UNDER_TEST,
     ROOT_UNDER_TEST,
@@ -789,16 +797,16 @@ test("[US-21] the writer rule is checked in both directions: the map is writable
   // about whether the word "allow" appears anywhere in the table, is the whole
   // difference between this check working and crying wolf on a correct config.
   const denying = configFile({
-    build: { permission: { edit: { "*": "allow", "*/.opencode/context/**": "deny", ".opencode/context/**": "deny", "AGENTS.md": "deny", "*/AGENTS.md": "deny" } } },
-    "context": { permission: { edit: { "*": "deny", "*/.opencode/context/**": "allow", ".opencode/context/**": "allow" } } },
+    build: { permission: { edit: { "*": "allow", "*/.lacode/context/**": "deny", ".lacode/context/**": "deny", "AGENTS.md": "deny", "*/AGENTS.md": "deny" } } },
+    "context": { permission: { edit: { "*": "deny", "*/.lacode/context/**": "allow", ".lacode/context/**": "allow" } } },
   })
   assert.equal(verifyWriterRule(denying, MAP_UNDER_TEST, ROOT_UNDER_TEST), undefined, "a correctly-ordered narrow deny is not a violation")
 
   // Ordering is the whole point: the SAME deny written above the blanket allow
   // loses in opencode, and must be reported as the hole it actually is.
   const misordered = configFile({
-    build: { permission: { edit: { ".opencode/context/**": "deny", "*": "allow" } } },
-    "context": { permission: { edit: { "*": "deny", "*/.opencode/context/**": "allow", ".opencode/context/**": "allow" } } },
+    build: { permission: { edit: { ".lacode/context/**": "deny", "*": "allow" } } },
+    "context": { permission: { edit: { "*": "deny", "*/.lacode/context/**": "allow", ".lacode/context/**": "allow" } } },
   })
   const report = verifyWriterRule(misordered, MAP_UNDER_TEST, ROOT_UNDER_TEST)
   assert.ok(report, "a deny that loses to a later blanket allow is a real hole")
@@ -806,7 +814,7 @@ test("[US-21] the writer rule is checked in both directions: the map is writable
 
   // The cartographer's own variants are exempt — including hidden slot variants.
   assert.equal(
-    verifyWriterRule(configFile({ "context-3": { permission: { edit: { "*": "deny", ".opencode/context/**": "allow" } } } }), MAP_UNDER_TEST, ROOT_UNDER_TEST),
+    verifyWriterRule(configFile({ "context-3": { permission: { edit: { "*": "deny", ".lacode/context/**": "allow" } } } }), MAP_UNDER_TEST, ROOT_UNDER_TEST),
     undefined,
     "context-N is the same writer and must not be flagged",
   )
@@ -843,7 +851,7 @@ test("[US-21] every non-cartographer agent is told the map updates automatically
     // whole prompt.
     const rule = prompt
       .split(/\n\s*\n/)
-      .find((paragraph) => /(?:Never edit|Do NOT edit) `\.opencode\/context\/`/.test(paragraph))
+      .find((paragraph) => /(?:Never edit|Do NOT edit) `\.lacode\/context\/`/.test(paragraph))
     assert.ok(rule, `${name} must be told never to edit the map`)
 
     // The cartographer updates the map automatically, so a worker must not be
@@ -912,7 +920,7 @@ test("[US-22] each command names the procedure it delegates and nothing is left 
   // A review is the one run that must not touch code, so that rule belongs in
   // the command itself rather than in the cartographer's general instructions.
   assert.match(COMMANDS["context-review"].template, /read-only for this run/, "a review must declare its read-only scope")
-  assert.match(COMMANDS["context-review"].template, /\.opencode\/context\//, "a review must name where its fixes are allowed")
+  assert.match(COMMANDS["context-review"].template, /\.lacode\/context\//, "a review must name where its fixes are allowed")
 })
 
 test("[US-22] /lacode-doctor runs in the caller's agent rather than borrowing a pool slot", () => {
@@ -971,4 +979,122 @@ test("[US-22] the shipped package documents every command the plugin injects", a
   }
   const shipped = readFileSync(join(ROOT, "package.json"), "utf8")
   assert.ok(JSON.parse(shipped).files.includes("docs"), "docs/ must be published so the context system is documented for users")
+})
+
+test("[US-55] context-dir is the single source of truth and derives all globs", () => {
+  assert.equal(CONTEXT_DIR, ".lacode/context")
+  assert.equal(LEGACY_CONTEXT_DIR, ".opencode/context")
+  assert.equal(CONTEXT_DIR_GLOB, `${CONTEXT_DIR}/**`)
+  assert.equal(CONTEXT_DIR_GLOB_ANY, `*/${CONTEXT_DIR}/**`)
+  assert.equal(LEGACY_CONTEXT_DIR_GLOB, `${LEGACY_CONTEXT_DIR}/**`)
+  assert.equal(LEGACY_CONTEXT_DIR_GLOB_ANY, `*/${LEGACY_CONTEXT_DIR}/**`)
+})
+
+test("[US-55] injected permissions and config use the new map path via constants", async () => {
+  const stub = stubInput()
+  const hooks = await bootLaCode(stub, { id: "us55-perms", dir: scratch() })
+  const cfg = emptyConfig()
+  await hooks.config(cfg)
+  await hooks.dispose()
+  const cm = cfg.agent["context"]
+  assert.equal(cm.permission.edit[CONTEXT_DIR_GLOB], "allow")
+  assert.equal(cm.permission.edit[CONTEXT_DIR_GLOB_ANY], "allow")
+  assert.equal(cm.permission.edit[LEGACY_CONTEXT_DIR_GLOB], "allow")
+  assert.equal(cm.permission.edit[LEGACY_CONTEXT_DIR_GLOB_ANY], "allow")
+  const buildEdit = cfg.agent["build"].permission.edit
+  assert.equal(buildEdit[CONTEXT_DIR_GLOB], "deny")
+  assert.equal(buildEdit[CONTEXT_DIR_GLOB_ANY], "deny")
+  assert.equal(buildEdit[LEGACY_CONTEXT_DIR_GLOB], "deny")
+  assert.equal(buildEdit[LEGACY_CONTEXT_DIR_GLOB_ANY], "deny")
+
+  // Transition window: cartographer prompt instructs legacy->new migration on bootstrap.
+  const prompt = cfg.agent["context"].prompt
+  assert.ok(prompt.includes(CONTEXT_DIR), "cartographer prompt must mention new context dir")
+  assert.ok(prompt.includes(LEGACY_CONTEXT_DIR), "cartographer prompt must mention legacy context dir")
+  assert.ok(prompt.includes("move its files"), "cartographer prompt must include migration instruction")
+  assert.ok(prompt.includes("treat this run as an incremental update of the moved map"), "cartographer prompt must treat migration as incremental update")
+
+  // Explore reads legacy map when new is absent (pre-rename fallback).
+  const explore = cfg.agent["explore"].prompt
+  const legacyFallback = `does not exist but \`${LEGACY_CONTEXT_DIR}/\` does`
+  const legacyHome = "map's pre-rename home, and the cartographer moves it on its next run"
+  assert.ok(explore.includes(legacyFallback) && explore.includes(legacyHome))
+
+  // All agent prompts that describe the map carry the same legacy read-fallback.
+  for (const name of ["build", "plan", "review", "ykb", "implement"]) {
+    const prompt = cfg.agent[name].prompt
+    assert.ok(prompt.includes(legacyFallback), `${name} prompt must mention legacy map fallback`)
+    assert.ok(prompt.includes(legacyHome), `${name} prompt must explain legacy map home`)
+  }
+
+  // Context commands work on legacy-only projects (migrate/read fallback).
+  for (const name of ["context-init", "context-update", "context-review"]) {
+    const tpl = COMMANDS[name].template
+    assert.ok(tpl.includes(LEGACY_CONTEXT_DIR), `${name} command must mention legacy context dir`)
+    assert.match(tpl, /move the legacy map|read the legacy map as fallback|moved, not lost/i, `${name} command must include legacy migration/fallback note`)
+  }
+})
+
+test("[US-55] migrateLegacyContextDir moves legacy-only map to new location", () => {
+  const root = scratch("us55-migrate-")
+  const legacy = join(root, LEGACY_CONTEXT_DIR)
+  const next = join(root, CONTEXT_DIR)
+  mkdirSync(legacy, { recursive: true })
+  writeFileSync(join(legacy, "contexts.md"), "legacy-contexts")
+  writeFileSync(join(legacy, "architecture.md"), "legacy-arch")
+
+  migrateLegacyContextDir(root)
+
+  assert.equal(existsSync(legacy), false)
+  assert.equal(existsSync(next), true)
+  assert.equal(readFileSync(join(next, "contexts.md"), "utf8"), "legacy-contexts")
+  assert.equal(readFileSync(join(next, "architecture.md"), "utf8"), "legacy-arch")
+})
+
+test("[US-55] migrateLegacyContextDir leaves new-only map untouched", () => {
+  const root = scratch("us55-newonly-")
+  const next = join(root, CONTEXT_DIR)
+  mkdirSync(next, { recursive: true })
+  writeFileSync(join(next, "contexts.md"), "new-contexts")
+
+  migrateLegacyContextDir(root)
+
+  assert.equal(existsSync(join(root, LEGACY_CONTEXT_DIR)), false)
+  assert.equal(readFileSync(join(next, "contexts.md"), "utf8"), "new-contexts")
+})
+
+test("[US-55] migrateLegacyContextDir is a no-op when both maps exist (new wins)", () => {
+  const root = scratch("us55-both-")
+  const legacy = join(root, LEGACY_CONTEXT_DIR)
+  const next = join(root, CONTEXT_DIR)
+  mkdirSync(legacy, { recursive: true })
+  mkdirSync(next, { recursive: true })
+  writeFileSync(join(legacy, "contexts.md"), "legacy")
+  writeFileSync(join(next, "contexts.md"), "new")
+
+  migrateLegacyContextDir(root)
+
+  assert.equal(readFileSync(join(next, "contexts.md"), "utf8"), "new")
+  assert.equal(readFileSync(join(legacy, "contexts.md"), "utf8"), "legacy")
+})
+
+test("[US-55] migrateLegacyContextDir is a no-op when neither map exists", () => {
+  const root = scratch("us55-neither-")
+  migrateLegacyContextDir(root)
+  assert.equal(existsSync(join(root, CONTEXT_DIR)), false)
+  assert.equal(existsSync(join(root, LEGACY_CONTEXT_DIR)), false)
+})
+
+test("[US-55] migrateLegacyContextDir is idempotent", () => {
+  const root = scratch("us55-idem-")
+  const legacy = join(root, LEGACY_CONTEXT_DIR)
+  const next = join(root, CONTEXT_DIR)
+  mkdirSync(legacy, { recursive: true })
+  writeFileSync(join(legacy, "contexts.md"), "legacy-contexts")
+
+  migrateLegacyContextDir(root)
+  migrateLegacyContextDir(root)
+
+  assert.equal(existsSync(legacy), false)
+  assert.equal(readFileSync(join(next, "contexts.md"), "utf8"), "legacy-contexts")
 })

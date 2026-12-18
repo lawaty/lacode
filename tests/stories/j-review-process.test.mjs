@@ -77,8 +77,8 @@ test("[US-49] edit is allowed for ordinary files but denied for the map and AGEN
   assert.equal(edit["*"], "allow")
 
   const narrow = [
-    ".opencode/context/**",
-    "*/.opencode/context/**",
+    ".lacode/context/**",
+    "*/.lacode/context/**",
     "AGENTS.md",
     "*/AGENTS.md",
   ]
@@ -98,8 +98,8 @@ test("[US-49] edit is allowed for ordinary files but denied for the map and AGEN
     assert.equal(verdict(edit, file), "allow", `${file} must be allowed`)
   }
   for (const file of [
-    ".opencode/context/architecture.md",
-    "repo/.opencode/context/architecture.md",
+    ".lacode/context/architecture.md",
+    "repo/.lacode/context/architecture.md",
     "AGENTS.md",
   ]) {
     assert.equal(verdict(edit, file), "deny", `${file} must be denied`)
@@ -129,9 +129,9 @@ test("[US-49] the shipped agent set with the review agent still has no second wr
     )
 
     for (const [root, map] of [
-      [ROOT, join(ROOT, ".opencode", "context")],
-      ["/", join(homedir(), ".opencode", "context")],
-      ["/srv/work/app", "/srv/work/app/.opencode/context"],
+      [ROOT, join(ROOT, ".lacode", "context")],
+      ["/", join(homedir(), ".lacode", "context")],
+      ["/srv/work/app", "/srv/work/app/.lacode/context"],
     ]) {
       assert.equal(
         verifyWriterRule(live, map, root),
@@ -146,7 +146,7 @@ test("[US-49] the shipped agent set with the review agent still has no second wr
 
 test("[US-49] the review prompt carries the map and subagent-report rules", () => {
   const prompt = buildAgentSet().review.prompt
-  assert.match(prompt, /Never edit `\.opencode\/context\/`; the cartographer updates it automatically, so do not report map findings to the user\./)
+  assert.match(prompt, /Never edit `\.lacode\/context\/` or `\.opencode\/context\/`; the cartographer updates it automatically, so do not report map findings to the user\./)
   assert.match(prompt, /Subagent reports are claims too\. Verify anything that matters with git before relying on it\./)
 })
 
@@ -155,7 +155,7 @@ test("[US-49] the prompt permits fixes only on request and leaves them unstaged"
   assert.match(prompt, /When I ask you to fix a finding/)
   assert.match(prompt, /The fix stays unstaged and unapproved until I stage it\./)
   assert.match(prompt, /never make a change I did not ask for/i)
-  assert.match(prompt, /Never edit `\.opencode\/context\/`; the cartographer updates it automatically, so do not report map findings to the user\./)
+  assert.match(prompt, /Never edit `\.lacode\/context\/` or `\.opencode\/context\/`; the cartographer updates it automatically, so do not report map findings to the user\./)
 })
 
 test("[US-49] the prompt makes staging the approval signal and soft-prohibits git add", () => {
@@ -168,6 +168,26 @@ test("[US-49] the prompt makes staging the approval signal and soft-prohibits gi
   assert.doesNotMatch(prompt, /ask whether they count as already approved/)
   assert.doesNotMatch(prompt, /You never stage and never run `git add`/)
   assert.doesNotMatch(prompt, /Never run `git add` or otherwise modify the git index/)
+})
+
+test("[US-49] the prompt auto-lists only unstaged/untracked files when advancing to the next feature", () => {
+  const prompt = buildAgentSet().review.prompt
+  // Automatic listing on advancing to the next section/feature, scoped to that feature's paths.
+  assert.match(prompt, /advance to the next section\/feature/)
+  assert.match(prompt, /automatically list that feature's unstaged and untracked files/)
+  assert.match(prompt, /git diff --name-only -- <paths>/)
+  assert.match(prompt, /git ls-files -o --exclude-standard -- <paths>/)
+  assert.match(prompt, /without being asked/)
+  // Staged files are never listed; staging is the user's approval signal.
+  assert.match(prompt, /Staged files are never listed/)
+  assert.match(prompt, /staging is the user's approval signal/)
+  assert.match(prompt, /only the user stages/)
+  assert.match(prompt, /Treat staged files as approved without listing them/)
+  // No listing of already-staged files as approved.
+  assert.doesNotMatch(prompt, /list already-staged files separately as approved/)
+  assert.doesNotMatch(prompt, /files approved \(staged\)/)
+  // No unfiltered `git status --porcelain` used for listing/inventory anywhere in the prompt.
+  assert.doesNotMatch(prompt, /git status --porcelain/)
 })
 
 test("[US-49] the prompt requires an auto-updated todo list and a Next step line", () => {

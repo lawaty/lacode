@@ -1,5 +1,5 @@
 ---
-description: "Bootstrap the repository context map (.opencode/context/) via the context agent."
+description: "Bootstrap the repository context map (.lacode/context/) via the context agent."
 ---
 
 <!-- lacode:render target=claude-code schema=v1 -->
@@ -8,9 +8,11 @@ Run this with the `lacode-context` subagent; its system prompt contains the proc
 
 Bootstrap the repository context map.
 
-If `.opencode/context/` already exists, do NOT start over — verify and refresh
+If `.lacode/context/` already exists, do NOT start over — verify and refresh
 it in place (correct stale entries, fill gaps) using the review procedure in
 your system prompt.
+
+If `.lacode/context/` does not exist but `.opencode/context/` does, move the legacy map there first (the map was renamed, not lost) and treat this as an incremental update of the moved map — preserve and re-verify its entries rather than starting over.
 
 Otherwise follow the bootstrap procedure in your system prompt: progressive
 exploration (README → existing docs → manifests → top-level structure → build

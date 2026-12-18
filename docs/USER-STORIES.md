@@ -15,7 +15,7 @@ line. Criteria that cannot be observed without a running server are not in this
 document; everything here is testable offline with a stub client and a
 `mkdtempSync` state directory.
 
-**Terminology.** A *slot* is one entry in `presets/free-tier.json`, carrying a model, a `weight` and an optional `ceiling`. A slot's `weight` is its per-pass budget: the number of concurrent claims one pass may add before the next slot is preferred. Its `ceiling` (max parallel sessions) is the hard cap and defaults to the weight. A *pass* is one declaration-order sweep of the slot list; when every usable slot has reached its weight, later passes fill toward each slot's ceiling. There is no slot cap, and a model may appear on more than one line — each line is its own slot with its own weight and ceiling. Preference is by declaration order, never by weight. A *base* is a pooled agent type (`explore`), and its slot holders are `<base>-<slot>`, hidden in `opencode.jsonc`. A *claim* is a running spawn recorded in `claims.<pid>.json`. A *context map* is the five navigation files plus `vocab.md` in `.opencode/context/` described in Epic G.
+**Terminology.** A *slot* is one entry in `presets/free-tier.json`, carrying a model, a `weight` and an optional `ceiling`. A slot's `weight` is its per-pass budget: the number of concurrent claims one pass may add before the next slot is preferred. Its `ceiling` (max parallel sessions) is the hard cap and defaults to the weight. A *pass* is one declaration-order sweep of the slot list; when every usable slot has reached its weight, later passes fill toward each slot's ceiling. There is no slot cap, and a model may appear on more than one line — each line is its own slot with its own weight and ceiling. Preference is by declaration order, never by weight. A *base* is a pooled agent type (`explore`), and its slot holders are `<base>-<slot>`, hidden in `opencode.jsonc`. A *claim* is a running spawn recorded in `claims.<pid>.json`. A *context map* is the five navigation files plus `vocab.md` in `.lacode/context/` (migrated from legacy `.opencode/context/`) described in Epic G.
 
 ---
 
@@ -346,6 +346,15 @@ The full catalogue scan is the expensive part of a refresh. Recovery speed comes
 - [ ] Given a parked question is replied to, rejected, or the session errors, When that event fires, Then the pending entry is cleared and the next real completion notifies again.
 - [ ] Given a question and a completion occur inside the same cooldown window, When both are evaluated, Then they are not deduplicated against each other.
 
+### US-57: A nested subagent question is auto-rejected and announced
+**As a** user running delegated subagents, **I want** a question asked from a deeply nested subagent session to be rejected automatically and reported, **so that** an unanswerable prompt cannot silently hang the child while I am never given a real place to answer it.
+
+**Story ID(s) for tests:** US-57
+**Acceptance criteria:**
+- [ ] Given a question is asked from a session nested at depth >= 2 (its parent session also has a parent), When the `question.asked` event fires, Then the plugin rejects that question request and delivers a notification announcing it was auto-rejected as unanswerable, including the question headline, so the subagent can proceed on its own.
+- [ ] Given a question is asked from a depth-1 subagent session (its parent is the root session), When the event fires, Then the question is not auto-rejected and the normal question notification is delivered unchanged.
+- [ ] Given the session-depth lookup fails or is inconclusive, When a question is asked, Then the guard fails open and the normal question flow continues (no spurious rejection).
+
 ### US-25: Notification when opencode asks for permission
 **As a** user, **I want** to be notified when opencode is blocked asking me for permission — including permission to reach a directory outside the worktree — **so that** a silent permission prompt is never mistaken for a hung agent, and so that I can allow or deny it where the notification reaches me instead of going back to the terminal.
 
@@ -538,7 +547,7 @@ opencode's plugin cache is **write-once**. It resolves `@lawaty/lacode` to an ex
 Every task opens by exploring the repository from scratch. The same directory
 layout, the same entry points and the same layering are rediscovered — and
 re-paid for — on every run, and nothing written down survives the session that
-learned it. LaCode keeps five navigation files plus `vocab.md` at `.opencode/context/` and makes
+learned it. LaCode keeps five navigation files plus `vocab.md` at `.lacode/context/` and makes
 agents read them before they explore, then keeps them current on its own.
 
 ### US-19: Curated map replaces cold exploration
@@ -550,7 +559,7 @@ agents read them before they explore, then keeps them current on its own.
 - [ ] Given the injected agent set, When the slot variants are built, Then a hidden `context-<slot>` variant exists for every slot the pool can hand out, so a cartography run borrows shared capacity instead of a dedicated model.
 - [ ] Given the shipped agent prompts and the context agent, When they are inspected, Then they carry the standing context-map rule — naming all five map files, checking with `ls` and never the `glob` tool, reading only the file relevant to the task, and starting from the canonical entry points the map lists — because that rule now lives in the repo-level `AGENTS.md` rather than being injected into the user's `instructions` array.
 - [ ] Given the injected `context`, When its prompt is inspected, Then it names the five files it owns, requires a short "Start here" list of canonical files per significant subsystem, and forbids file inventories — the map answers "what should I look at first?", never "tell me everything".
-- [ ] Given the injected `context` prompt, When it is inspected, Then it also names `.opencode/context/vocab.md` as a bounded dictation vocabulary alongside the five navigation files.
+- [ ] Given the injected `context` prompt, When it is inspected, Then it also names `.lacode/context/vocab.md` as a bounded dictation vocabulary alongside the five navigation files.
 
 ### US-20: The map stays current without being asked
 **As a** user, **I want** the map refreshed automatically after a session that edited code, **so that** agents are never misled by stale documentation.
@@ -558,12 +567,12 @@ agents read them before they explore, then keeps them current on its own.
 **Story ID(s) for tests:** US-20
 **Acceptance criteria:**
 - [ ] Given a file inside the project was edited, When the root session next goes idle, Then a `context` session is created and prompted with the edited paths listed, rather than nothing happening.
-- [ ] Given `.opencode/context/` does not exist, When the automatic run fires, Then it is told to bootstrap the map; given that the directory exists, Then it is told to make an incremental update.
+- [ ] Given `.lacode/context/` does not exist, When the automatic run fires, Then it is told to bootstrap the map; given that the directory exists, Then it is told to make an incremental update.
 - [ ] Given an idle event with no pending edit, or one from a subagent session, or one following an edit inside the map itself or inside a build directory, Then no cartographer is spawned.
 - [ ] Given an automatic run borrowed a pool slot, When it completes, Then the slot is released and the cartographer session going idle does not spawn a second run.
 - [ ] Given an automatic run that changed nothing on disk, When it reports, Then it says the map was not changed rather than reporting success, so a cartographer that was blocked from writing is distinguishable from one that had nothing to do.
 - [ ] Given an automatic run that failed, When it reports, Then the paths it was given are queued again, so a failed run does not strand the work.
-- [ ] Given a successful automatic map update, When the run completes, Then the cartographer has written `.opencode/context/vocab.md` alongside the five navigation files, and `lacode vocab-rewrite` consumes that file as the active workspace's dictation vocabulary.
+- [ ] Given a successful automatic map update, When the run completes, Then the cartographer has written `.lacode/context/vocab.md` alongside the five navigation files, and `lacode vocab-rewrite` consumes that file as the active workspace's dictation vocabulary.
 
 ### US-21: One writer keeps the map coherent
 **As a** user, **I want** exactly one agent allowed to write the map, **so that** concurrent sessions cannot fight over it or produce contradictory versions.
@@ -573,14 +582,14 @@ agents read them before they explore, then keeps them current on its own.
 Enforcement is split deliberately, and the split matters: **what the permission table enforces** is that `context` can write the map and that *no other agent can*; **what the prompt enforces** is that every other agent knows the map updates automatically, so it does not tell the user the map needs updating. The permission half is the load-bearing one — it holds regardless of what the model decides to do — but it cannot tell an agent how the map stays current, so the instruction is not redundant and is not going away.
 
 **Acceptance criteria:**
-- [ ] Given the injected agent set, When every agent's `edit` permission is evaluated against a path inside `.opencode/context/`, Then `context` is the only agent whose winning rule for that path is `allow`, and every agent that may otherwise write files carries a `deny` on both spellings of the map path — so the map is closed to non-cartographers by permission, not only by instruction.
+- [ ] Given the injected agent set, When every agent's `edit` permission is evaluated against a path inside `.lacode/context/`, Then `context` is the only agent whose winning rule for that path is `allow`, and every agent that may otherwise write files carries a `deny` on both spellings of the map path — so the map is closed to non-cartographers by permission, not only by instruction.
 - [ ] Given an agent's `edit` rules are evaluated the way opencode evaluates them, When the narrow map `deny` is declared before a broad `"*": "allow"`, Then the broad rule wins and the agent is reported as a second writer; so the deny is required to be the LAST entry, and the shipped table must be declared in that order.
 - [ ] Given the `context` permission rule, When it is evaluated for a normally-rooted project and for a project rooted at `/`, Then both spellings of the map path are allowed, because opencode evaluates file permissions relative to the project root.
 - [ ] Given a config whose one-writer rule allows neither spelling, When the writer rule is verified, Then it reports which rules it saw, that the map is not writable, and that both forms are required — instead of leaving a map that silently never updates.
 - [ ] Given a config in which a non-cartographer agent would be granted the map, When the writer rule is verified, Then it reports that agent by name together with the rule that wins for it, and the report is silent once the deny is narrowed and placed last.
 - [ ] Given an agent other than `context` finishes work, When the standing rule reaches it, Then it is told never to edit the map itself and that the cartographer updates it automatically, so it does not tell the user the map needs updating.
 - [ ] Given `edit` is denied for the map, When the same agents read the map, Then reading is unaffected: the rule narrows the `edit` tool only, so the map stays readable by exactly the agents that are told to check it.
-- [ ] Given `.opencode/context/vocab.md`, When every agent's `edit` permission is evaluated against it, Then `context` is the only writer allowed by the directory grant and every other file-writing agent is denied, so the dictation vocabulary has the same single writer as the navigation files.
+- [ ] Given `.lacode/context/vocab.md`, When every agent's `edit` permission is evaluated against it, Then `context` is the only writer allowed by the directory grant and every other file-writing agent is denied, so the dictation vocabulary has the same single writer as the navigation files.
 
 ### US-22: On-demand map operations
 **As a** user, **I want** `/context-init`, `/context-update` and `/context-review`, **so that** I can bootstrap, refresh, or audit the map whenever I don't trust it.
@@ -593,6 +602,23 @@ Enforcement is split deliberately, and the split matters: **what the permission 
 - [ ] Given the user's config already defines one of the three commands, When the config hook runs, Then that command is left byte-identical while the other two are still added.
 - [ ] Given the commands are injected, When each one's target agent is resolved against the same config object, Then all three resolve to an agent that actually exists there — a command must never point at a missing agent.
 
+### US-55: Context map moved to `.lacode/context`
+**As a** maintainer, **I want** the repository context map stored under `.lacode/context` with a single source of truth, **so that** the map path is stable, agent-agnostic, and not mixed with opencode internal files.
+
+**Story ID(s) for tests:** US-55
+**Acceptance criteria:**
+- [ ] Given the LaCode source, When the context map path is needed, Then all consumers derive it from the `CONTEXT_DIR`/glob constants exported by `src/lib/context-dir.ts` (single source of truth) rather than hardcoded literals.
+- [ ] Given the agent permissions and cartographer prompt and commands, When they reference the map directory, Then they use the new `.lacode/context` path (and the corresponding deny/allow globs) consistently.
+- [ ] Given the repository source under `src/`, When scanned for the literal `.opencode/context`, Then it does not appear outside `src/lib/context-dir.ts` (including comments in that scan scope), because the guard test enforces this.
+- [ ] Given the local repository config, When `.gitignore` is inspected, Then `.lacode/context/` is ignored and the map directory is not synced by `bin/oc-sync` (excluded like the old `.opencode/context` was).
+- [ ] Given permission rules in `src/agents.ts` and verified by tests, When evaluated for the map path, Then they use the new globs derived from the single source of truth.
+- [ ] Given a pre-rename map exists only at `.opencode/context` and `.lacode/context` is absent, When the context-autoupdate hook installs, Then the map is moved to `.lacode/context` (content preserved) and the legacy directory is gone.
+- [ ] Given both `.lacode/context` and `.opencode/context` exist, When the context-autoupdate hook installs, Then the new map is left untouched, the legacy directory is left untouched, and no merge or delete occurs (new wins).
+- [ ] Given neither `.lacode/context` nor `.opencode/context` exists, When the context-autoupdate hook installs, Then no directory is created or moved and startup continues normally.
+- [ ] Given a legacy map was migrated, When the map is read or the next auto-update decides bootstrap vs update, Then behavior is unchanged because the moved map is seen at `.lacode/context`.
+- [ ] Given `.lacode/context/` is absent but `.opencode/context/` exists, When the cartographer bootstraps, Then it is instructed to move the legacy map into `.lacode/context/` and treat the run as an incremental update of the moved map (preserve entries, re-verify against changed files), not a fresh bootstrap.
+- [ ] Given `.lacode/context/` is absent but `.opencode/context/` exists, When explore reads the repository context map, Then it reads `.opencode/context/` as the pre-rename fallback and notes the cartographer will move it on its next run.
+
 ### US-50: Vocabulary-driven transcript rewrite
 **As a** user who dictates with Hex, **I want** my transcript cleaned with my project's vocabulary, **so that** dictation output is corrected for my terms without manual upkeep and without needing Hex on remote hosts.
 
@@ -601,7 +627,7 @@ Enforcement is split deliberately, and the split matters: **what the permission 
 - [ ] Given the VS Code storage with open windows and recent folders, When the workspace map is built, Then it holds one entry per unambiguous display (open windows take precedence over recent duplicates), and duplicate displays are recorded as ambiguous and omitted from the resolvable entries rather than guessed.
 - [ ] Given a window title that is unknown or ambiguous, When `lacode vocab-rewrite` resolves it, Then no workspace is guessed and no notification is sent; the rewrite still runs with no project vocabulary, and the result carries the unresolved reason (`unknown-workspace` or `ambiguous-workspace`).
 - [ ] Given manual entries in `~/.config/lacode/workspaces.json`, When the map is rebuilt from open windows, Then those manual entries are preserved, clear any ambiguity for their title, and can resolve that title to their workspace.
-- [ ] Given a known local workspace, When the vocabulary is loaded, Then terms come from `<root>/.opencode/context/vocab.md` and fall back to the project manifests when that file is absent, empty or malformed.
+- [ ] Given a known local workspace, When the vocabulary is loaded, Then terms come from `<root>/.lacode/context/vocab.md` and fall back to the project manifests when that file is absent, empty or malformed.
 - [ ] Given a known remote (SSH) workspace, When the vocabulary is loaded, Then terms come from a local stale-while-revalidate cache, a stale or missing cache triggers one background refresh, and the read never blocks on ssh — no Hex binary is needed on the remote host and the transcript never crosses to it.
 - [ ] Given the loaded terms, When the rewrite prompt is built, Then it carries the approved cleanup rules and a vocabulary block of `- term` lines that guide correction of misheard technical terms without changing wording otherwise.
 - [ ] Given a configured default model, When the rewrite runs, Then the default is tried first with no explicit `--model` flag; on a rate limit or cooldown the command falls back to non-cooling `opencode-go` pool slots in declaration order, skipping any that are cooling. A non-limit failure of the default attempt also falls back to the fallback models.
@@ -771,7 +797,7 @@ The time box is advisory guidance, not enforcement: the hard bounds are the stal
 **Story ID(s) for tests:** US-49
 **Acceptance criteria:**
 - [ ] Given the injected agent set, When the `review` agent is inspected, Then it is a visible non-pooled primary agent with no model and no `tools`.
-- [ ] Given the `review` agent's `edit` permission, When it is inspected, Then it allows ordinary files (source, tests, docs) and denies the context map (both `.opencode/context/**` and `*/.opencode/context/**`) and `AGENTS.md` (both spellings), with those narrow denies declared LAST.
+- [ ] Given the `review` agent's `edit` permission, When it is inspected, Then it allows ordinary files (source, tests, docs) and denies the context map (both `.lacode/context/**` and `*/.lacode/context/**`, plus the legacy `.opencode/context/**` spellings) and `AGENTS.md` (both spellings), with those narrow denies declared LAST.
 - [ ] Given a finding, When I explicitly ask for a fix, Then the agent makes the minimal edit for exactly the named findings, shows the new `git diff -- <paths>` and the updated findings, and leaves the fix unstaged and unapproved, to be re-reviewed and approved only when the user stages it; it makes no unrequested change.
 - [ ] Given staged and unstaged files, When the agent reports approval, Then it reads the index and reports staged files as approved and everything else as not approved, it does not ask whether pre-staged files count as approved, and it does not stage without explicit user request/approval.
 - [ ] Given an active review, When the agent responds, Then it automatically updates the session todo list with the current plan and ends the response with a single `Next step:` line.
@@ -782,6 +808,18 @@ The time box is advisory guidance, not enforcement: the hard bounds are the stal
 - [ ] Given `enabled:false`, When the config hook runs, Then no `review` agent is injected (US-17).
 
 ---
+
+### US-56: A silent, instruction-driven cartographer for agents without subagents
+**As a** contributor whose agent has no LaCode hook and no subagents (Codex, Copilot, Antigravity, generic markdown), **I want** the primary agent itself to maintain the shared context map in the background, driven purely by rendered instructions, **so that** the map stays current on every host instead of promising a cartographer that nothing can trigger.
+
+**Story ID(s) for tests:** US-56
+**Acceptance criteria:**
+- [ ] Given a `subagents:false` render target, When its instructions are composed, Then a first-person Map maintenance section tells the reader it maintains `.lacode/context/` itself, silently, after tasks that change files, and points to the embedded `context` role for the procedures instead of restating them.
+- [ ] Given a `subagents:false` render target, When its instructions are inspected, Then they no longer claim the cartographer updates the map automatically and no longer forbid editing the map in the top-level Map maintenance section.
+- [ ] Given the Claude Code target (subagents, no hook), When its instructions are composed, Then the reader is told to delegate the update to the `lacode-context` subagent after tasks that change files, and not to edit the map directly.
+- [ ] Given the OpenCode plugin, When the change lands, Then the hook and the `context` subagent are unchanged in behavior — only the map path and instruction wording change.
+- [ ] Given the cartographer procedures, When the portable section is rendered, Then the entry schema, budgets, lifecycle, and pointer rules come from the single `CARTOGRAPHER_PROMPT` source embedded as the `context` role, so the portable text cannot drift.
+- [ ] Given a legacy `.opencode/context/` map, When a portable agent first maintains the map, Then it moves the legacy files per the migration rule instead of bootstrapping a fresh map.
 
 ## Coverage
 
@@ -834,7 +872,9 @@ table was filled in.
 | US-20 | G | `tests/stories/g-context-management.test.mjs` |
 | US-21 | G | `tests/stories/g-context-management.test.mjs`, `tests/permission-test.mjs` |
 | US-22 | G | `tests/stories/g-context-management.test.mjs` |
+| US-56 | G | `tests/stories/g-context-portability.test.mjs` |
 | US-50 | G | `tests/stories/p-vocab-rewrite.test.mjs`, `tests/workspace-map-test.mjs`, `tests/vocab-cache-test.mjs`, `tests/rewrite-prompt-test.mjs`, `tests/opencode-run-test.mjs`, `tests/model-fallback-test.mjs`, `tests/vocab-rewrite-test.mjs`, `tests/workspaces-cli-test.mjs` |
+| US-55 | G | `tests/stories/g-context-management.test.mjs` |
 | US-35 | G | `tests/stories/j-timeline-reliability.test.mjs` |
 | US-36 | G | `tests/stories/j-timeline-reliability.test.mjs` |
 | US-32 | H | `tests/retire-old-sessions-test.mjs` |

@@ -37,7 +37,7 @@ for (const name of which) {
   // motivated the change; keeping it in the report makes the baseline concrete.
   if (name === "small" && report.live === undefined) {
     const root = process.cwd()
-    const live = auditMap(root, join(root, ".opencode", "context"), now)
+    const live = auditMap(root, join(root, ".lacode", "context"), now)
     report.live = { violations: live.violations.length, kinds: counts(live.violations) }
   }
 

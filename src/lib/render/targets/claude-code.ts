@@ -3,10 +3,7 @@ import { composeRoleDoc, composeCommandDoc } from "../markdown.ts";
 import type {
   RenderTarget,
   InstructionModel,
-  RoleDef,
-  PortableCommand,
-  Section,
-  SectionId,
+  RenderFile,
 } from "../types";
 
 export const claudeCode: RenderTarget = {
@@ -22,12 +19,13 @@ export const claudeCode: RenderTarget = {
     { path: ".claude/agents/lacode-{role.id}.md", kind: "role", policy: "marker-gated" },
     { path: ".claude/commands/lacode/{command}.md", kind: "command", policy: "marker-gated" },
   ],
+  mapMaintenance: "delegate",
   compose(model: InstructionModel): RenderFile[] {
     // -- instructions bundle content --
     const markerLine = marker("claude-code");
     const targetHeader = "# LaCode instructions for Claude Code";
 
-    // Emit prose sections in order: intro, map-check, one-writer, critique
+    // Emit prose sections in order: intro, map-check, map-maintenance, critique
     const sections: { id: string; title: string; body: string }[] = [
       {
         id: "intro",
@@ -40,9 +38,9 @@ export const claudeCode: RenderTarget = {
         body: model.sections.find((s) => s.id === "map-check")?.body ?? "",
       },
       {
-        id: "one-writer",
-        title: "One Writer",
-        body: model.sections.find((s) => s.id === "one-writer")?.body ?? "",
+        id: "map-maintenance",
+        title: "Map maintenance",
+        body: model.mapMaintenanceDelegate,
       },
       {
         id: "critique",

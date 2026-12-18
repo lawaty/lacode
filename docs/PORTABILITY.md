@@ -206,11 +206,9 @@ The rendered instruction documents include an `## OpenCode-only features (not re
 - `pool` — modifies per-machine pool config, not portable.
 - `pool-recheck` — probes pool now, not portable across runs.
 - `reprocess-timeline` — rebuilds session timeline, not portable.
-- `image` — image attachment, not portable across agents.
-- `image-in-cb` — clipboard image in comment body, not portable.
 
 ## Gitignore guidance
 
 Commit rendered artifacts because other coding agents read them from the repository. Do not ignore `.lacode/render/`, `.claude/agents/lacode-*.md`, `.claude/commands/lacode/`, `.github/instructions/lacode.instructions.md`, or a marker-managed `.github/copilot-instructions.md` if you rely on those targets.
 
-`.opencode/context/` stays ignored/local per the repository context system; it is not a portability render artifact.
+`.lacode/context/` stays ignored/local per the repository context system; it is not a portability render artifact. Rendered targets now carry a `## Map maintenance` section that tells the agent how the shared `.lacode/context/` map is maintained in that environment (OpenCode: automatic hook + `context` subagent; Claude Code: delegate to the `lacode-context` subagent after file-changing tasks; Codex/Copilot/Antigravity/generic: instruction-driven — the primary agent maintains the map itself, silently, following the embedded `context` role).

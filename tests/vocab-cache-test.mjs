@@ -12,7 +12,7 @@ const TTL = 600_000
 const localEntry = {
   transport: "local",
   root: "/proj/myapp",
-  vocab: "/proj/myapp/.opencode/context/vocab.md",
+  vocab: "/proj/myapp/.lacode/context/vocab.md",
   title: "myapp",
   source: "open",
 }
@@ -21,7 +21,7 @@ const remoteEntry = {
   transport: "ssh",
   host: "devbox",
   root: "/home/dev/myapp",
-  vocab: "/home/dev/myapp/.opencode/context/vocab.md",
+  vocab: "/home/dev/myapp/.lacode/context/vocab.md",
   title: "myapp",
   source: "open",
 }

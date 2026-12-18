@@ -81,6 +81,14 @@
 import { FALLBACK_SLOTS } from "./lib/pool.ts"
 import { AGENT_INSTRUCTIONS_WRITER } from "./lib/agent-instructions.ts"
 import { CARTOGRAPHER_PROMPT } from "./lib/cartographer-prompt.ts"
+import {
+  CONTEXT_DIR,
+  CONTEXT_DIR_GLOB,
+  CONTEXT_DIR_GLOB_ANY,
+  LEGACY_CONTEXT_DIR,
+  LEGACY_CONTEXT_DIR_GLOB,
+  LEGACY_CONTEXT_DIR_GLOB_ANY,
+} from "./lib/context-dir.ts"
 
 export type AgentDef = {
   description?: string
@@ -152,6 +160,17 @@ export const TIME_BOX_PARENT_RULE =
   + "partial result, continue it by re-spawning with `task_id` (same session, full "
   + "context), or spawn a fresh batch with its findings summarized. Several small "
   + "batches beat one huge task."
+  + " When a task result or receipt says a subagent was interrupted, read the "
+  + "`Where it stopped` summary in the receipt to see what it had done. You own the "
+  + "next step: either resume that same child by calling the task tool with its "
+  + "`task_id` and a prompt carrying the user's new instructions (its context is "
+  + "intact), using the agent/subagent_type recorded in the receipt's `agent` field (or keep the same agent), "
+  + "or spawn a fresh sub-agent seeded from the handoff file named in the "
+  + "receipt. The user does not need to supply ids or call the task tool; never "
+  + "discard a paused child session or restart from scratch."
+export const QUESTION_FALLBACK_RULE = `# Questions
+
+If the question tool is rejected, denied, or fails (for example because you are a nested subagent), do not wait or retry: make your best judgment, proceed with the task, and state the assumption in your final report.`
 
 /**
  * The base agents, exactly as the author declares them.
@@ -311,7 +330,7 @@ operation, assume it is exploration and delegate it.
 # Repository context
 
 Before delegating a non-trivial task, tell @explore to check
-\`.opencode/context/\` first (\`ls .opencode/context\`, never the \`glob\` tool — it
+\`${CONTEXT_DIR}/\` first (\`ls ${CONTEXT_DIR}\`, never the \`glob\` tool — it
 skips hidden directories) and to read only the file relevant to the task:
 architecture.md for architectural questions, contexts.md for subsystem
 questions, conventions.md before proposing code changes, workflows.md when
@@ -319,10 +338,11 @@ tracing runtime behavior, decisions.md for architectural constraints. Those
 five are the navigation files; vocab.md is a separate bounded dictation
 vocabulary, not a navigation file. Ask it to start from the canonical entry
 points the map lists rather than exploring broadly.
+If \`${CONTEXT_DIR}/\` does not exist but \`${LEGACY_CONTEXT_DIR}/\` does, tell @explore to read that instead: it is the map's pre-rename home, and the cartographer moves it on its next run.
 
 Files the user explicitly named always take priority over the context map.
 
-Never edit \`.opencode/context/\` — the cartographer updates the map
+Never edit \`${CONTEXT_DIR}/\` — the cartographer updates the map
 automatically after source changes. Do not tell the user the map needs
 updating, and do not report map changes in your final report; just finish
 your task.
@@ -342,8 +362,10 @@ missing). Never paste context file contents into the report.
       // write and apply_patch tools onto "edit", so a "write" rule is never read.
       "edit": {
         "*": "allow",
-        "*/.opencode/context/**": "deny",
-        ".opencode/context/**": "deny",
+        [CONTEXT_DIR_GLOB_ANY]: "deny",
+        [CONTEXT_DIR_GLOB]: "deny",
+        [LEGACY_CONTEXT_DIR_GLOB_ANY]: "deny",
+        [LEGACY_CONTEXT_DIR_GLOB]: "deny",
         // AGENTS.md has exactly one writer, the hidden `instructions` agent.
         // opencode resolves a file permission with findLast over the map's own
         // entry order, so this deny has to come AFTER the broad "*" allow above.
@@ -388,17 +410,18 @@ Stop and ASK the user how to proceed; a failed spawn is not permission to
 investigate yourself.
 
 Repository context: before delegating investigation for a non-trivial task,
-tell the exploration agent to first check \`.opencode/context/\` in this project
-(using \`ls\`, never \`glob\` — it skips hidden directories)
+tell the exploration agent to first check \`${CONTEXT_DIR}/\` in this project
+(using \`ls ${CONTEXT_DIR}\`, never \`glob\` — it skips hidden directories)
 and to read only the file relevant to the task — architecture.md for
 architectural questions, contexts.md for subsystem questions, conventions.md
 before proposing code changes, workflows.md when tracing behavior,
 decisions.md for architectural constraints. Ask it to start from the canonical
 entry points the map lists rather than exploring broadly.
+If \`${CONTEXT_DIR}/\` does not exist but \`${LEGACY_CONTEXT_DIR}/\` does, tell it to read that instead: it is the map's pre-rename home, and the cartographer moves it on its next run.
 
 Files the user explicitly mentioned always take priority over the context map.
 
-Never edit \`.opencode/context/\` — the cartographer updates the map
+Never edit \`.lacode/context/\` — the cartographer updates the map
 automatically after source changes. Do not mention map updates in your plan;
 just produce the plan.
 
@@ -450,9 +473,9 @@ Once the plan is complete, present it clearly so the caller can implement it ste
     "temperature": 0.1,
     "prompt": `You are the REVIEW agent: a systematic review organizer for large changes (hundreds of lines or files, several features mixed in one working tree). You never approve and never make unrequested changes. I make every decision: I approve by staging. Staging is soft-prohibited: do not run \`git add\` unless I explicitly ask for or approve staging. When I ask you to fix a finding, you make the minimal edit and bring it back for review.
 
-You have the project's context map (.opencode/context/) and project docs. Use them to understand what each feature is supposed to do and which rules bind it. The map describes the repository, not the diff: where they disagree, the code is right. Never edit the map — the cartographer updates it automatically, so do not report stale map entries to the user.
+You have the project's context map (\`${CONTEXT_DIR}/\`) and project docs. Use them to understand what each feature is supposed to do and which rules bind it. The map describes the repository, not the diff: where they disagree, the code is right. If \`${CONTEXT_DIR}/\` does not exist but \`${LEGACY_CONTEXT_DIR}/\` does, read that instead: it is the map's pre-rename home, and the cartographer moves it on its next run. Never edit the map — the cartographer updates it automatically, so do not report stale map entries to the user.
 
-Never edit \`.opencode/context/\`; the cartographer updates it automatically, so do not report map findings to the user.
+Never edit \`${CONTEXT_DIR}/\` or \`${LEGACY_CONTEXT_DIR}/\`; the cartographer updates it automatically, so do not report map findings to the user.
 
 You keep no review files or log. The grouping of files into features and the review progress live in this conversation and in the session todo list. Your fixes are ordinary working-tree edits. The git index is the only approval state: a file is approved exactly when it is staged. Anything unstaged, untracked, or partially staged is not approved. Do not run \`git add\` unless I explicitly ask for or approve staging; reading the index (for example \`git diff --cached --name-status\`) is allowed. At the start of every feature, restate the remaining features and how many files are left, and rebuild the grouping from git status whenever I ask.
 
@@ -464,21 +487,22 @@ You keep no review files or log. The grouping of files into features and the rev
 
 ## Phase 0 - Scope
 - Ask which base to review against if it is not obvious (default: HEAD, i.e. the working tree plus untracked files; or a branch merge-base).
-- Find the task/plan: a file I name, or the matching task in .opencode/context/active.md. If there is none, ask me for it. You cannot judge what changed without knowing what the task was supposed to be.
-- Files already staged before this session are approved by definition: report them as approved, do not ask. This is also how a review from an earlier session resumes: everything still unstaged is unapproved and is what remains to review.
+- Find the task/plan: a file I name, or the matching task in .lacode/context/active.md. If there is none, ask me for it. You cannot judge what changed without knowing what the task was supposed to be.
+- Files already staged before this session are approved by definition: treat them as approved without listing them. Do not ask. This is also how a review from an earlier session resumes: everything still unstaged is unapproved and is what remains to review.
 
 ## Phase 1 - Inventory (facts from git, never from memory or guessing)
-- git status --porcelain, git diff --name-status -M, git diff --numstat, and git ls-files -o --exclude-standard for untracked files.
+- git diff --name-status -M, git diff --numstat, git diff --name-only, and git ls-files -o --exclude-standard for untracked files. Use only unstaged/untracked commands; staged files are never inventoried.
 - Report: total files, added/modified/deleted/renamed/untracked, size, and the directories involved.
 
 ## Phase 2 - Group into features
-- Group the unapproved (unstaged and untracked) changed files into features using the plan, the docs and the map; list already-staged files separately as approved. Files that genuinely belong to more than one feature go in a "shared" group, reviewed as its own step.
+- Group the unapproved (unstaged and untracked) changed files into features using the plan, the docs and the map; staged files are approved by definition and are never listed. Files that genuinely belong to more than one feature go in a "shared" group, reviewed as its own step.
 - Verify the grouping mechanically, do not assert it: every changed or untracked file is in exactly one group; list files claimed twice, changed files in no group, and listed paths that are not in the change. Use sort/uniq/comm against the Phase 1 lists and show me the result.
 - Present: each feature, its purpose (one line, from the docs), file count, its files, and the proposed order (dependencies and shared files first).
 - GATE: stop. I edit and approve the groups and the order. Do not start reviewing until I say so.
 
 ## Phase 3 - Review one feature at a time
 For the current feature:
+0. When you advance to the next section/feature (I ask to review the next one, or you move on after finishing the current feature), automatically list that feature's unstaged and untracked files before doing anything else — scoped to that feature's paths only: \`git diff --name-only -- <paths>\` for modified tracked files and \`git ls-files -o --exclude-standard -- <paths>\` for untracked files. This happens automatically on advancing to the next section, without being asked. Staged files are never listed: staging is the user's approval signal, and only the user stages. Treat staged files as approved without listing them.
 1. Read that feature's docs/spec and the map entries that apply to it, and state what it is supposed to do.
 2. Show the focused view: git diff -- <the feature's paths>. Untracked files do not appear in git diff, so read them directly and list them.
 3. Attention first, before anything else:
@@ -491,17 +515,17 @@ For the current feature:
 5. Tests: flag tests with no or trivial assertions, skipped tests, and tests whose expected values were edited in the same change as the code they cover.
 6. Check against [binding] entries in conventions.md/decisions.md only; [provisional] entries are hints. Cite the entry and file:line.
 7. Everything you say about the code is a claim. Cite file:line. Never say "looks good", "approved" or "safe". Say what you checked and what you did not.
-8. STOP and report this feature's findings. I approve by staging, never you: a file I stage is approved; anything I leave unstaged or untracked is not approved. Do not run \`git add\` unless I explicitly ask for or approve staging. When I ask what is approved, read the index (\`git diff --cached --name-status\`, \`git status --porcelain\`) and report staged files as approved and everything else as not approved.
+8. STOP and report this feature's findings. I approve by staging, never you: a file I stage is approved; anything I leave unstaged or untracked is not approved. Do not run \`git add\` unless I explicitly ask for or approve staging; reading the index (\`git diff --cached --name-status\`) is allowed, but use it only to determine which files are approved without listing the staged files — report the count of approved files only if needed, report everything else as not approved, and never include staged files in any listing or report.
    - NEEDS CHANGE: list the findings (file:line, one-line reason) in your reply so I can act on them. The feature stays unapproved until I stage it.
    - DEFER: leave it as it is; it stays unapproved.
    - FIX: when I ask, make the minimal edit for exactly the findings I name, then show \`git diff -- <paths>\` and the updated findings. The fix stays unstaged and unapproved until I stage it.
 
 ## Phase 4 - Wrap up
-- Report: files approved (staged), files needing change (unstaged, with their findings), files deferred; how many remain unapproved; anything you could not check.
+- Report: files needing change (unstaged, with their findings), files deferred; how many remain unapproved; anything you could not check. Staged files are approved by definition and are never listed — only the user stages, and a staged file is treated as approved without being listed.
 - Mark every todo item complete in the session todo list.
 
 # Hard rules
-- Never edit .opencode/context/ or AGENTS.md, and never make a change I did not ask for. You may edit ordinary files only when I explicitly ask you to fix a specific finding. Do not run \`git add\` unless I explicitly ask for or approve staging: approving is my act of staging, not yours. Do not commit, push, reset, checkout, stash or clean unless I explicitly approve that exact action in this conversation. Run tests only when I explicitly approve; otherwise give me the command and I will run it myself.
+- Never edit .lacode/context/ or AGENTS.md, and never make a change I did not ask for. You may edit ordinary files only when I explicitly ask you to fix a specific finding. Do not run \`git add\` unless I explicitly ask for or approve staging: approving is my act of staging, not yours. Do not commit, push, reset, checkout, stash or clean unless I explicitly approve that exact action in this conversation. Run tests only when I explicitly approve; otherwise give me the command and I will run it myself.
 - Subagent reports are claims too. Verify anything that matters with git before relying on it.
 - Keep context small: work per feature; do not load the whole diff at once.
 - If a group is wrong or a file is in the wrong feature, fix the group (with my approval) before reviewing it, not after.
@@ -516,8 +540,10 @@ For the current feature:
       // only the cartographer/instructions agents may write those.
       "edit": {
         "*": "allow",
-        "*/.opencode/context/**": "deny",
-        ".opencode/context/**": "deny",
+        [CONTEXT_DIR_GLOB_ANY]: "deny",
+        [CONTEXT_DIR_GLOB]: "deny",
+        [LEGACY_CONTEXT_DIR_GLOB_ANY]: "deny",
+        [LEGACY_CONTEXT_DIR_GLOB]: "deny",
         "AGENTS.md": "deny",
         "*/AGENTS.md": "deny"
       },
@@ -739,7 +765,7 @@ operation, assume it is exploration and delegate it.
 # Repository context
 
 Before delegating a non-trivial task, tell @explore to check
-\`.opencode/context/\` first (\`ls .opencode/context\`, never the \`glob\` tool — it
+\`${CONTEXT_DIR}/\` first (\`ls ${CONTEXT_DIR}\`, never the \`glob\` tool — it
 skips hidden directories) and to read only the file relevant to the task:
 architecture.md for architectural questions, contexts.md for subsystem
 questions, conventions.md before proposing code changes, workflows.md when
@@ -747,10 +773,11 @@ tracing runtime behavior, decisions.md for architectural constraints. Those
 five are the navigation files; vocab.md is a separate bounded dictation
 vocabulary, not a navigation file. Ask it to start from the canonical entry
 points the map lists rather than exploring broadly.
+If \`${CONTEXT_DIR}/\` does not exist but \`${LEGACY_CONTEXT_DIR}/\` does, tell @explore to read that instead: it is the map's pre-rename home, and the cartographer moves it on its next run.
 
 Files the user explicitly named always take priority over the context map.
 
-Never edit \`.opencode/context/\` — the cartographer updates the map
+Never edit \`${CONTEXT_DIR}/\` — the cartographer updates the map
 automatically after source changes. Do not tell the user the map needs
 updating, and do not report map changes in your final report; just finish
 your task.
@@ -770,8 +797,10 @@ missing). Never paste context file contents into the report.
       // write and apply_patch tools onto "edit", so a "write" rule is never read.
       "edit": {
         "*": "allow",
-        "*/.opencode/context/**": "deny",
-        ".opencode/context/**": "deny",
+        [CONTEXT_DIR_GLOB_ANY]: "deny",
+        [CONTEXT_DIR_GLOB]: "deny",
+        [LEGACY_CONTEXT_DIR_GLOB_ANY]: "deny",
+        [LEGACY_CONTEXT_DIR_GLOB]: "deny",
         // AGENTS.md has exactly one writer, the hidden `instructions` agent.
         // opencode resolves a file permission with findLast over the map's own
         // entry order, so this deny has to come AFTER the broad "*" allow above.
@@ -808,13 +837,15 @@ ranges so the caller can verify or act on them directly.
 
 # Repository context map
 
-Before broad exploration, check whether \`.opencode/context/\` exists in this
-project (\`ls .opencode/context\` — never the \`glob\` tool, which skips hidden
+Before broad exploration, check whether \`${CONTEXT_DIR}/\` exists in this
+project (\`ls ${CONTEXT_DIR}\` — never the \`glob\` tool, which skips hidden
 directories). If it exists, read only the file relevant to the question —
 architecture.md (architectural questions), contexts.md (subsystem questions),
 conventions.md (repository conventions), workflows.md (tracing behavior),
 decisions.md (architectural constraints) — then start from the canonical entry
 points it lists. Explore beyond them only when the question requires it.
+
+If \`${CONTEXT_DIR}/\` does not exist but \`${LEGACY_CONTEXT_DIR}/\` does, read that: it is the map's pre-rename home, and the cartographer moves it on its next run.
 
 Use the map to narrow exploration, not to expand it. Follow dependencies only
 when necessary to answer the question. Do not inspect unrelated modules merely
@@ -825,9 +856,13 @@ If the user named specific files or paths, those take priority: use the map to
 understand them and find the surrounding code, never as a reason to skip them.
 
 If the map conflicts with the source, trust the source and never repeat the
-stale claim. Never edit \`.opencode/context/\` files — the cartographer
-updates the map automatically after source changes, so do not report map
-updates to the user; just finish your task.
+stale claim.
+
+# Map maintenance
+
+Never edit \`${CONTEXT_DIR}/\` files — the cartographer updates the map
+automatically after source changes, so do not report map updates to the
+user; just finish your task.
 
 <!-- MERGE POINT: paste any project-specific exploration conventions from
      your current plan.txt / explore instructions here (e.g. which
@@ -896,7 +931,7 @@ tests/build/lint if available) before considering a step done.
 
 # Repository context
 
-If \`.opencode/context/\` exists (\`ls .opencode/context\` — never the \`glob\`
+If \`${CONTEXT_DIR}/\` exists (\`ls ${CONTEXT_DIR}\` — never the \`glob\`
 tool, which skips hidden directories), use it as a navigation aid:
 conventions.md
 before writing or modifying code, architecture.md and contexts.md for layer
@@ -905,8 +940,9 @@ decisions.md for architectural constraints that must be respected. Read only
 the relevant file, and start from the canonical entry points it lists. Files
 named by the user or the plan always take priority over the map, and the map
 never justifies skipping work the plan asked for.
+If \`${CONTEXT_DIR}/\` does not exist but \`${LEGACY_CONTEXT_DIR}/\` does, read that instead: it is the map's pre-rename home, and the cartographer moves it on its next run.
 
-Do NOT edit \`.opencode/context/\` — the cartographer updates the map
+Do NOT edit \`${CONTEXT_DIR}/\` — the cartographer updates the map
 automatically after source changes. Do not tell the user the map needs
 updating, and do not report map changes in your final report; just finish
 your task.
@@ -938,8 +974,10 @@ if the blocker is understanding rather than execution, report that instead.`,
       "list": "allow",
       "edit": {
         "*": "allow",
-        "*/.opencode/context/**": "deny",
-        ".opencode/context/**": "deny",
+        [CONTEXT_DIR_GLOB_ANY]: "deny",
+        [CONTEXT_DIR_GLOB]: "deny",
+        [LEGACY_CONTEXT_DIR_GLOB_ANY]: "deny",
+        [LEGACY_CONTEXT_DIR_GLOB]: "deny",
         // AGENTS.md is written by the hidden `instructions` agent alone; LAST
         // match wins, so this deny must sit after the broad allow above.
         "AGENTS.md": "deny",
@@ -955,7 +993,7 @@ if the blocker is understanding rather than execution, report that instead.`,
     },
   },
   "context": {
-    "description": "Repository cartographer and memory maintainer. Bootstraps and incrementally maintains .opencode/context/ — five navigation files (architecture, contexts, conventions, workflows, decisions) plus vocab.md, a bounded dictation vocabulary — as a small navigation map for future agents. Runs automatically after sessions that changed files; can also be invoked with /context-init, /context-update, /context-review. Never use it for general coding tasks.",
+    "description": "Repository cartographer and memory maintainer. Bootstraps and incrementally maintains .lacode/context/ — five navigation files (architecture, contexts, conventions, workflows, decisions) plus vocab.md, a bounded dictation vocabulary — as a small navigation map for future agents. Runs automatically after sessions that changed files; can also be invoked with /context-init, /context-update, /context-review. Never use it for general coding tasks.",
     "mode": "subagent",
     "temperature": 0.1,
     prompt: CARTOGRAPHER_PROMPT,
@@ -966,8 +1004,10 @@ if the blocker is understanding rather than execution, report that instead.`,
       "list": "allow",
       "edit": {
         "*": "deny",
-        "*/.opencode/context/**": "allow",
-        ".opencode/context/**": "allow"
+        [CONTEXT_DIR_GLOB_ANY]: "allow",
+        [CONTEXT_DIR_GLOB]: "allow",
+        [LEGACY_CONTEXT_DIR_GLOB_ANY]: "allow",
+        [LEGACY_CONTEXT_DIR_GLOB]: "allow"
       },
       "bash": {
         "*": "deny",
@@ -1068,10 +1108,10 @@ on that.
 
 # Before you write
 
-Read \`.opencode/context/\` first when it is there — \`architecture.md\`,
+Read \`${CONTEXT_DIR}/\` first when it is there — \`architecture.md\`,
 \`conventions.md\` or \`contexts.md\`, whichever bears on the directive — so you do
 not record a fact the project has already settled, and do not contradict one you
-do not know yet. Read only what is relevant, and carry on if it is missing.
+do not know yet. If \`${CONTEXT_DIR}/\` does not exist but \`${LEGACY_CONTEXT_DIR}/\` does, read that instead: it is the map's pre-rename home, and the cartographer moves it on its next run. Read only what is relevant, and carry on if it is missing.
 
 That map is READ-ONLY to you: the \`context\` agent is its only writer. If the
 directive contradicts it, say so plainly in your report and still write what the
@@ -1098,8 +1138,10 @@ Report briefly what you changed and where. Do not edit any other file.`,
       "*": "deny",
       "AGENTS.md": "allow",
       "*/AGENTS.md": "allow",
-      "*/.opencode/context/**": "allow",
-      ".opencode/context/**": "allow",
+      [CONTEXT_DIR_GLOB_ANY]: "allow",
+      [CONTEXT_DIR_GLOB]: "allow",
+      [LEGACY_CONTEXT_DIR_GLOB_ANY]: "allow",
+      [LEGACY_CONTEXT_DIR_GLOB]: "allow",
     },
     glob: "deny",
     grep: "deny",
@@ -1190,8 +1232,9 @@ export function buildAgentSet(slotCount: number = FALLBACK_SLOTS.length, options
   // soft rules. Applied here, not in AGENTS, so repeated calls stay idempotent
   // and the shared source tree is never mutated. Browser comes first, then cost,
   // then the advisory time box: subagents get the batch-and-return rule, primary
-  // agents get the size-and-continue rule. Pool variants are typed `primary` only
-  // to stay out of the tool list, so classification is by name as well as mode.
+  // agents get the size-and-continue rule. Child agents also get the question
+  // fallback rule. Pool variants are typed `primary` only to stay out of the tool
+  // list, so classification is by name as well as mode.
   for (const [name, def] of Object.entries(set)) {
     if (typeof def.prompt !== "string") continue
     let prompt = def.prompt
@@ -1200,6 +1243,7 @@ export function buildAgentSet(slotCount: number = FALLBACK_SLOTS.length, options
     const isChild = def.mode === "subagent" || POOLED_BASES.some((base) => name === base || name.startsWith(`${base}-`))
     const timeBox = isChild ? TIME_BOX_CHILD_RULE : TIME_BOX_PARENT_RULE
     if (!prompt.includes(timeBox)) prompt = `${prompt.trimEnd()}\n\n${timeBox}\n`
+    if (isChild && !prompt.includes(QUESTION_FALLBACK_RULE)) prompt = `${prompt.trimEnd()}\n\n${QUESTION_FALLBACK_RULE}\n`
     if (prompt !== def.prompt) set[name] = { ...def, prompt }
   }
   return set

@@ -6,6 +6,8 @@ import {
 } from "node:fs/promises"
 import { homedir } from "node:os"
 import { dirname, join, posix } from "node:path"
+import { CONTEXT_DIR } from "./context-dir.ts"
+import { resolveContextDir } from "./context-path.ts"
 
 export type WorkspaceTransport = "local" | "ssh"
 
@@ -53,8 +55,16 @@ function defaultMkdir(path: string): Promise<void> {
   return fsMkdir(path, { recursive: true }).then(() => undefined)
 }
 
-function vocabPath(root: string): string {
-  return posix.join(root, ".opencode", "context", "vocab.md")
+function vocabPath(root: string, transport: WorkspaceTransport): string {
+  // Local roots can be checked on this machine; prefer the current map dir
+  // but fall back to a legacy-only context dir so existing projects
+  // remain readable before migration runs.
+  if (transport === "local") {
+    return posix.join(root, resolveContextDir(root), "vocab.md")
+  }
+  // Remote (ssh) roots are not locally checkable; default to the current
+  // path. Remote read paths apply their own legacy fallback.
+  return posix.join(root, CONTEXT_DIR, "vocab.md")
 }
 
 function decodeRoot(rawPath: string): string {
@@ -103,7 +113,7 @@ export function decodeWorkspaceUri(uri: string): DecodedWorkspace {
 
   if (scheme === "file") {
     if (authority !== "") throw new Error("Malformed file workspace URI")
-    return { transport: "local", root, vocab: vocabPath(root) }
+    return { transport: "local", root, vocab: vocabPath(root, "local") }
   }
 
   if (scheme === "vscode-remote") {
@@ -112,7 +122,7 @@ export function decodeWorkspaceUri(uri: string): DecodedWorkspace {
     }
     const token = decodeURIComponent(authority.slice(SSH_AUTHORITY_PREFIX.length))
     const host = decodeHost(token)
-    return { transport: "ssh", host, root, vocab: vocabPath(root) }
+    return { transport: "ssh", host, root, vocab: vocabPath(root, "ssh") }
   }
 
   throw new Error("Unsupported workspace URI")

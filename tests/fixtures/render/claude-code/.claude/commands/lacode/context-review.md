@@ -1,5 +1,5 @@
 ---
-description: "Audit .opencode/context/ for staleness, contradictions, excess size, duplication, and missing entry points."
+description: "Audit .lacode/context/ for staleness, contradictions, excess size, duplication, and missing entry points."
 ---
 
 <!-- lacode:render target=claude-code schema=v1 -->
@@ -9,8 +9,9 @@ Run this with the `lacode-context` subagent; its system prompt contains the proc
 Context review.
 
 Follow the review procedure and entry schema in your system prompt. Everything
-outside `.opencode/context/` is read-only for this run. Do not modify source
+outside `.lacode/context/` is read-only for this run. Do not modify source
 code under any circumstances.
+If `.lacode/context/` does not exist but `.opencode/context/` does, read the legacy map as fallback (it is the pre-rename home; move it to `.lacode/context/` first if you need to fix entries).
 
 Audit the context files for:
 
@@ -34,5 +35,5 @@ Audit the context files for:
 - vocab.md — a single `# Vocabulary` heading, at most 40 terms, one `- term`
   per line, with no explanations, links, dates, or nested bullets
 
-Fix what you find in `.opencode/context/` only, then report: findings, fixes,
+Fix what you find in `.lacode/context/` only, then report: findings, fixes,
 and anything you could not verify.

@@ -30,9 +30,9 @@
 // `<home>/.config/opencode/remote.env`, read as a fallback for the `OC_*`
 // values when the environment does not provide them (the environment wins).
 
-import { readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { readEnvFile } from "../lib/env-file.ts"
 import { NOTIFY_CLOSE_ENV, NOTIFY_SESSION_ENV } from "../lib/notify.ts"
 import { exec, have } from "../lib/notify-adapter/exec.ts"
 import { closeCorrelationKey } from "../lib/notify-adapter/ids.ts"
@@ -50,7 +50,9 @@ import {
   safeTitle,
   wireCorrelationKey,
 } from "../lib/notify-adapter/text.ts"
-import type { LocalChannel, NotifyRequest, Result } from "../lib/notify-adapter/types.ts"
+import type { ExecSeam, LocalChannel, NotifyRequest, Result } from "../lib/notify-adapter/types.ts"
+import { CLIPBOARD_REQUEST_VERB, parseClipboardResponse } from "./clipboard.ts"
+import type { ClipboardFetchResult } from "./clipboard.ts"
 
 // The notification state directory and the safe-key rule live in lib/notify.ts
 // now: the plugin needs them too, and `src/plugins/*` may import `src/lib/*`
@@ -64,6 +66,7 @@ export { resetNotifyIdFdSupport, supportsNotifyIdFd } from "../lib/notify-adapte
 export { soundChannel } from "../lib/notify-adapter/sound.ts"
 export { isNotificationId, closeNotification, closeCorrelationKey } from "../lib/notify-adapter/ids.ts"
 export type { Urgency, Icon, Sound, NotifyRequest, Result, LocalChannel } from "../lib/notify-adapter/types.ts"
+export type { ClipboardFetchResult } from "./clipboard.ts"
 // The shared text/normalization/whitelist helpers moved into the adapter layer.
 // They are re-exported so every existing import from `dist/tunnel.js` keeps
 // working -- that published surface may not change. `safeText`,
@@ -97,29 +100,8 @@ export type TunnelConfig = {
  * (falling back to `homedir()`), so a caller can point resolution at a
  * different home, as the tests do.
  */
-const readNotifyEnvFile = (env: NodeJS.ProcessEnv = process.env): Record<string, string> => {
-  let text: string
-  try {
-    text = readFileSync(join(env.HOME || homedir(), ".config", "opencode", "remote.env"), "utf8")
-  } catch {
-    return {}
-  }
-  const values: Record<string, string> = {}
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim()
-    if (!line || line.startsWith("#")) continue
-    const body = line.startsWith("export ") ? line.slice("export ".length).trim() : line
-    const eq = body.indexOf("=")
-    if (eq <= 0) continue
-    const key = body.slice(0, eq).trim()
-    let value = body.slice(eq + 1).trim()
-    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
-      value = value.slice(1, -1)
-    }
-    if (key) values[key] = value
-  }
-  return values
-}
+const readNotifyEnvFile = (env: NodeJS.ProcessEnv = process.env): Record<string, string> =>
+  readEnvFile(join(env.HOME || homedir(), ".config", "opencode", "remote.env"))
 
 /**
  * Every value has a default so a caller that knows nothing still gets something
@@ -285,6 +267,12 @@ const CONTROL_OPTS = [
 ]
 
 /**
+ * The no-mux options a retry rides on: a dead master socket must not be
+ * retried on itself, so the second attempt opens a fresh connection.
+ */
+const NO_MUX_OPTS = ["-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ControlPersist=no"]
+
+/**
  * Which channel a local send would use here.
  *
  * Platform first, installed binaries second, never a guess, delegated to the
@@ -357,7 +345,7 @@ export function sendRemote(request: NotifyRequest, tunnel: TunnelConfig): Result
   const timeoutMs = actionable
     ? Math.max(tunnel.connectTimeoutMs + 2000, ACTION_WAIT_MS + 2000)
     : tunnel.connectTimeoutMs + 2000
-  const NO_MUX = ["-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ControlPersist=no"]
+  const NO_MUX = NO_MUX_OPTS
 
   const directNormal = [
     ...SSH_OPTS,
@@ -441,6 +429,121 @@ export function sendRemote(request: NotifyRequest, tunnel: TunnelConfig): Result
   if (first.timedOut) return first.result
   if (actionable) return first.result
   return deliver(legacyRetry).result
+}
+
+/** How long past the connect ceiling a clipboard fetch may wait for the image. */
+export const CLIPBOARD_WAIT_MS = 8000
+
+export type RequestRemoteClipboardDeps = {
+  /**
+   * The process seam the ssh hop runs through, the same shape `have` and the
+   * notification adapters take (`AdapterContext.exec`). Omit it and the real
+   * `exec` runs; a test injects a recording stub so no real ssh happens.
+   */
+  exec?: ExecSeam
+  /** The decoded size the stdout buffer is sized for; defaults to the 4 MiB image cap. */
+  maxBytes?: number
+}
+
+/**
+ * Ask the desktop for the clipboard image, over the same hop `sendRemote`
+ * uses. Sends the single `CLIPBOARD_REQUEST_VERB` argument and parses the
+ * one-line JSON the desktop answers with.
+ *
+ * Synchronous, mirroring `sendRemote`: the same key, the same direct
+ * (`user@host` with the mux options) vs legacy (`-p <port> user@localhost`)
+ * selection, the same one no-mux retry on a failed first attempt -- except a
+ * timeout is never retried, and a response that reached the receiver (a
+ * valid payload, `no-image`/`denied`/`too-large`, or a garbled one) is
+ * returned as-is rather than retried: the hop worked, so a second attempt
+ * could only re-ask the same question. Never throws.
+ */
+export function requestRemoteClipboard(tunnel: TunnelConfig, deps: RequestRemoteClipboardDeps = {}): ClipboardFetchResult {
+  try {
+    if (!tunnel.user) {
+      return { ok: false, code: "transport", detail: "OC_LOCAL_USER is unset; the desktop user for the tunnel is unknown" }
+    }
+    const execFn = deps.exec ?? exec
+    const maxBytes = deps.maxBytes !== undefined && Number.isFinite(deps.maxBytes) && deps.maxBytes > 0 ? deps.maxBytes : 4 * 1024 * 1024
+    const maxBuffer = Math.ceil((maxBytes * 4) / 3) + 65536
+    const connect = ["-o", `ConnectTimeout=${Math.max(1, Math.round(tunnel.connectTimeoutMs / 1000))}`]
+    const timeoutMs = tunnel.connectTimeoutMs + CLIPBOARD_WAIT_MS
+
+    const directNormal = [
+      ...SSH_OPTS,
+      ...CONTROL_OPTS,
+      ...connect,
+      "-i",
+      tunnel.key,
+      `${tunnel.user}@${tunnel.host}`,
+      "--",
+      CLIPBOARD_REQUEST_VERB,
+    ]
+    const directRetry = [
+      ...SSH_OPTS,
+      ...NO_MUX_OPTS,
+      ...connect,
+      "-i",
+      tunnel.key,
+      `${tunnel.user}@${tunnel.host}`,
+      "--",
+      CLIPBOARD_REQUEST_VERB,
+    ]
+    const legacyNormal = [
+      ...SSH_OPTS,
+      ...connect,
+      "-i",
+      tunnel.key,
+      "-p",
+      String(tunnel.port),
+      `${tunnel.user}@localhost`,
+      "--",
+      CLIPBOARD_REQUEST_VERB,
+    ]
+    const legacyRetry = [
+      ...SSH_OPTS,
+      ...NO_MUX_OPTS,
+      ...connect,
+      "-i",
+      tunnel.key,
+      "-p",
+      String(tunnel.port),
+      `${tunnel.user}@localhost`,
+      "--",
+      CLIPBOARD_REQUEST_VERB,
+    ]
+
+    // A spawnSync timeout reports as the exec-level detail "ETIMEDOUT" when the
+    // child never arrives; a dead master socket lingers and every fetch rides
+    // it -- don't retry. The decision must read that exec-level detail, not the
+    // stderr the child may have written before it timed out (mirroring
+    // sendRemote's deliver).
+    const deliver = (args: string[]): { result: ClipboardFetchResult; timedOut: boolean; hopOk: boolean } => {
+      const raw = execFn("ssh", args, { timeout: timeoutMs, maxBuffer })
+      if (raw.detail === "ETIMEDOUT") {
+        return { result: { ok: false, code: "transport", detail: raw.stderr || raw.detail }, timedOut: true, hopOk: false }
+      }
+      if (!raw.ok) {
+        return { result: { ok: false, code: "transport", detail: raw.stderr || raw.detail || "ssh failed" }, timedOut: false, hopOk: false }
+      }
+      // The hop reached the receiver: whatever came back, garbled or a
+      // well-formed refusal, is the answer -- parse it, never retry it.
+      return { result: parseClipboardResponse(raw.stdout), timedOut: false, hopOk: true }
+    }
+
+    if (tunnel.host) {
+      const first = deliver(directNormal)
+      if (first.result.ok || first.timedOut || first.hopOk) return first.result
+      // Only a failed hop (non-ok exit / spawn error) earns the one no-mux
+      // retry; a response that reached the receiver is returned as-is above.
+      return deliver(directRetry).result
+    }
+    const first = deliver(legacyNormal)
+    if (first.result.ok || first.timedOut || first.hopOk) return first.result
+    return deliver(legacyRetry).result
+  } catch (error) {
+    return { ok: false, code: "transport", detail: error instanceof Error ? error.message : String(error) }
+  }
 }
 
 /**

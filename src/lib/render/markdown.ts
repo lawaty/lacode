@@ -20,6 +20,7 @@ export function withFrontmatter(fm: Record<string, string>, body: string): strin
 }
 
 import { sanitizeTextForExternal, sanitizePromptForExternal } from "./sanitize.ts"
+import type { InstructionModel, MapMaintenance, RoleDef, PortableCommand } from "./types.ts"
 
 export function composeRoleDoc(role: RoleDef, targetId: string): string {
   const fm: Record<string, string> = {
@@ -40,17 +41,22 @@ export function composeCommandDoc(cmd: PortableCommand, targetId: string): strin
   return `${frontmatter}<!-- lacode:render target=${targetId} schema=v1 -->\n\n${preamble}\n\n${cmd.template}\n`;
 }
 
-export function composeInstructionsDoc(model: InstructionModel, targetId: string): string {
+export function composeInstructionsDoc(model: InstructionModel, targetId: string, mapMaintenance: MapMaintenance = "auto"): string {
   // Marker is the FIRST line, before the H1, since there is no frontmatter
   const markerLine = `<!-- lacode:render target=${targetId} schema=v1 -->`;
   const targetHeader = `# LaCode instructions for ${targetId}`;
 
-  // Emit prose sections in order: intro, map-check, one-writer, critique
-  const sectionIds = ["intro", "map-check", "one-writer", "critique"] as const;
+  const maintenanceBody = mapMaintenance === "delegate"
+    ? model.mapMaintenanceDelegate
+    : mapMaintenance === "inline"
+      ? model.mapMaintenanceInline
+      : model.mapMaintenanceAuto;
+
+  // Emit prose sections in order: intro, map-check, map-maintenance, critique
   const sections: { id: string; title: string; body: string }[] = [
     { id: "intro", title: "Intro", body: model.sections.find(s => s.id === "intro")?.body ?? "" },
     { id: "map-check", title: "Map Check", body: model.sections.find(s => s.id === "map-check")?.body ?? "" },
-    { id: "one-writer", title: "One Writer", body: model.sections.find(s => s.id === "one-writer")?.body ?? "" },
+    { id: "map-maintenance", title: "Map maintenance", body: maintenanceBody },
     { id: "critique", title: "Critique", body: model.sections.find(s => s.id === "critique")?.body ?? "" },
   ];
 

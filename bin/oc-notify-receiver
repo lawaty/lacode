@@ -66,6 +66,121 @@
 
 set -uo pipefail
 
+# ---------------------------------------------------------------------------
+# Clipboard-image verb (optional legacy receiver path).
+#
+# A remote host asks the desktop for its clipboard image by sending the single
+# word `clipboard-image` as the WHOLE SSH_ORIGINAL_COMMAND. That is checked here,
+# before any notification-field parsing, so the verb can never be mistaken for
+# a notification title. The answer is one line of JSON on stdout, the same
+# shape `lacode receive` / src/tunnel/clipboard.ts produce.
+#
+# Reading the clipboard is a privacy boundary: it is off unless the desktop
+# opts in with LACODE_RECEIVE_CLIPBOARD=1 in ~/.config/opencode/receive.env.
+# Every served outcome (denied, no-image, too-large, success) exits 0; only an
+# internal crash writes to stderr and exits non-zero. The notification path
+# below is untouched.
+# ---------------------------------------------------------------------------
+
+# Read one key from an env-style file: `KEY=value` or `export KEY=value`, with
+# surrounding whitespace, quotes and `#` comments stripped. Last occurrence
+# wins, matching src/lib/env-file.ts. A missing/unreadable file yields "".
+clipboard_env_get() {
+  local file="$1" wanted="$2" line body key value result="" first last
+  [[ -f "$file" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    if [[ "$line" == "export "* ]]; then
+      body="${line#export }"
+      body="${body#"${body%%[![:space:]]*}"}"
+    else
+      body="$line"
+    fi
+    [[ "$body" == *=* ]] || continue
+    key="${body%%=*}"
+    value="${body#*=}"
+    key="${key%"${key##*[![:space:]]}"}"
+    value="${value#"${value%%[![:space:]]*}"}"
+    value="${value%"${value##*[![:space:]]}"}"
+    if [[ ${#value} -ge 2 ]]; then
+      first="${value:0:1}"
+      last="${value: -1}"
+      if [[ ( "$first" == '"' && "$last" == '"' ) || ( "$first" == "'" && "$last" == "'" ) ]]; then
+        value="${value:1:${#value}-2}"
+      fi
+    fi
+    [[ "$key" == "$wanted" ]] && result="$value"
+  done < "$file"
+  printf '%s' "$result"
+}
+
+serve_clipboard_request() {
+  local knob_file="${HOME:-}/.config/opencode/receive.env"
+  local flag max_raw max=4194304 tmp size data
+  local -a candidates=() parts=()
+  local spec cmd found=0
+
+  flag="$(clipboard_env_get "$knob_file" LACODE_RECEIVE_CLIPBOARD)"
+  if [[ "$flag" != "1" ]]; then
+    printf '%s\n' '{"ok":false,"error":"denied"}'
+    exit 0
+  fi
+
+  max_raw="$(clipboard_env_get "$knob_file" LACODE_IMAGE_MAX_BYTES)"
+  if [[ "$max_raw" =~ ^[0-9]+$ ]] && (( max_raw > 0 )); then
+    max="$max_raw"
+  fi
+
+  tmp="$(mktemp "${TMPDIR:-/tmp}/lacode-clipboard.XXXXXX" 2>/dev/null)" || {
+    echo "oc-notify: clipboard-image: could not create a temporary file" >&2
+    exit 1
+  }
+  trap "rm -f -- \"$tmp\"" EXIT
+
+  # Wayland prefers wl-paste, X11 prefers xclip; each falls back to the other.
+  if [[ -n "${WAYLAND_DISPLAY:-}" || "${XDG_SESSION_TYPE:-}" == "wayland" ]]; then
+    candidates=("wl-paste|--type|image/png" "xclip|-selection|clipboard|-t|image/png|-o")
+  else
+    candidates=("xclip|-selection|clipboard|-t|image/png|-o" "wl-paste|--type|image/png")
+  fi
+
+  for spec in "${candidates[@]}"; do
+    IFS='|' read -r -a parts <<< "$spec"
+    cmd="${parts[0]}"
+    command -v "$cmd" >/dev/null 2>&1 || continue
+    : > "$tmp"
+    if "$cmd" "${parts[@]:1}" > "$tmp" 2>/dev/null && [[ -s "$tmp" ]]; then
+      found=1
+      break
+    fi
+  done
+
+  if [[ "$found" -ne 1 ]]; then
+    printf '%s\n' '{"ok":false,"error":"no-image"}'
+    exit 0
+  fi
+
+  size="$(wc -c < "$tmp" | tr -d '[:space:]')"
+  if (( size > max )); then
+    printf '{"ok":false,"error":"too-large","size":%s,"max":%s}\n' "$size" "$max"
+    exit 0
+  fi
+
+  if ! command -v base64 >/dev/null 2>&1; then
+    echo "oc-notify: clipboard-image: base64 is not installed" >&2
+    exit 1
+  fi
+  data="$(base64 "$tmp" | tr -d '\n')"
+  printf '{"ok":true,"size":%s,"data":"%s"}\n' "$size" "$data"
+  exit 0
+}
+
+if [[ "${SSH_ORIGINAL_COMMAND-}" == "clipboard-image" ]]; then
+  serve_clipboard_request
+fi
+
 # Split on newlines only: no word splitting, so a message full of spaces survives
 # intact, and no globbing, so a message full of `*` does too. The fields this
 # receiver does not use are ignored -- not merged, not executed.

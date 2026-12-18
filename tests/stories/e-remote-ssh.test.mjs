@@ -652,7 +652,12 @@ test("[US-14] a missing notify helper warns once and the plugin keeps working", 
   cpSync(join(ROOT, "presets"), join(installed, "presets"), { recursive: true })
   cpSync(join(ROOT, "package.json"), join(installed, "package.json"))
   mkdirSync(join(installed, "node_modules"))
+  // Mirror the declared runtime deps the copied src imports at top level.
+  // jsonc-parser is unscoped; @opencode-ai/sdk is scoped (and imported by
+  // question-guard.ts -> notify.ts), so create the scope dir first.
   symlinkSync(join(ROOT, "node_modules", "jsonc-parser"), join(installed, "node_modules", "jsonc-parser"), "dir")
+  mkdirSync(join(installed, "node_modules", "@opencode-ai"), { recursive: true })
+  symlinkSync(join(ROOT, "node_modules", "@opencode-ai", "sdk"), join(installed, "node_modules", "@opencode-ai", "sdk"), "dir")
   assert.ok(!existsSync(join(installed, "bin", "oc-notify")), "control: the published files list has no oc-notify")
   assert.ok(!existsSync(join(installed, "dist", "lacode.js")), "control: this fixture has no built CLI either")
 

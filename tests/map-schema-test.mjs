@@ -427,7 +427,7 @@ test("vocab: more than 40 terms is rejected", () => {
 
 test("ensureVocabFile creates then is idempotent", () => {
   const root = scratch("vocab-ensure-")
-  const map = join(root, ".opencode", "context")
+  const map = join(root, ".lacode", "context")
   assert.equal(ensureVocabFile(map), true)
   assert.equal(readFileSync(join(map, "vocab.md"), "utf8"), VOCAB_TEMPLATE)
   assert.equal(ensureVocabFile(map), false)

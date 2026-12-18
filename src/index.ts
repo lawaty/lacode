@@ -93,8 +93,6 @@ import { applyYoloPermissions } from "./lib/yolo-permissions.ts"
 import { agentPoolHooks } from "./plugins/agent-pool.ts"
 import { contextAutoUpdateHooks } from "./plugins/context-autoupdate.ts"
 import { feedbackHooks } from "./plugins/feedback.ts"
-import type { ImagePasteOptions } from "./plugins/image-paste.ts"
-import { imagePasteHooks } from "./plugins/image-paste.ts"
 import { modesHooks } from "./plugins/modes.ts"
 import { scrubSlotNames } from "./lib/prompt-guard.ts"
 import { notifyHooks } from "./plugins/notify.ts"
@@ -120,7 +118,6 @@ export type LacodeOptions = {
   feedbackHint?: boolean
   promptCritique?: boolean
   yolo?: boolean
-  imagePaste?: ImagePasteOptions
   timeline?: { enabled?: boolean; intervalMs?: number; maxEntries?: number; retryMs?: number; maxBackoffMs?: number } | false
   contextAutoUpdate?: boolean
   [key: string]: unknown
@@ -193,7 +190,6 @@ const LaCode = (async (input: PluginInput, options?: PluginOptions) => {
   // Load-time, not per-request: the fetch swap must be in place before the first
   // provider call, so it runs with the other factories rather than from a hook.
   const compat = (await settled("provider-compat", () => providerCompatHooks(input))) ?? inertHooks
-  const imagepaste = (await settled("image-paste", () => imagePasteHooks(input, opts.imagePaste as PluginOptions | undefined))) ?? inertHooks
   const timeline = (await settled("timeline", () => timelineHooks(input, options))) ?? inertHooks
   const modes = (await settled("modes", () => modesHooks(input, options))) ?? inertHooks
 
@@ -276,7 +272,6 @@ const LaCode = (async (input: PluginInput, options?: PluginOptions) => {
     "tool.execute.after": pool["tool.execute.after"],
     tool: { ...(pool.tool ?? {}), ...(timeline.tool ?? {}) },
     "permission.ask": modes["permission.ask"],
-    "command.execute.before": imagepaste["command.execute.before"],
     dispose: async () => {
       await pool.dispose?.()
       await autoupdate.dispose?.()
@@ -285,7 +280,6 @@ const LaCode = (async (input: PluginInput, options?: PluginOptions) => {
       await feedback.dispose?.()
       await omniroute.dispose?.()
       await compat.dispose?.()
-      await imagepaste.dispose?.()
       await timeline.dispose?.()
       await modes.dispose?.()
     },

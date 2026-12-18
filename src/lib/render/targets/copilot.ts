@@ -30,8 +30,9 @@ export const copilot: RenderTarget = {
       policy: "marker-gated",
     },
   ],
+  mapMaintenance: "inline",
   compose(model) {
-    const full = composeInstructionsDoc(model, "copilot")
+    const full = composeInstructionsDoc(model, "copilot", "inline")
     const rest = full.split("\n").slice(1).join("\n")
     const scoped = withFrontmatter({ applyTo: "**" }, marker("copilot") + "\n" + rest)
     return [

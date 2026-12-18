@@ -214,7 +214,7 @@ test("default readFile degrades to null on missing files", async () => {
   assert.deepEqual(out, ["xyzproj"])
 })
 
-// --- .opencode/context/vocab.md precedence ---------------------------------
+// --- .lacode/context/vocab.md precedence ---------------------------------
 
 test("vocab.md terms win and manifests are ignored", async () => {
   const files = {
@@ -292,6 +292,26 @@ test("vocab.md terms keep slashes and scopes as written", async () => {
   assert.deepEqual(out, ["github.com/acme/tool", "@scope/pkg", "verbatim"])
 })
 
+
+test("legacy-only .opencode/context vocab.md is read when .lacode/context is absent", async () => {
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const root = mkdtempSync(join(tmpdir(), "lacode-vocab-legacy-"))
+  try {
+    mkdirSync(join(root, ".opencode", "context"), { recursive: true })
+    writeFileSync(join(root, ".opencode", "context", "vocab.md"), ["# Vocabulary", "- Kubernetes", "- Terraform"].join("\n"))
+    // A manifest exists too; curated legacy vocab must still win.
+    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "ignored", dependencies: { react: "1" } }))
+
+    const out = await deriveProjectVocabulary({ root })
+    // Curated legacy vocab wins over manifest fallback.
+    assert.deepEqual(out, ["Kubernetes", "Terraform", root.split(/[\\/]/).pop()])
+    assert.ok(!out.includes("react"), "manifest terms must not leak when legacy vocab exists")
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
 test("parseVocabMd keeps terms verbatim and ignores non-bullets", async () => {
   const text = ["# Heading", "- github.com/acme/tool", "- @scope/pkg", "plain prose", "- `Quoted`"].join("\n")
   assert.deepEqual(parseVocabMd(text, 40), ["github.com/acme/tool", "@scope/pkg", "Quoted"])

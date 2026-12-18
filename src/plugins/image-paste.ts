@@ -5,16 +5,22 @@ import { globSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync 
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
 import { readClipboardImage } from "../lib/clipboard.ts"
+import { isRemote, requestRemoteClipboard, resolveTunnel } from "../tunnel/index.ts"
+import type { ClipboardFetchResult } from "../tunnel/clipboard.ts"
 
 export type ImagePasteOptions = {
   enabled?: boolean
   maxBytes?: number
   maxImages?: number
   dir?: string
+  remoteClipboard?: boolean
 }
 
 export type ImagePasteDeps = {
   readClipboard?: () => Promise<Buffer | null>
+  readRemoteClipboard?: () => Promise<ClipboardFetchResult> | ClipboardFetchResult
+  isRemote?: () => boolean
+  resolveTunnel?: () => { user: string }
 }
 
 const DEFAULT_MAX_BYTES = 4 * 1024 * 1024
@@ -32,6 +38,22 @@ function resolveMaxImages(opts: ImagePasteOptions): number {
   if (typeof opts.maxImages === "number" && Number.isFinite(opts.maxImages)) return opts.maxImages
   const parsed = Number.parseInt(process.env.LACODE_IMAGE_MAX_IMAGES ?? "", 10)
   return Number.isNaN(parsed) ? DEFAULT_MAX_IMAGES : parsed
+}
+
+function resolveRemoteClipboard(opts: ImagePasteOptions): boolean {
+  if (typeof opts.remoteClipboard === "boolean") return opts.remoteClipboard
+  const raw = process.env.LACODE_IMAGE_REMOTE_CLIPBOARD
+  if (raw === "0" || raw === "false") return false
+  return true
+}
+
+const NO_TUNNEL_CODE = "no-tunnel"
+const NO_TUNNEL_MESSAGE = "remote clipboard unavailable: run lacode tunnel setup (docs/TUNNEL.md)"
+
+/** Shorten a transport detail for a toast; the full text still goes to the log. */
+function truncateDetail(detail: string): string {
+  const oneLine = detail.replace(/\s+/g, " ").trim()
+  return oneLine.length > 120 ? `${oneLine.slice(0, 117)}…` : oneLine
 }
 
 type ImageKind = {
@@ -150,11 +172,60 @@ export async function imagePasteHooks(
     const maxImages = resolveMaxImages(opts)
     const dir = opts.dir ?? process.env.LACODE_IMAGE_DIR ?? join(homedir(), ".local/share/opencode/lacode/images")
     const readClipboard = (deps ?? {}).readClipboard ?? readClipboardImage
+    const remoteClipboardEnabled = resolveRemoteClipboard(opts)
+    const isRemoteFn = (deps ?? {}).isRemote ?? (() => isRemote())
+    const resolveTunnelFn = (deps ?? {}).resolveTunnel ?? (() => resolveTunnel())
+    const readRemoteClipboard =
+      (deps ?? {}).readRemoteClipboard ??
+      ((): ClipboardFetchResult => {
+        const tunnel = resolveTunnelFn()
+        if (!tunnel.user) return { ok: false, code: NO_TUNNEL_CODE, detail: "OC_LOCAL_USER is unset" }
+        return requestRemoteClipboard(resolveTunnel())
+      })
     return {
       "command.execute.before": async (cmd, output) => {
         try {
           if (cmd.command === "image-in-cb") {
-            const bytes = await readClipboard()
+            let bytes: Buffer | null
+            if (remoteClipboardEnabled && isRemoteFn()) {
+              let result: ClipboardFetchResult
+              try {
+                result = await readRemoteClipboard()
+              } catch (error) {
+                const detail = error instanceof Error ? error.message : String(error)
+                warn(input, `remote clipboard unavailable: ${detail}`)
+                await toast(input, `remote clipboard unavailable: ${truncateDetail(detail)}`)
+                return
+              }
+              if (!result.ok) {
+                // A remote failure never falls back to the local clipboard:
+                // on a remote host that is the wrong keyboard anyway.
+                if (result.code === "no-image") {
+                  const message = "No image on the desktop clipboard"
+                  warn(input, message)
+                  await toast(input, message)
+                } else if (result.code === "denied") {
+                  const message = "remote clipboard is disabled on the desktop — see docs/TUNNEL.md"
+                  warn(input, result.detail ? `${message}: ${result.detail}` : message)
+                  await toast(input, message)
+                } else if (result.code === "too-large") {
+                  const message = "image too large on the desktop clipboard"
+                  warn(input, result.detail ? `${message}: ${result.detail}` : message)
+                  await toast(input, message)
+                } else if (result.code === NO_TUNNEL_CODE) {
+                  warn(input, result.detail ? `${NO_TUNNEL_MESSAGE}: ${result.detail}` : NO_TUNNEL_MESSAGE)
+                  await toast(input, NO_TUNNEL_MESSAGE)
+                } else {
+                  const detail = result.detail ?? result.code
+                  warn(input, `remote clipboard unavailable: ${detail}`)
+                  await toast(input, `remote clipboard unavailable: ${truncateDetail(detail)}`)
+                }
+                return
+              }
+              bytes = result.bytes
+            } else {
+              bytes = await readClipboard()
+            }
             if (bytes === null) {
               warn(input, "No image on the clipboard")
               await toast(input, "No image on the clipboard")

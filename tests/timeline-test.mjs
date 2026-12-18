@@ -363,7 +363,7 @@ test("isSideMaintenanceTask is false when the project owns tooling", () => {
 
 test("isSideMaintenanceTask ignores normal relative project paths", () => {
   assert.equal(
-    tl.isSideMaintenanceTask({ prompt: "edit src/lib/foo.ts, write tmp/out.txt, read .opencode/context/conventions.md" }, "/home/lawaty/Projects/fahemmacro/brain", false),
+    tl.isSideMaintenanceTask({ prompt: "edit src/lib/foo.ts, write tmp/out.txt, read .lacode/context/conventions.md" }, "/home/lawaty/Projects/fahemmacro/brain", false),
     false,
   )
 })

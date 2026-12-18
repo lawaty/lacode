@@ -9,7 +9,7 @@ import { rewriteTranscript } from "../src/lib/vocab-rewrite.ts"
 const ENTRY = {
   transport: "local",
   root: "/work/proj",
-  vocab: "/work/proj/.opencode/context/vocab.md",
+  vocab: "/work/proj/.lacode/context/vocab.md",
   title: "proj",
   source: "open",
 }

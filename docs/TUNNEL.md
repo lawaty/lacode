@@ -100,6 +100,79 @@ action support in this adapter set — so macOS and Windows desktops get plain
 non-actionable notices, and the answer there still has to be given in the
 terminal.
 
+## The clipboard hop
+
+Pasting a screenshot on a remote host has no local clipboard to read — the
+keyboard and clipboard belong to the desktop. opencode's native paste (Ctrl+Shift+V
+/ Ctrl+V) spawns `wl-paste -t image/png` or `xclip` on the remote host, where
+neither tool can see the desktop clipboard. lacode's TUI PATH shim installs tiny
+wrappers ahead of the real binaries: for an image request they ask the desktop
+for its clipboard image over the existing ssh connection, and for everything
+else they delegate to the real tool unchanged. The answer rides down the forced
+command's stdout exactly as a permission answer does (see
+[The way back](#the-way-back)). No new port, listener, key, daemon or forward is
+involved.
+
+**One verb, as the whole command.** The request is the reserved word
+`clipboard-image` sent as the entire `SSH_ORIGINAL_COMMAND` — not a newline
+payload, so it cannot be mistaken for a notification. `lacode receive` checks
+for that verb before it parses any notification fields and answers with a
+single JSON line on stdout; the remote reads that one line and stops. The
+request carries no arguments beyond the verb: the desktop never reads a path
+from it, and the only thing asked for is "your clipboard image, if you allow
+it".
+
+**Request and response.** The response is one line of JSON with no trailing
+newline:
+
+```
+{"ok":true,"size":N,"data":"<base64>"}
+{"ok":false,"error":"no-image|too-large|denied"}
+```
+
+On success `size` is the byte count and `data` is the canonical base64 of the
+image bytes; the remote checks that the base64 decodes to exactly `size` bytes
+before attaching the image. On failure `error` is one of `no-image` (nothing on
+the clipboard), `too-large` (over the cap) or `denied` (the desktop has not
+opted in). A garbled, multi-line, truncated or size-mismatched response is a
+transport failure. A remote failure never falls back to the remote host's own
+clipboard — on a remote host that is the wrong keyboard anyway — and shows a
+toast naming the cause: no image, desktop disabled, missing tunnel setup, or a
+transport failure.
+
+**Opt-in on the desktop.** Reading a clipboard is a privacy boundary, so it is
+off by default. The desktop serves an image only when
+`~/.config/opencode/receive.env` contains:
+
+```
+LACODE_RECEIVE_CLIPBOARD=1
+```
+
+Anything else — the file absent, the variable unset, or any value other than
+exactly `1` — is `denied` without the clipboard ever being touched. The same
+file can cap the image with `LACODE_IMAGE_MAX_BYTES` (bytes); when it is absent
+or not a positive number the cap is 4 MiB. The desktop response cap is
+`LACODE_IMAGE_MAX_BYTES` (default 4 MiB); the wrapper only serves image
+requests, and no arbitrary file path is ever read.
+
+**On the remote side** the shim is on by default. Set
+`LACODE_IMAGE_REMOTE_CLIPBOARD=0` (or `false`) in the environment to turn it
+off; with the shim off, opencode's native paste reads the local clipboard as
+usual.
+
+**Version skew.** A desktop running an older `lacode receive` does not know the
+verb: it treats `clipboard-image` as a notification title and raises a harmless
+popup titled `clipboard-image`, then returns no usable answer. The remote sees
+a transport failure and shows a toast; nothing is attached and nothing breaks.
+Upgrade the desktop to serve clipboard requests.
+
+**Security.** The key holder can read the desktop's clipboard image — and
+nothing else — and only while the desktop has opted in. The image is size-capped
+on both ends, and the request cannot name a file path or any other data. This
+uses the same dedicated key and the same `restrict,command="lacode receive"`
+line as notifications: no new ports, daemons or forwardings, and no shell, PTY
+or forwarding granted to the key.
+
 ## Setting it up
 
 Once, on the **remote host** (where opencode runs):
@@ -128,6 +201,16 @@ restrict,command="lacode receive" ssh-ed25519 AAAA… lacode-notify
 forwarding. The key can do exactly one thing — hand one notification to
 `lacode receive` — and nothing else. Use the absolute path to `lacode` if it is
 not on the forced command's `PATH`.
+
+To let a remote native paste fetch the desktop clipboard image through the TUI
+shim, opt in on the **desktop** by creating `~/.config/opencode/receive.env` with:
+
+```
+LACODE_RECEIVE_CLIPBOARD=1
+```
+
+It is off unless that variable is exactly `1`; see
+[The clipboard hop](#the-clipboard-hop) for the cap and the security note.
 
 ## Sending
 

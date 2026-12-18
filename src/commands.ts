@@ -20,6 +20,8 @@
 
 import { AGENT_INSTRUCTIONS_COMMAND, AGENT_INSTRUCTIONS_WRITER } from "./lib/agent-instructions.ts"
 import { USER_MODELS_TXT, MAX_WEIGHT } from "./lib/pool.ts"
+import { CONTEXT_DIR, LEGACY_CONTEXT_DIR } from "./lib/context-dir.ts"
+import { pauseLedgerPath } from "./lib/pause.ts"
 
 export type CommandDef = {
   template: string
@@ -32,14 +34,16 @@ export type CommandDef = {
 export const COMMANDS: Record<string, CommandDef> = {
   "context-init": {
     description:
-      "Bootstrap the repository context map (.opencode/context/) via the context agent.",
+      `Bootstrap the repository context map (${CONTEXT_DIR}/) via the context agent.`,
     agent: "context",
     subtask: true,
     template: `Bootstrap the repository context map.
 
-If \`.opencode/context/\` already exists, do NOT start over — verify and refresh
+If \`${CONTEXT_DIR}/\` already exists, do NOT start over — verify and refresh
 it in place (correct stale entries, fill gaps) using the review procedure in
 your system prompt.
+
+If \`${CONTEXT_DIR}/\` does not exist but \`${LEGACY_CONTEXT_DIR}/\` does, move the legacy map there first (the map was renamed, not lost) and treat this as an incremental update of the moved map — preserve and re-verify its entries rather than starting over.
 
 Otherwise follow the bootstrap procedure in your system prompt: progressive
 exploration (README → existing docs → manifests → top-level structure → build
@@ -60,7 +64,7 @@ anything that contradicts the code or existing docs.`,
 
   "context-update": {
     description:
-      "Incrementally update .opencode/context/ after recent work via the context agent.",
+      `Incrementally update ${CONTEXT_DIR}/ after recent work via the context agent.`,
     agent: "context",
     subtask: true,
     template: `Incremental context update.
@@ -71,6 +75,8 @@ If no focus was given, establish the recent work yourself (git status, git
 diff, git log) and start from those changed files plus their immediate
 architectural neighborhood.
 
+If \`${CONTEXT_DIR}/\` does not exist but \`${LEGACY_CONTEXT_DIR}/\` does, move the legacy map there first (the map was renamed, not lost) and treat this as an incremental update of the moved map.
+
 Follow the incremental-update procedure in your system prompt: update a
 navigation context file only if this work introduced or revealed information that will
 materially help future agents — a new boundary or module, a new or moved
@@ -78,7 +84,7 @@ canonical entry point, a changed workflow, a new convention, an architectural
 decision, a new dependency between subsystems, a renamed or moved subsystem,
 or an invariant not yet recorded.
 
-Also ensure \`.opencode/context/vocab.md\` exists; create it if missing, and refresh it only when project terminology or names changed (keep it within the 40-term \`- term\` cap) — do not touch it for unrelated code edits. Do not edit documentation just because source files changed. No
+Also ensure \`${CONTEXT_DIR}/vocab.md\` exists; create it if missing, and refresh it only when project terminology or names changed (keep it within the 40-term \`- term\` cap) — do not touch it for unrelated code edits. Do not edit documentation just because source files changed. No
 timestamp-only edits. If nothing material changed and vocab is already current, make no edits and report
 "no update needed".
 
@@ -89,14 +95,15 @@ before adding.`,
 
   "context-review": {
     description:
-      "Audit .opencode/context/ for staleness, contradictions, excess size, duplication, and missing entry points.",
+      `Audit ${CONTEXT_DIR}/ for staleness, contradictions, excess size, duplication, and missing entry points.`,
     agent: "context",
     subtask: true,
     template: `Context review.
 
 Follow the review procedure and entry schema in your system prompt. Everything
-outside \`.opencode/context/\` is read-only for this run. Do not modify source
+outside \`${CONTEXT_DIR}/\` is read-only for this run. Do not modify source
 code under any circumstances.
+If \`${CONTEXT_DIR}/\` does not exist but \`${LEGACY_CONTEXT_DIR}/\` does, read the legacy map as fallback (it is the pre-rename home; move it to \`${CONTEXT_DIR}/\` first if you need to fix entries).
 
 Audit the context files for:
 
@@ -120,7 +127,7 @@ Audit the context files for:
 - vocab.md — a single \`# Vocabulary\` heading, at most 40 terms, one \`- term\`
   per line, with no explanations, links, dates, or nested bullets
 
-Fix what you find in \`.opencode/context/\` only, then report: findings, fixes,
+Fix what you find in \`${CONTEXT_DIR}/\` only, then report: findings, fixes,
 and anything you could not verify.`,
   },
 
@@ -226,15 +233,30 @@ Report the tool's output as it came back, then add one short line naming what ch
     template: "Call the `timeline_reprocess` tool exactly once with no arguments. Then reply with only its output.",
   },
 
-  "image-in-cb": {
-    description:
-      "Attach the clipboard image to this message — macOS needs pngpaste, Linux needs wl-paste or xclip.",
-    template: "$ARGUMENTS",
+  "paused": {
+    description: "List paused sub-agent tasks from the pause ledger.",
+    template: `List paused sub-agent tasks from the LaCode pause ledger at \`${pauseLedgerPath()}\`.
+
+Read that file (JSON Lines). Each line is a JSON object with fields: taskID, childSessionID, parentSessionID, callID, agent, prompt, cause, interruptedAt, resumedAt, handoffPath. Report every record that has no \`resumedAt\`, newest first by \`interruptedAt\`, showing taskID, childSessionID, agent, cause, a human-readable interruptedAt time, and \`handoffPath\` if present (where the activity snapshot is, so a fresh sub-agent can start from it), plus how to resume (\`/resume <taskID>\` to continue it, or \`/resume <taskID> <new instructions>\` to redirect a paused sub-agent with new instructions). Do not spawn a subagent and do not edit the pool or the ledger. If the file is missing or no records are unresumed, say there are no paused subagents.
+
+$ARGUMENTS`,
   },
 
-  "image": {
-    description: "Attach one or more image files to this message",
-    template: "$ARGUMENTS",
+  "resume": {
+    description:
+      "Resume a paused sub-agent task by task_id, keeping its context; accepts optional new instructions after the task_id to redirect it.",
+    template: `Resume a paused sub-agent task. Read the pause ledger at \`${pauseLedgerPath()}\` (JSON Lines).
+
+The arguments are \`<task_id> [new instructions...]\`: the first token is the task_id, and any remaining text after it is the user's new instructions for that sub-agent.
+
+$ARGUMENTS
+
+If a task_id is given above, use the first token as \`task_id\` and the record's agent (if present) as \`subagent_type\`. First check the ledger record for that task_id:
+- If a record exists and it already has \`resumedAt\` set, tell the user it was already resumed (show the resumedAt time) and ask before re-spawning; do not spawn unless the user explicitly confirms.
+- If a record exists with no \`resumedAt\` (or no record exists for that task_id but the user still gave a task_id), proceed to resume by calling the \`task\` tool with that \`task_id\` (same session, full context). If the user supplied new instructions after the task_id, use those as the prompt to the sub-agent: "The user has new instructions for you: <instructions>. Continue from where you were interrupted with your existing context." If none were supplied, prompt it: "Continue from where you were interrupted. The previous run was stopped by the user; preserve your existing context and finish the task." Do not spawn a fresh task when a task_id is given.
+- If the given task_id has no ledger record, say so and do not spawn.
+
+If no task_id is given above, do not guess: read the pause ledger, list the unresumed records briefly and ask the user which task_id to resume.`,
   },
 }
 

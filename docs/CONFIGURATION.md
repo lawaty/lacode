@@ -160,11 +160,11 @@ hosts and the transcript never crosses to one.
 
 The workspace map is `~/.config/lacode/workspaces.json`: a normalized window
 title maps to a local or SSH workspace and its vocabulary path
-(`<root>/.opencode/context/vocab.md`). `lacode workspaces sync` builds it from
-open VS Code windows plus unambiguous recent folders; duplicate displays are
-flagged as ambiguous instead of guessed, and unknown or ambiguous titles are
-reported through a notification. Manual entries are preserved across syncs and
-can clear an ambiguity.
+(`<root>/.lacode/context/vocab.md`, with a legacy `.opencode/context/vocab.md`
+fallback). `lacode workspaces sync` builds it from open VS Code windows plus
+unambiguous recent folders; duplicate displays are flagged as ambiguous instead
+of guessed, and unknown or ambiguous titles are reported through a notification.
+Manual entries are preserved across syncs and can clear an ambiguity.
 
 Local workspaces load terms from `vocab.md`, falling back to project manifests
 when it is absent, empty or malformed. SSH workspaces read a local

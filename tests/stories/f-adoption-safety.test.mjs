@@ -226,7 +226,12 @@ test("[US-15] the published package loads and runs from inside node_modules, whe
   mkdirSync(pkgDir, { recursive: true })
   copyPublishedFiles(pkgDir)
   mkdirSync(join(dir, "node_modules", "@opencode-ai"), { recursive: true })
+  // Runtime deps the package declares (and the host install provides) must be
+  // resolvable from the installed location, the same way a real npm install
+  // would lay them out. The SDK is a declared dependency (externalized by the
+  // build), so the consumer resolves it from node_modules at runtime.
   symlinkSync(join(ROOT, "node_modules", "@opencode-ai", "plugin"), join(dir, "node_modules", "@opencode-ai", "plugin"), "dir")
+  symlinkSync(join(ROOT, "node_modules", "@opencode-ai", "sdk"), join(dir, "node_modules", "@opencode-ai", "sdk"), "dir")
   symlinkSync(join(ROOT, "node_modules", "jsonc-parser"), join(dir, "node_modules", "jsonc-parser"), "dir")
 
   // A consumer importing the package BY NAME, the way a plugin host does.

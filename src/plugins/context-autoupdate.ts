@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import * as path from "node:path"
 import type { Hooks, PluginOptions } from "@opencode-ai/plugin"
@@ -6,10 +6,11 @@ import * as pool from "../lib/pool.ts"
 import { auditMap, formatViolations, maintainMap } from "../lib/map-schema.ts"
 import { verifyWriterRule } from "../lib/writer-rule.ts"
 import { isInternalTitle } from "../lib/timeline.ts"
+import { CONTEXT_DIR as CONTEXT_DIR_PATH, LEGACY_CONTEXT_DIR as LEGACY_CONTEXT_DIR_PATH } from "../lib/context-dir.ts"
 
-// Auto-maintains .opencode/context/ in every project.
+// Auto-maintains the repository context map in every project.
 //
-// Trigger: a root session goes idle AND files outside .opencode/context/ were
+// Trigger: a root session goes idle AND files outside the context map were
 // edited since the last run. v1.18.34 has no "repo opened" or
 // "session.completed" event, so this approximates the requested lifecycle:
 // bootstrap when the map is missing, incremental update when it exists.
@@ -20,7 +21,7 @@ import { isInternalTitle } from "../lib/timeline.ts"
 // opencode's auto-discovery finds it in the working tree.
 
 const SERVICE = "context-autoupdate"
-const CONTEXT_DIR = path.join(".opencode", "context")
+const CONTEXT_DIR = CONTEXT_DIR_PATH
 const COOLDOWN_MS = 10 * 60 * 1000
 const OWNED_TTL_MS = 20 * 60 * 1000
 const MAX_FILES_LISTED = 25
@@ -72,6 +73,28 @@ const NO_BULK_READS = [
   "that PRODUCES or CONSUMES them instead. If a payload must be sampled, use",
   "`head -c 2000` or `wc -c` — never `cat` or a bare `grep -r` across one.",
 ].join(" ")
+
+export function migrateLegacyContextDir(root: string): void {
+  try {
+    const next = path.join(root, CONTEXT_DIR_PATH)
+    const legacy = path.join(root, LEGACY_CONTEXT_DIR_PATH)
+    if (!existsSync(legacy) || existsSync(next)) return
+    mkdirSync(path.dirname(next), { recursive: true })
+    try {
+      renameSync(legacy, next)
+    } catch {
+      // cross-device: copy each file entry into next, then remove legacy
+      const tmp = `${next}.migrating-${process.pid}-${Date.now()}`
+      cpSync(legacy, tmp, { recursive: true })
+      if (!existsSync(tmp)) return
+      renameSync(tmp, next)
+      if (!existsSync(next)) return
+      rmSync(legacy, { recursive: true, force: true })
+    }
+  } catch {
+    // never block hook install; leave whatever exists in place
+  }
+}
 
 // The one-line contract repeated in the user message. The full rules live in
 // the system prompt; this is here because the user message is what names the
@@ -258,6 +281,7 @@ export const contextAutoUpdateHooks = (async (
     client.app.log({ body: { service: SERVICE, level, message, extra } }).catch(() => {})
 
   const root = path.resolve(directory)
+  migrateLegacyContextDir(root)
   const contextAbs = path.join(root, CONTEXT_DIR)
 
   // Fail loudly and immediately rather than weeks later as a silently stale map.
@@ -353,7 +377,7 @@ export const contextAutoUpdateHooks = (async (
       ? [
           "Bootstrap the repository context map. Project root: " + directory,
           "",
-          "`.opencode/context/` does not exist yet.",
+          "`" + CONTEXT_DIR + "/` does not exist yet.",
           "",
           "This session touched these paths (starting context, not an exhaustive list):",
           listed(files),
@@ -362,7 +386,7 @@ export const contextAutoUpdateHooks = (async (
           "",
           ENTRY_CONTRACT,
           "",
-          "Follow the bootstrap procedure in your system prompt: progressive exploration, then write the five navigation files within their line budgets and create `.opencode/context/vocab.md` (`# Vocabulary` heading, at most 40 `- term` lines; empty is fine only if there are no stable terms). When the project already has architecture or decision documentation, link to it instead of duplicating it. Write conclusions, not inventories.",
+          "Follow the bootstrap procedure in your system prompt: progressive exploration, then write the five navigation files within their line budgets and create `" + CONTEXT_DIR + "/vocab.md` (`# Vocabulary` heading, at most 40 `- term` lines; empty is fine only if there are no stable terms). When the project already has architecture or decision documentation, link to it instead of duplicating it. Write conclusions, not inventories.",
         ].join("\n")
       : [
           "Incremental context update. Project root: " + directory,
@@ -374,7 +398,7 @@ export const contextAutoUpdateHooks = (async (
           "",
           ENTRY_CONTRACT,
           "",
-          'Follow the incremental-update procedure in your system prompt. Update a navigation context file only if this work introduced or revealed information that will materially help future agents: a new boundary or module, a new or moved canonical entry point, a changed workflow, a new convention, an architectural decision, a new dependency between subsystems, a renamed or moved subsystem, or an invariant not yet recorded. Also ensure `.opencode/context/vocab.md` exists; create it if missing, and refresh it only when project terminology or names changed (keep it within the 40-term `- term` cap) — do not touch it for unrelated code edits. Do not update documentation merely because source files changed. If nothing material changed and vocab is already current, make no edits and report "no update needed".',
+          'Follow the incremental-update procedure in your system prompt. Update a navigation context file only if this work introduced or revealed information that will materially help future agents: a new boundary or module, a new or moved canonical entry point, a changed workflow, a new convention, an architectural decision, a new dependency between subsystems, a renamed or moved subsystem, or an invariant not yet recorded. Also ensure `' + CONTEXT_DIR + '/vocab.md` exists; create it if missing, and refresh it only when project terminology or names changed (keep it within the 40-term `- term` cap) — do not touch it for unrelated code edits. Do not update documentation merely because source files changed. If nothing material changed and vocab is already current, make no edits and report "no update needed".',
         ].join("\n")
 
   return {

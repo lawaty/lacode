@@ -116,9 +116,9 @@ To see what the pool is doing underneath:
 lacode version        # which LaCode is actually running, and whether opencode loads that one
 ```
 
-In a repository with no `.opencode/context/` yet, the first session builds it in
-the background; `/context-init` forces it, and [Context map](#context-map)
-explains what it is for.
+In a repository with no `.lacode/context/` yet (and no legacy `.opencode/context/`
+to migrate), the first session builds it in the background; `/context-init`
+forces it, and [Context map](#context-map) explains what it is for.
 
 ## Feedback
 
@@ -177,7 +177,7 @@ option is optional:
 | `yolo` | `false` | YOLO mode: filesystem/file-directory permission requests (`read`, `glob`, `grep`, `list`, `edit`, `write`, `apply_patch`, `external_directory`) and `bash` requests (including git) that would `ask` are auto-approved. `task`, `webfetch`, `websearch`, and `question` still prompt. An explicit `deny` still wins. The TUI writes this option when you run `/yolo`. |
 | `watchMs` | `1000` | How often the pool files are checked for changes. `0` disables live reload. |
 | `watchDebounceMs` | `250` | Collapse a burst of editor writes into one reload. |
-| `imagePaste` | — | Image attachments: `maxBytes` (4 MiB), `maxImages` (10) and `dir`. |
+| Image paste | — | Screenshot paste uses opencode's native Ctrl+Shift+V / Ctrl+V. On remote sessions lacode's TUI PATH shim fetches the desktop clipboard image over the notify tunnel; disable with `LACODE_IMAGE_REMOTE_CLIPBOARD=0` (see [docs/TUNNEL.md](docs/TUNNEL.md)). |
 
 The `timeline` option controls a per-session timeline sidebar (`src/tui/timeline.tsx`), mounted by default. The summarizer groups entries into named threads (`PRIMARY <thread>`) and the sidebar shows one row per thread, newest first; `<leader>j` and `<leader>k` move between threads, and `<leader>t` expands or collapses a thread's detail. `timeline: false` removes it.
 
@@ -343,8 +343,9 @@ one warning (naming the configured providers and pointing at
 to models you did not choose.
 
 Ten commands: `/context-init`, `/context-update`, `/context-review`,
-`/lacode-doctor`, `/agent-instructions`, `/pool`, `/pool-recheck`,
-`/reprocess-timeline`, `/image-in-cb` and `/image`. Everything is added **only when your config does not already
+/lacode-doctor`, `/agent-instructions`, `/pool`, `/pool-recheck`,
+/reprocess-timeline`, `/paused` and `/resume`.
+Everything is added **only when your config does not already
 define it** — an agent or command you wrote yourself is left byte-identical,
 never patched or partially merged. `{"enabled": false}` turns the whole thing off
 without leaving a trace. The exact injection list, and the five keys that are
@@ -384,31 +385,35 @@ LaCode can render its instructions, agent roles, and command templates for other
 lacode render --all
 ```
 
-Run it from the repository root and commit the generated files. See [docs/PORTABILITY.md](docs/PORTABILITY.md) for targets, safety checks, and verification status.
+Run it from the repository root and commit the generated files. Agents without subagents or hooks (Codex, Copilot, Antigravity, generic) maintain the shared `.lacode/context/` map themselves, silently, by following the embedded `context` role carried in the rendered instructions. See [docs/PORTABILITY.md](docs/PORTABILITY.md) for targets, safety checks, and verification status.
 
 ## Context map
 
 Agents are stateless between tasks, and exploring your repository is the most
 expensive part of any task — so every agent pays for it again, re-deriving the
 same layout, entry points and boundaries from scratch. LaCode keeps a short,
-maintained map of the repository in `.opencode/context/` — five navigation files
-(`architecture`, `contexts`, `conventions`, `workflows`, `decisions`) plus
-`vocab.md`, a cartographer-written dictation vocabulary outside the map schema:
-a single `# Vocabulary` heading with at most 40 `- term` lines and no
-explanations, links, dates or nested bullets — and injects a standing rule that
-every agent reads the relevant file before exploring and starts from the
-canonical entry points it lists. The map holds conclusions, not inventories: it
-answers "what should I look at first?" and nothing else, which is what makes
-reading it cheaper than the exploration it replaces.
+maintained map of the repository in `.lacode/context/` (one shared map for all
+agents) — five navigation files (`architecture`, `contexts`, `conventions`,
+`workflows`, `decisions`) plus `vocab.md`, a cartographer-written dictation
+vocabulary outside the map schema: a single `# Vocabulary` heading with at most
+40 `- term` lines and no explanations, links, dates or nested bullets — and
+injects a standing rule that every agent reads the relevant file before
+exploring and starts from the canonical entry points it lists. The map holds
+conclusions, not inventories: it answers "what should I look at first?" and
+nothing else, which is what makes reading it cheaper than the exploration it
+replaces.
 
-It keeps itself current. When a session that edited code goes idle, LaCode
-starts a `context` run that borrows a slot from the same pool every
-other subagent uses and updates the map from the changed paths and their
-architectural neighbourhood — defaulting to *no edit*, since a changed file is
-not a changed fact. Only that one agent ever writes the map; everything else
-reports what belongs in it, so concurrent sessions cannot contradict each other.
-You can also drive it by hand, which is the move when you do not trust what you
-are reading:
+It keeps itself current. In OpenCode, when a session that edited code goes idle,
+LaCode starts a `context` run that borrows a slot from the same pool every other
+subagent uses and updates the map from the changed paths and their architectural
+neighbourhood — defaulting to *no edit*, since a changed file is not a changed
+fact. In Claude Code the update is delegated to the `lacode-context` subagent
+after file-changing tasks; agents without subagents or hooks maintain the map
+themselves, silently, following the embedded `context` role. Only the `context`
+role ever writes the map; other agents do not report map findings. A legacy
+`.opencode/context/` map is moved to `.lacode/context/` once (content preserved;
+readers fall back to the legacy path until moved). You can also drive it by
+hand, which is the move when you do not trust what you are reading:
 
 ```bash
 /context-init      # build the map, or verify and refresh an existing one
@@ -418,9 +423,11 @@ are reading:
 /agent-instructions # apply a client instruction to the project's AGENTS.md — client-only, see below
 /pool              # rewrite the pool slot table in ~/.config/lacode/pool.txt; picked up automatically
 /pool-recheck      # probe the pool now; accepts an optional provider/model list
-/image-in-cb       # attach the clipboard image to this message; macOS needs pngpaste, Linux needs wl-paste or xclip
-/image             # attach one or more image files to this message; paths honour quotes, ~ and globs
+/paused            # list paused sub-agent tasks from the pause ledger (with handoff path, when present)
+/resume            # resume a paused sub-agent task by task_id, keeping its context; add new instructions after the task_id to redirect it
 ```
+
+In the TUI, `alt+p` pauses sub-agent work: on a viewed sub-agent session it aborts that sub-agent and its descendants; from the root view it aborts the newest-started running direct sub-agent and its descendants. The pause writes a ledger receipt (with an inline `Where it stopped` summary and a handoff file under `<pause dir>/handoffs/`) so `/paused` can list it and `/resume <task_id>` can continue the same child with its context intact.
 
 The map is local and untracked — it describes your checkout on your machine, so
 it is not committed and not synced. `vocab.md` is local and untracked too, and is
@@ -458,12 +465,13 @@ comes back on stdout; diagnostics go to stderr.
 
 **The workspace map** lives at `~/.config/lacode/workspaces.json`. It maps a
 normalized window title to a local or SSH workspace and its vocabulary path
-(`<root>/.opencode/context/vocab.md`). `lacode workspaces sync` builds it from
-your open VS Code windows plus unambiguous recent folders; duplicate displays
-are recorded as ambiguous rather than guessed. Unknown or ambiguous titles are
-not guessed and do not raise a notification: the rewrite still runs with no
-project vocabulary, and the unresolved reason is preserved in the result.
-Manual entries you add are preserved across syncs and can clear an ambiguity.
+(`<root>/.lacode/context/vocab.md`, with a legacy `.opencode/context/vocab.md`
+fallback). `lacode workspaces sync` builds it from your open VS Code windows
+plus unambiguous recent folders; duplicate displays are recorded as ambiguous
+rather than guessed. Unknown or ambiguous titles are not guessed and do not
+raise a notification: the rewrite still runs with no project vocabulary, and the
+unresolved reason is preserved in the result. Manual entries you add are
+preserved across syncs and can clear an ambiguity.
 
 **Vocabulary loading** is local for a local workspace: terms come from
 `vocab.md`, falling back to project manifests when that file is absent, empty
@@ -548,10 +556,10 @@ instruction you have given to `AGENTS.md`, then reports what it changed. It is
 a normal agent turn, not a dead append: tell it what you want and review the
 result. The `instructions` agent is the one agent permitted to edit that file,
 its write grant is scoped to `AGENTS.md` alone, and no other agent can spawn it —
-the command is the only route in. It may also **read** `.opencode/context/`, so a
-directive does not restate a fact the map has already settled or contradict one it
-has not read; the map stays read-only to it, and the `context` agent remains its
-only writer.
+the command is the only route in. It may also **read** `.lacode/context/` (and the
+legacy `.opencode/context/`), so a directive does not restate a fact the map has
+already settled or contradict one it has not read; the map stays read-only to
+it, and the `context` role remains its only writer.
 
 ## Prompt critique (beta)
 
@@ -685,7 +693,7 @@ want it.
 | [Configuration reference](docs/CONFIGURATION.md) | Every plugin option, how the pool resolves its slots, per-agent tool grants, and exactly what gets written into your config. |
 | [Prompt critique](docs/PROMPT-CRITIQUE.md) | The opt-in critique instruction: what it says, which agents receive it, why it is narrower than `AGENTS.md`, and how to turn it on. |
 | [OmniRoute gateway](docs/OMNIROUTE.md) | The optional local gateway integration: setup, full option set, a latency-measured free combo, and its troubleshooting table. |
-| [Context map](docs/CONTEXT.md) | The mechanism behind `.opencode/context/` — the one-writer permission rule, the files, and what the log lines mean. |
+| [Context map](docs/CONTEXT.md) | The mechanism behind `.lacode/context/` (and the legacy-path migration) — the one-writer rule, the files, and what the log lines mean. |
 | [Remote hosts and notifications](docs/TUNNEL.md) | The SSH notification hop, payload format, receiver contract, and holding the forward open. |
 | [Benchmarks](docs/BENCHMARKS.md) | How the cost harness works, and why it deliberately publishes no savings number. |
 | [User stories](docs/USER-STORIES.md) | The behavioural contracts behind all of the above, written so a test can assert them. |

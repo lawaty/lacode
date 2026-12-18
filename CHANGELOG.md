@@ -9,6 +9,25 @@ commit as the changelog entry it describes.
 
 ## [Unreleased]
 
+## [3.0.0-beta.3] — sub-agent pause/handoff, portable context map, remote clipboard bridge (2026-12-18)
+
+### Added
+
+- Sub-agent pause and handoff: `alt+p` pauses the viewed sub-agent (with its running descendants) or, from the root session, the newest running child task and its descendants, leaving the child's context intact. The pool hook records the interruption in an append-only pause ledger (`pauses.jsonl`, trimmed to the newest 200), writes an inline `Where it stopped` receipt with a handoff snapshot file, and tells the parent it owns the next step — resume the same child by `task_id` or start a fresh sub-agent from the handoff. `/paused` lists unresumed pauses and `/resume <task_id> [new instructions]` continues a paused child (optionally redirected) keeping its context. The primary-agent prompt rule (`TIME_BOX_PARENT_RULE`) now directs parents to read the `Where it stopped` summary, resume by `task_id` with the user's new instructions, or seed a fresh sub-agent from the handoff — never discard paused state or restart from scratch.
+- Remote clipboard bridge: on a remote host, lacode's TUI PATH shim intercepts opencode's native image-paste tools (`wl-paste`/`xclip`) and fetches the desktop's clipboard image over the existing SSH notification tunnel using the reserved `clipboard-image` verb (the whole `SSH_ORIGINAL_COMMAND`), answered by `lacode receive` as one JSON line (`{"ok":true,"size":N,"data":"<base64>"}` or `{"ok":false,"error":"no-image|too-large|denied"}`). Desktop opt-in is `LACODE_RECEIVE_CLIPBOARD=1` in `~/.config/opencode/receive.env` (default off → `denied`) with an optional `LACODE_IMAGE_MAX_BYTES` cap (default 4 MiB); the remote shim is on by default and can be disabled with `LACODE_IMAGE_REMOTE_CLIPBOARD=0|false`. Size/magic validation on both ends; only clipboard images, no arbitrary file paths. Remote failures toast (no image, desktop disabled, missing tunnel setup, transport failure). Same key and `restrict,command=` line, no new ports/daemons/forwardings. Documented in `docs/TUNNEL.md`, `README.md`, and `docs/PORTABILITY.md`.
+- Instruction-driven cartographer for agents without subagents or hooks (Codex, Copilot, Antigravity, generic): the primary agent maintains the shared `.lacode/context/` map itself, silently, following the embedded `context` role.
+- Rendered targets now carry a `## Map maintenance` section that names the mode for the shared map (automatic hook in OpenCode, delegation to `lacode-context` in Claude Code, instruction-driven otherwise).
+
+### Changed
+
+- Context map moved from `.opencode/context/` to `.lacode/context/` (one shared map for all agents) with a safe one-time move-not-recreate migration and legacy read fallback; when both exist the new map wins and the legacy directory is left untouched.
+- Context-map permission globs, vocabulary path resolution, and `oc-sync`/operations exclusions updated for `.lacode/context/` while preserving legacy-path fallback during migration.
+- `@opencode-ai/sdk` is now a runtime dependency (pinned `1.18.34`), used for typed TUI/pause plumbing and the question-guard client.
+
+### Removed
+
+- Removed the `/image` and `/image-in-cb` slash commands. Image paste now uses opencode's native shortcut (Ctrl+Shift+V / paste); on remote sessions lacode's TUI PATH shim fetches the desktop clipboard image over the notify tunnel (disable with `LACODE_IMAGE_REMOTE_CLIPBOARD=0`).
+
 ## [3.0.0-beta.2] — sync-hosts timer probe fix (2026-12-18)
 
 ### Fixed

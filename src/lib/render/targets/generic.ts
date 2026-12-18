@@ -27,11 +27,12 @@ export const generic: RenderTarget = {
         "Before each task, read and follow .lacode/render/generic/instructions.md (LaCode instructions for this agent).",
     },
   ],
+  mapMaintenance: "inline",
   compose(model) {
     return [
       {
         path: ".lacode/render/generic/instructions.md",
-        content: composeInstructionsDoc(model, "generic"),
+        content: composeInstructionsDoc(model, "generic", "inline"),
       },
     ]
   },

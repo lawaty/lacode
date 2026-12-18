@@ -7,7 +7,9 @@ import { neutralizeInterleaved, stripForeignReasoning } from "../lib/reasoning.t
 import * as probe from "../lib/probe.ts"
 import { claimDesktopNotice, notifyDesktop } from "../lib/desktop-notify.ts"
 import { requestQuickRefresh } from "../lib/quick-refresh.ts"
+import { appendPause, extractTaskHandle, formatPauseReceipt, findPause, markResumed, summarizeMessages, writeHandoff } from "../lib/pause.ts"
 import type { Claim } from "../lib/pool.ts"
+import type { PauseCause, PauseRecord } from "../lib/pause.ts"
 
 /**
  * Raised when routing finds no usable slot. It is deliberately NOT swallowed by
@@ -598,6 +600,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
   // the persisted tool part (see the message.part.updated handling below); that
   // path also calls pool.release(s, key) so the slot is not held until the reaper.
   const pendingCancelledParts = new Map<string, CancelledTaskPart>()
+  const reaperKeys = new Set<string>()
   const patchedCancelledParts = new Set<string>()
   const fallbackPatched = new Set<string>()
   const CANCELLED_FALLBACK_MS = 1_500
@@ -683,7 +686,67 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       }
       fallbackPatched.delete(key)
     }
-    const error = `${cancelledPrefix} ${report.message}`
+    const clearGuard = () => {
+      if (fallback) fallbackPatched.delete(key)
+      else patchedCancelledParts.delete(key)
+    }
+    // Record the pause in the ledger and build a resumable receipt, de-gated
+    // from any pool claim so non-pooled sub-agents (expert, etc.) also get a
+    // receipt instead of losing their child session/task handle. Ledger
+    // failures never throw into the hook.
+    const claim = s.own.get(key)
+    const { taskID, childSessionID } = extractTaskHandle(part, claim?.g)
+    const cause: PauseCause = reaperKeys.has(key) ? "reaper" : (pool.isAbortText(part.state.error) ? "user-esc" : "unknown")
+    const input = part.state?.input as Record<string, unknown> | undefined
+    let agent: string | undefined
+    let prompt: string | undefined
+    if (input) {
+      if (typeof input.subagent_type === "string") agent = input.subagent_type
+      if (typeof input.prompt === "string") prompt = input.prompt
+    }
+    const record: PauseRecord = {
+      parentSessionID: part.sessionID,
+      callID: part.callID,
+      agent,
+      prompt,
+      cause,
+      interruptedAt: Date.now(),
+    }
+    // The effective resume handle is always present when either id was found:
+    // a taskID wins, otherwise the child session id doubles as the handle.
+    const effectiveID = taskID ?? childSessionID
+    if (effectiveID) record.taskID = effectiveID
+    if (childSessionID) record.childSessionID = childSessionID
+    reaperKeys.delete(key)
+    // Best-effort handoff snapshot of the child's activity. Never throws into
+    // the hook: a missing API, a timeout, or a filesystem error degrades to a
+    // receipt without a handoff path.
+    if (childSessionID) {
+      try {
+        const result = await client.session.messages({
+          path: { id: childSessionID },
+          query: { directory },
+          signal: AbortSignal.timeout(3000),
+        })
+        const data = (result as { data?: unknown } | undefined)?.data ?? result
+        if (Array.isArray(data)) {
+          record.handoffSummary = summarizeMessages(data, { maxMessages: 4, maxChars: 700 })
+          const md = summarizeMessages(data)
+          const path = writeHandoff(childSessionID, md)
+          if (path) record.handoffPath = path
+        }
+      } catch {
+        // Degrade silently: no handoff, but the receipt still carries the handle.
+      }
+    }
+    let receipt = ""
+    try {
+      appendPause(record)
+      receipt = formatPauseReceipt(record)
+    } catch {
+      // Degrade: a ledger failure must never throw into the hook.
+    }
+    const error = `${cancelledPrefix} ${report.message}${receipt ? `\n\n${receipt}` : ""}`
     const updated = { ...part, state: { ...part.state, error } }
     try {
       // Prefer SDK path: the env-var OPENCODE_SERVER_PASSWORD only exists in the
@@ -743,6 +806,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       if (!response.ok) throw new Error(`${response.status} ${response.statusText}`.trim())
       abortReports.delete(key)
     } catch (cause) {
+      clearGuard()
       await log("warn", `could not rewrite cancelled task ${part.callID}: ${cause instanceof Error ? cause.message : String(cause)}`, {
         session: part.sessionID,
         callID: part.callID,
@@ -1061,6 +1125,11 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
 
         if (claim.g) {
           const kill = await abortSession(claim.g)
+          reaperKeys.add(key)
+          if (reaperKeys.size > 64) {
+            const oldest = reaperKeys.values().next().value
+            if (oldest !== undefined) reaperKeys.delete(oldest)
+          }
           if (kill.ok) {
             released.push(key)
             s.reaped++
@@ -2120,6 +2189,35 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
               clearFallbackTimer(key)
               spawns.delete(key)
               pool.release(s, key)
+            } else if (!s.own.get(key)) {
+              // Non-pooled sub-agent (expert, etc.): no claim exists, so no
+              // abort report or observed error will ever arrive. Rewrite the
+              // part with a receipt so the child session/task handle isn't
+              // lost. No pool-specific actions (claim release, failure
+              // recording, benching) apply here. Preserve the original error
+              // reason (slot/provider failure details) instead of flattening
+              // everything to a generic user-cancelled message.
+              const originalError = full.state.error
+              let message = "Task cancelled"
+              if (pool.isAbortText(originalError)) {
+                message = "Task cancelled by user"
+              } else {
+                try {
+                  const detail = typeof originalError === "string" ? originalError : JSON.stringify(originalError)
+                  if (typeof detail === "string" && detail.length > 0) message = detail.slice(0, 500)
+                } catch {
+                  // Keep the fallback when the error cannot be stringified.
+                }
+              }
+              const report: AbortReport = {
+                slot: 0,
+                model: "?",
+                elapsedMs: 0,
+                kind: "provider error",
+                released: true,
+                message,
+              }
+              await patchCancelledPart(full, key, report)
             } else {
               pendingCancelledParts.set(key, full)
               if (pendingCancelledParts.size > 32) {
@@ -2414,6 +2512,14 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
 
     "tool.execute.before": async (input, output) => {
       if (input.tool !== "task") return
+      const taskId = output.args?.task_id
+      if (typeof taskId === "string" && taskId.length > 0) {
+        try {
+          if (findPause(taskId)) markResumed(taskId)
+        } catch {
+          // Degrade: a ledger failure must never throw into the hook.
+        }
+      }
       let requested = output.args?.subagent_type
       if (typeof requested !== "string") {
         // A task spawn with no subagent_type never reaches the routing below:

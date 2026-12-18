@@ -87,11 +87,11 @@ test("composeInstructionsDoc format and content", () => {
   // Build a minimal model
   const model = {
     plugin: { name: "lacode" },
-    contextDir: ".opencode/context",
+    contextDir: ".lacode/context",
     sections: [
       { id: "intro", title: "Intro", body: "LaCode instructions provide a structured model for rendering repository context, roles, and commands for external agents." },
       { id: "map-check", title: "Map Check", body: "Map check body" },
-      { id: "one-writer", title: "One Writer", body: "Only the context agent writes the repository context map." },
+      { id: "map-maintenance", title: "Map maintenance", body: "AUTO BODY" },
       { id: "critique", title: "Critique", body: "Critique body" },
     ],
     roles: [
@@ -106,9 +106,12 @@ test("composeInstructionsDoc format and content", () => {
       { name: "agent-instructions", reason: "hidden OpenCode-only writer" },
       { name: "pool", reason: "modifies per-machine pool config, not portable" },
     ],
+    mapMaintenanceAuto: "AUTO BODY",
+    mapMaintenanceDelegate: "DELEGATE BODY",
+    mapMaintenanceInline: "INLINE BODY",
   }
 
-  const result = composeInstructionsDoc(model, "generic")
+  const result = composeInstructionsDoc(model, "generic", "auto")
 
   // First line should be the marker
   const firstLine = result.split("\n")[0]
@@ -132,22 +135,53 @@ test("composeInstructionsDoc format and content", () => {
   // Should contain adapter-note title
   assert.strictEqual(result.includes("Adapter Note") || result.includes("adapter-note"), true)
 
-  // Should NOT contain empty role/command placeholder bodies
-  // (the body fields from sections should not appear as empty)
-  // Since we emit role.description and cmd.description, not section.body, this should be fine
+  // Maintenance heading and selected body
+  assert.strictEqual(result.includes("## Map maintenance"), true)
+  assert.strictEqual(result.includes("AUTO BODY"), true)
+  assert.strictEqual(result.includes("DELEGATE BODY"), false)
+  assert.strictEqual(result.includes("INLINE BODY"), false)
 
   // Exactly one trailing newline
   assert.strictEqual(result.endsWith("\n") && !result.endsWith("\n\n"), true)
 })
 
-test("byte determinism: calling each composer twice returns identical strings", () => {
+test("composeInstructionsDoc selects maintenance body by mode", () => {
   const model = {
     plugin: { name: "lacode" },
-    contextDir: ".opencode/context",
+    contextDir: ".lacode/context",
     sections: [
       { id: "intro", title: "Intro", body: "Intro body" },
       { id: "map-check", title: "Map Check", body: "Map check body" },
-      { id: "one-writer", title: "One Writer", body: "One writer body" },
+      { id: "map-maintenance", title: "Map maintenance", body: "AUTO BODY" },
+      { id: "critique", title: "Critique", body: "Critique body" },
+    ],
+    roles: [{ id: "build", description: "Builds the project", prompt: "Build prompt" }],
+    commands: [{ name: "context-init", description: "Init cmd", template: "template" }],
+    notPortable: [{ name: "agent-instructions", reason: "hidden" }],
+    mapMaintenanceAuto: "AUTO BODY",
+    mapMaintenanceDelegate: "DELEGATE BODY",
+    mapMaintenanceInline: "INLINE BODY",
+  }
+  const auto = composeInstructionsDoc(model, "opencode", "auto")
+  const delegate = composeInstructionsDoc(model, "claude-code", "delegate")
+  const inline = composeInstructionsDoc(model, "codex", "inline")
+  assert.ok(auto.includes("AUTO BODY"))
+  assert.ok(!auto.includes("DELEGATE BODY"))
+  assert.ok(!auto.includes("INLINE BODY"))
+  assert.ok(delegate.includes("DELEGATE BODY"))
+  assert.ok(!delegate.includes("AUTO BODY"))
+  assert.ok(inline.includes("INLINE BODY"))
+  assert.ok(!inline.includes("AUTO BODY"))
+})
+
+test("byte determinism: calling each composer twice returns identical strings", () => {
+  const model = {
+    plugin: { name: "lacode" },
+    contextDir: ".lacode/context",
+    sections: [
+      { id: "intro", title: "Intro", body: "Intro body" },
+      { id: "map-check", title: "Map Check", body: "Map check body" },
+      { id: "map-maintenance", title: "Map maintenance", body: "AUTO BODY" },
       { id: "critique", title: "Critique", body: "Critique body" },
     ],
     roles: [
@@ -159,6 +193,9 @@ test("byte determinism: calling each composer twice returns identical strings", 
     notPortable: [
       { name: "agent-instructions", reason: "hidden" },
     ],
+    mapMaintenanceAuto: "AUTO BODY",
+    mapMaintenanceDelegate: "DELEGATE BODY",
+    mapMaintenanceInline: "INLINE BODY",
   }
 
   const marker1 = marker("test")
@@ -177,8 +214,8 @@ test("byte determinism: calling each composer twice returns identical strings", 
   const cmdDoc2 = composeCommandDoc({ name: "context-init", description: "Init", template: "tpl" }, "test")
   assert.strictEqual(cmdDoc1, cmdDoc2)
 
-  const instrDoc1 = composeInstructionsDoc(model, "test")
-  const instrDoc2 = composeInstructionsDoc(model, "test")
+  const instrDoc1 = composeInstructionsDoc(model, "test", "auto")
+  const instrDoc2 = composeInstructionsDoc(model, "test", "auto")
   assert.strictEqual(instrDoc1, instrDoc2)
 })
 
@@ -193,11 +230,11 @@ test("demoteHeadings demotes and caps at H6", () => {
 test("composeInstructionsDoc demotes embedded headings", () => {
   const model = {
     plugin: { name: "lacode" },
-    contextDir: ".opencode/context",
+    contextDir: ".lacode/context",
     sections: [
       { id: "intro", title: "Intro", body: "# Intro head\nText" },
       { id: "map-check", title: "Map Check", body: "# Repository context map\nCheck text" },
-      { id: "one-writer", title: "One Writer", body: "Only writer" },
+      { id: "map-maintenance", title: "Map maintenance", body: "# Map maintenance\nOnly writer" },
       { id: "critique", title: "Critique", body: "Critique body" },
     ],
     roles: [
@@ -205,9 +242,12 @@ test("composeInstructionsDoc demotes embedded headings", () => {
     ],
     commands: [{ name: "context-init", description: "Init", template: "tpl" }],
     notPortable: [{ name: "agent-instructions", reason: "hidden" }],
+    mapMaintenanceAuto: "# Map maintenance\nOnly writer",
+    mapMaintenanceDelegate: "DELEGATE",
+    mapMaintenanceInline: "INLINE",
   }
 
-  const result = composeInstructionsDoc(model, "generic")
+  const result = composeInstructionsDoc(model, "generic", "auto")
   const lines = result.split("\n")
   const h1Lines = lines.filter((l) => l.startsWith("# "))
   assert.deepStrictEqual(h1Lines, ["# LaCode instructions for generic"])
@@ -215,6 +255,10 @@ test("composeInstructionsDoc demotes embedded headings", () => {
   const mapIdx = lines.indexOf("## Map Check")
   assert.ok(mapIdx >= 0)
   assert.strictEqual(lines[mapIdx + 2], "### Repository context map")
+
+  const maintIdx = lines.indexOf("## Map maintenance")
+  assert.ok(maintIdx >= 0)
+  assert.strictEqual(lines[maintIdx + 2], "### Map maintenance")
 
   const roleIdx = lines.indexOf("### Role: build")
   assert.ok(roleIdx >= 0)
