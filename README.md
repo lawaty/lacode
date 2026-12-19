@@ -427,7 +427,7 @@ hand, which is the move when you do not trust what you are reading:
 /resume            # resume a paused sub-agent task by task_id, keeping its context; add new instructions after the task_id to redirect it
 ```
 
-In the TUI, `alt+p` pauses sub-agent work: on a viewed sub-agent session it aborts that sub-agent and its descendants; from the root view it aborts the newest-started running direct sub-agent and its descendants. The pause writes a ledger receipt (with an inline `Where it stopped` summary and a handoff file under `<pause dir>/handoffs/`) so `/paused` can list it and `/resume <task_id>` can continue the same child with its context intact.
+In the TUI, `alt+p` pauses sub-agent work by default (configurable via the TUI plugin option `pauseKey`; set `"pauseKey": ""` to disable the keybinding). Fallbacks: `/pause` and the palette command "Pause: abort running sub-agent". On a viewed sub-agent session it aborts that sub-agent and its descendants; from the root view it aborts the newest-started running direct sub-agent and its descendants. The pause writes a ledger receipt (with an inline `Where it stopped` summary and a handoff file under `<pause dir>/handoffs/`) so `/paused` can list it and `/resume <task_id>` can continue the same child with its context intact.
 
 The map is local and untracked — it describes your checkout on your machine, so
 it is not committed and not synced. `vocab.md` is local and untracked too, and is

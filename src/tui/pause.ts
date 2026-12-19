@@ -134,7 +134,7 @@ async function abortTaskTree(
  * the parent session. The child session's context is left intact; the server
  * plugin writes the pause receipt.
  */
-export async function runPauseSubagent(api: TuiPluginApi): Promise<void> {
+export async function runPauseSubagent(api: TuiPluginApi, shortcut?: string): Promise<void> {
   // Determine the current session ID from the TUI route (an actual API getter,
   // not a guessed field name).
   const route = api.route.current as { name?: string; params?: Record<string, unknown> } | undefined
@@ -243,9 +243,13 @@ export async function runPauseSubagent(api: TuiPluginApi): Promise<void> {
   const desc = taskDescription(newestPart)
   const descPart = desc ? ` "${desc}"` : ""
   const remaining = running.length - 1
+  const again =
+    typeof shortcut === "string" && shortcut.length > 0
+      ? `press ${shortcut} again for the next`
+      : "press the pause shortcut again for the next"
   const message =
     remaining > 0
-      ? `Paused sub-agent${descPart} (${remaining} other running task(s); press alt+p again for the next)`
+      ? `Paused sub-agent${descPart} (${remaining} other running task(s); ${again})`
       : `Paused sub-agent${descPart} — context preserved`
 
   api.ui.toast({ variant: "success", message })

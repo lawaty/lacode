@@ -9,6 +9,17 @@ commit as the changelog entry it describes.
 
 ## [Unreleased]
 
+## [3.0.0-beta.4] — configurable pause shortcut and /pause fallback (2026-12-18)
+
+### Added
+
+- Configurable pause shortcut: the TUI plugin option `pauseKey` sets the sub-agent pause keybinding (default `alt+p`); an empty string disables the keybinding. The pause toast names the active key.
+- `/pause` slash-command fallback for pausing the viewed sub-agent when the keybinding is unavailable.
+
+### Changed
+
+- README documents the `pauseKey` option and the `/pause` fallback.
+
 ## [3.0.0-beta.3] — sub-agent pause/handoff, portable context map, remote clipboard bridge (2026-12-18)
 
 ### Added

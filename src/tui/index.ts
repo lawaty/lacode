@@ -32,6 +32,7 @@ export type VoiceOptions = {
   maxSeconds?: number
   dictateKey?: string
   answerKey?: string
+  pauseKey?: string
   useDaemon?: boolean
   daemonPort?: number
   daemonHost?: string
@@ -45,6 +46,7 @@ const DEFAULT_LANGUAGE = "en"
 const DEFAULT_MAX_SECONDS = 120
 const DEFAULT_DICTATE_KEY = "<leader>v"
 const DEFAULT_ANSWER_KEY = "<leader>a"
+const DEFAULT_PAUSE_KEY = "alt+p"
 const DEFAULT_DAEMON_PORT = 8765
 const DEFAULT_DAEMON_HOST = "127.0.0.1"
 
@@ -61,6 +63,7 @@ type ResolvedOptions = {
   maxSeconds: number
   dictateKey: string
   answerKey: string
+  pauseKey: string | undefined
   useDaemon: boolean
   daemonPort: number
   daemonHost: string
@@ -133,6 +136,13 @@ function resolveOptions(options: PluginOptions | undefined): ResolvedOptions {
   const o = (options ?? {}) as VoiceOptions
   const intent =
     o.intent === "insert" || o.intent === "answer" || o.intent === "auto" ? o.intent : "auto"
+  const pauseKey =
+    typeof o.pauseKey === "string"
+      ? o.pauseKey.length > 0
+        ? o.pauseKey
+        : undefined
+      : DEFAULT_PAUSE_KEY
+
   return {
     enabled: o.enabled !== false,
     dictation: o.dictation !== false,
@@ -149,6 +159,7 @@ function resolveOptions(options: PluginOptions | undefined): ResolvedOptions {
       typeof o.dictateKey === "string" && o.dictateKey.length > 0 ? o.dictateKey : DEFAULT_DICTATE_KEY,
     answerKey:
       typeof o.answerKey === "string" && o.answerKey.length > 0 ? o.answerKey : DEFAULT_ANSWER_KEY,
+    pauseKey,
     useDaemon: o.useDaemon !== false,
     daemonPort:
       typeof o.daemonPort === "number" && Number.isFinite(o.daemonPort) && o.daemonPort > 0
@@ -700,7 +711,7 @@ const tui: TuiPlugin = async (api, options) => {
     },
     { name: "lacode.mode.yolo", title: "Mode: toggle YOLO (auto-approve file/directory access)", category: "Modes", namespace: "palette", slashName: "yolo", run: async () => runToggleMode("yolo") },
     { name: "lacode.mode.status", title: "Mode: show YOLO status", category: "Modes", namespace: "palette", slashName: "modes", run: async () => runModeStatus() },
-    { name: "lacode.pause.subagent", title: "Pause: abort running sub-agent", category: "Pause", namespace: "palette", run: async () => runPauseSubagent(api) },
+    { name: "lacode.pause.subagent", title: "Pause: abort running sub-agent", category: "Pause", namespace: "palette", slashName: "pause", run: async () => runPauseSubagent(api, opts.pauseKey) },
   ]
 
   const bindings: Array<{ key: string; cmd: string; desc: string }> = []
@@ -710,7 +721,9 @@ const tui: TuiPlugin = async (api, options) => {
   if (opts.answers) {
     bindings.push({ key: opts.answerKey, cmd: "lacode.voice.answer", desc: "Voice answer" })
   }
-  bindings.push({ key: "alt+p", cmd: "lacode.pause.subagent", desc: "Pause: abort running sub-agent" })
+  if (opts.pauseKey) {
+    bindings.push({ key: opts.pauseKey, cmd: "lacode.pause.subagent", desc: "Pause: abort running sub-agent" })
+  }
 
   api.keymap.registerLayer({ mode: "base", commands, bindings } as any)
 }
