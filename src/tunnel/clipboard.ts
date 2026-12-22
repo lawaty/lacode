@@ -16,6 +16,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { readClipboardImage } from "../lib/clipboard.ts"
 import { readEnvFile as readEnvFileDefault } from "../lib/env-file.ts"
+import { report, reportDebug, reportError } from "../lib/reporter.ts"
 
 /** The verb a remote host is asked to answer with a clipboard image. */
 export const CLIPBOARD_REQUEST_VERB = "clipboard-image"
@@ -66,17 +67,30 @@ export async function serveClipboardRequest(deps: ServeClipboardDeps = {}): Prom
     const env = deps.env ?? process.env
 
     const knob = readEnvFile(join(env.HOME || homedir(), ".config", "opencode", "receive.env"))
-    if (knob.LACODE_RECEIVE_CLIPBOARD !== "1") return { ok: false, error: "denied" }
+    if (knob.LACODE_RECEIVE_CLIPBOARD !== "1") {
+      reportDebug("tunnel.clipboard.serve", "desktop denied the clipboard request (LACODE_RECEIVE_CLIPBOARD is not 1)")
+      return { ok: false, error: "denied" }
+    }
 
     const bytes = await readClipboard()
-    if (!bytes || bytes.length === 0) return { ok: false, error: "no-image" }
+    if (!bytes || bytes.length === 0) {
+      reportDebug("tunnel.clipboard.serve", "no image on the desktop clipboard")
+      return { ok: false, error: "no-image" }
+    }
 
     const parsedMax = Number(knob.LACODE_IMAGE_MAX_BYTES)
     const max = Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax : DEFAULT_IMAGE_MAX_BYTES
-    if (bytes.length > max) return { ok: false, error: "too-large", size: bytes.length, max }
+    if (bytes.length > max) {
+      report("tunnel.clipboard.serve", `clipboard image too large for the remote cap: ${bytes.length} > ${max}`, {
+        level: "warn",
+        detail: { size: bytes.length, max },
+      })
+      return { ok: false, error: "too-large", size: bytes.length, max }
+    }
 
     return { ok: true, size: bytes.length, data: bytes.toString("base64") }
-  } catch {
+  } catch (error) {
+    reportError("tunnel.clipboard.serve", error, { detail: { verb: CLIPBOARD_REQUEST_VERB } })
     return { ok: false, error: "no-image" }
   }
 }

@@ -794,26 +794,93 @@ const completionFile = (sessionID: string): string =>
 
 /**
  * One terminal popup per idle period, across processes. This is a marker, not
- * a lock: an existing file means a done/error popup was already raised for this
- * session, whatever pid it names and however old it is. The plugin deletes it
+ * a lock: an existing file whose owner is still alive means a done/error popup
+ * was already raised for this session, however old it is. A marker left by a
+ * process that is gone (or whose content is malformed) is stale and taken over,
+ * so a restart mid-idle cannot swallow the next done. The plugin deletes it
  * when the session goes busy (a new turn) or is deleted.
  */
 export const claimCompletion = (sessionID: string, kind: string, owner?: string): boolean => {
   const path = completionFile(sessionID)
-  try {
-    mkdirSync(notificationStateDir(), { recursive: true })
-    const fd = openSync(path, "wx")
+  const writeMarker = (fd: number): void => {
     try {
       writeFileSync(fd, owner === undefined ? `${process.pid} ${kind}\n` : `${process.pid} ${kind} ${owner}\n`)
     } finally {
       closeSync(fd)
     }
-    return true
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false
-    // Cannot take or read the marker: a duplicate popup beats a silent stall.
+  }
+  /** Exclusive create: one winner. "impossible" degrades to notifying. */
+  const take = (): "taken" | "held" | "impossible" => {
+    try {
+      const fd = openSync(path, "wx")
+      writeMarker(fd)
+      return "taken"
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "EEXIST" ? "held" : "impossible"
+    }
+  }
+
+  try {
+    mkdirSync(notificationStateDir(), { recursive: true })
+  } catch {
+    // No state directory means no marker. A duplicate popup beats a stall.
     return true
   }
+
+  const first = take()
+  if (first !== "held") return true
+
+  // EEXIST: judge the marker we found. Unlike a 5s claim, a completion marker
+  // is held for the WHOLE idle period, so age never invalidates a live owner --
+  // only a dead pid (or unparseable content) makes it stale. This mirrors
+  // claimNotification's read/parse/liveness recovery without its age window.
+  let raw: string
+  try {
+    raw = readFileSync(path, "utf8").trim()
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      // Vanished between the create and the read: the retry is still a
+      // one-winner election.
+      return take() !== "held"
+    }
+    // Unreadable: cannot judge it, so a duplicate popup beats a silent stall.
+    return true
+  }
+
+  const fields = raw.split(/\s+/).filter((entry) => entry.length > 0)
+  const parsed = Number.parseInt(fields[0] ?? "", 10)
+  const holder = Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
+
+  let stale: boolean
+  if (holder !== undefined) {
+    stale = !isPidAlive(holder)
+  } else if (raw === "") {
+    // An empty marker is one another process has just created and not written
+    // yet (open then write, no await). Young means it is being raised now;
+    // otherwise it is abandoned. Same rule as claimNotification's judge.
+    let age = Number.POSITIVE_INFINITY
+    try {
+      age = Date.now() - statSync(path).mtimeMs
+    } catch {
+      return take() !== "held"
+    }
+    stale = age >= CLAIM_WINDOW_MS
+  } else {
+    // Non-empty but no leading pid: malformed, with no live owner to protect.
+    stale = true
+  }
+
+  if (!stale) return false
+
+  // Unlink only after judging it stale, then retry the exclusive create ONCE.
+  // A concurrent reclaimer that wins the retry leaves us with EEXIST -> quiet;
+  // nobody can delete a fresh claim because the unlink is gated on staleness.
+  try {
+    unlinkSync(path)
+  } catch {
+    // Already gone: the retry is still a one-winner election.
+  }
+  return take() !== "held"
 }
 
 /** Delete the completion marker for a session. Safe if absent; ignores errors. */

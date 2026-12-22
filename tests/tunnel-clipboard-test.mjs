@@ -3,7 +3,9 @@ import { mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { CLIPBOARD_REQUEST_VERB, encodeClipboardResponse, parseClipboardResponse, serveClipboardRequest } from "../src/tunnel/clipboard.ts"
+import { requestRemoteClipboard } from "../src/tunnel/index.ts"
 import { readEnvFile } from "../src/lib/env-file.ts"
+import { configureReporter, resetReporterForTests } from "../src/lib/reporter.ts"
 
 let failures = 0
 const ok = (name) => {
@@ -220,6 +222,124 @@ await check("serveClipboardRequest resolves to no-image when readClipboard throw
   )
   assert.deepEqual(result, { ok: false, error: "no-image" })
 })
+
+// --- reporting (spy appLog sink; file sink always off) ---
+
+const collectReports = (options) => {
+  const bodies = []
+  configureReporter(
+    {
+      appLog: (body) => {
+        bodies.push(body)
+      },
+      file: false,
+    },
+    { dedupeMs: 0, ...(options ?? {}) },
+  )
+  return bodies
+}
+
+await check("serve crash: still no-image, and an error-level report is fired", async () => {
+  resetReporterForTests()
+  const bodies = collectReports()
+  const result = await serveClipboardRequest(
+    knobDeps({ LACODE_RECEIVE_CLIPBOARD: "1" }, async () => {
+      throw new Error("clipboard exploded")
+    }),
+  )
+  assert.deepEqual(result, { ok: false, error: "no-image" })
+  const report = bodies.find((b) => b.message.startsWith("tunnel.clipboard.serve:"))
+  assert.ok(report, "a tunnel.clipboard.serve report must be fired")
+  assert.equal(report.level, "error")
+  assert.equal(report.extra?.error?.message, "clipboard exploded")
+  assert.deepEqual(report.extra?.detail, { verb: CLIPBOARD_REQUEST_VERB })
+})
+
+await check("serve denied: a debug-level report is fired", async () => {
+  resetReporterForTests()
+  const bodies = collectReports({ level: "debug" })
+  const result = await serveClipboardRequest(knobDeps({}, async () => PNG_BYTES))
+  assert.deepEqual(result, { ok: false, error: "denied" })
+  const report = bodies.find((b) => b.message.startsWith("tunnel.clipboard.serve:"))
+  assert.ok(report, "a tunnel.clipboard.serve report must be fired")
+  assert.equal(report.level, "debug")
+})
+
+await check("serve no-image: a debug-level report is fired", async () => {
+  resetReporterForTests()
+  const bodies = collectReports({ level: "debug" })
+  const result = await serveClipboardRequest(knobDeps({ LACODE_RECEIVE_CLIPBOARD: "1" }, async () => null))
+  assert.deepEqual(result, { ok: false, error: "no-image" })
+  const report = bodies.find((b) => b.message.startsWith("tunnel.clipboard.serve:"))
+  assert.ok(report, "a tunnel.clipboard.serve report must be fired")
+  assert.equal(report.level, "debug")
+})
+
+await check("serve too-large: a warn-level report carries size and max", async () => {
+  resetReporterForTests()
+  const bodies = collectReports()
+  const result = await serveClipboardRequest(
+    knobDeps({ LACODE_RECEIVE_CLIPBOARD: "1", LACODE_IMAGE_MAX_BYTES: "4" }, async () => PNG_BYTES),
+  )
+  assert.deepEqual(result, { ok: false, error: "too-large", size: PNG_BYTES.length, max: 4 })
+  const report = bodies.find((b) => b.message.startsWith("tunnel.clipboard.serve:"))
+  assert.ok(report, "a tunnel.clipboard.serve report must be fired")
+  assert.equal(report.level, "warn")
+  assert.deepEqual(report.extra?.detail, { size: PNG_BYTES.length, max: 4 })
+})
+
+// --- requestRemoteClipboard retry reporting (execFn seam) ---
+
+const fetchTunnel = { user: "desktop-user", host: "desktop.example", port: 10022, key: "/keys/lacode_notify", connectTimeoutMs: 5000 }
+const fetchExec = (plan) => {
+  const calls = []
+  let index = 0
+  const exec = (command, args, options) => {
+    calls.push({ command, args: [...args], options })
+    const step = plan[Math.min(index, plan.length - 1)]
+    index++
+    return step
+  }
+  return { exec, calls }
+}
+
+await check("fetch double failure: merged detail has both stderrs and a warn report fires", async () => {
+  resetReporterForTests()
+  const bodies = collectReports()
+  const { exec, calls } = fetchExec([
+    { ok: false, stdout: "", stderr: "mux socket dead", detail: undefined },
+    { ok: false, stdout: "", stderr: "connection refused", detail: undefined },
+  ])
+  const result = requestRemoteClipboard(fetchTunnel, { exec })
+  assert.equal(result.ok, false)
+  assert.equal(calls.length, 2)
+  assert.ok(result.detail.includes("connection refused"), "retry stderr must be present")
+  assert.ok(result.detail.includes("mux socket dead"), "first-hop stderr must be preserved")
+  const report = bodies.find((b) => b.message.startsWith("tunnel.clipboard.fetch:"))
+  assert.ok(report, "a tunnel.clipboard.fetch report must be fired")
+  assert.equal(report.level, "warn")
+  assert.equal(report.extra?.detail?.first, "mux socket dead")
+  assert.equal(report.extra?.detail?.retry, "connection refused")
+})
+
+await check("fetch retry success: result ok and a debug report fires", async () => {
+  resetReporterForTests()
+  const bodies = collectReports({ level: "debug" })
+  const data = PNG_BYTES.toString("base64")
+  const { exec, calls } = fetchExec([
+    { ok: false, stdout: "", stderr: "mux socket dead", detail: undefined },
+    { ok: true, stdout: JSON.stringify({ ok: true, size: PNG_BYTES.length, data }), stderr: "" },
+  ])
+  const result = requestRemoteClipboard(fetchTunnel, { exec })
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.bytes, PNG_BYTES)
+  assert.equal(calls.length, 2)
+  const report = bodies.find((b) => b.message.startsWith("tunnel.clipboard.fetch:"))
+  assert.ok(report, "a tunnel.clipboard.fetch report must be fired")
+  assert.equal(report.level, "debug")
+})
+
+resetReporterForTests()
 
 if (failures > 0) {
   process.stdout.write(`\nFAIL: ${failures} check(s) failed\n`)

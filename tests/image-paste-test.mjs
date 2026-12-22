@@ -4,6 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { imagePasteHooks } from "../src/plugins/image-paste.ts"
+import { configureReporter, resetReporterForTests } from "../src/lib/reporter.ts"
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52])
 const HASH = createHash("sha256").update(PNG).digest("hex")
@@ -684,6 +685,35 @@ await check("remoteClipboard option true wins over a disabling env value", async
     if (prev === undefined) delete process.env.LACODE_IMAGE_REMOTE_CLIPBOARD
     else process.env.LACODE_IMAGE_REMOTE_CLIPBOARD = prev
   }
+})
+
+await check("factory throw: still returns {} and fires an image-paste.factory error report", async () => {
+  resetReporterForTests()
+  const bodies = []
+  configureReporter(
+    {
+      appLog: (body) => {
+        bodies.push(body)
+      },
+      file: false,
+    },
+    { dedupeMs: 0 },
+  )
+  const { input } = makeInput()
+  // The factory reads deps.readClipboard; a throwing getter makes the factory
+  // body throw before any hook is returned, exercising the outer catch.
+  const deps = {
+    get readClipboard() {
+      throw new Error("factory exploded")
+    },
+  }
+  const hooks = await imagePasteHooks(input, { dir: mkdtempSync(join(tmpdir(), "lacode-image-")) }, deps)
+  assert.deepEqual(hooks, {})
+  const report = bodies.find((b) => b.message.startsWith("image-paste.factory:"))
+  assert.ok(report, "an image-paste.factory report must be fired")
+  assert.equal(report.level, "error")
+  assert.equal(report.extra?.error?.message, "factory exploded")
+  resetReporterForTests()
 })
 
 if (failures > 0) {

@@ -1899,7 +1899,7 @@ test("completion: different sessions do not interfere", async () => {
   }
 })
 
-test("completion: a foreign dead pid marker still suppresses", async () => {
+test("completion: a foreign dead pid marker is taken over", async () => {
   const dir = mkdtempSync(join(tmpdir(), "lacode-completion-foreign-"))
   const sessionID = `foreign-${process.pid}-${Date.now()}`
   try {
@@ -1907,7 +1907,41 @@ test("completion: a foreign dead pid marker still suppresses", async () => {
     const path = join(dir, `completion.${safeCorrelationKey(sessionID)}`)
     writeFileSync(path, "999999999 done\n")
     const won = await withClaimDir(dir, () => claimCompletion(sessionID, "done"))
-    nodeAssert.equal(won, false, "an existing marker suppresses regardless of pid")
+    nodeAssert.equal(won, true, "a marker whose owner is gone must not swallow the next done")
+    nodeAssert.match(readFileSync(path, "utf8"), /^\d+ done/, "the takeover must install the winner's pid")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("completion: a live pid marker still suppresses", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "lacode-completion-live-"))
+  const sessionID = `live-${process.pid}-${Date.now()}`
+  const holder = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" })
+  try {
+    await new Promise((resolve) => holder.once("spawn", resolve))
+    mkdirSync(dir, { recursive: true })
+    const path = join(dir, `completion.${safeCorrelationKey(sessionID)}`)
+    writeFileSync(path, `${holder.pid} done\n`)
+    const won = await withClaimDir(dir, () => claimCompletion(sessionID, "done"))
+    nodeAssert.equal(won, false, "a marker held by a live process must not be stolen")
+    nodeAssert.equal(readFileSync(path, "utf8"), `${holder.pid} done\n`, "the live marker must be left untouched")
+  } finally {
+    holder.kill()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("completion: a malformed marker is taken over", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "lacode-completion-malformed-"))
+  const sessionID = `malformed-${process.pid}-${Date.now()}`
+  try {
+    mkdirSync(dir, { recursive: true })
+    const path = join(dir, `completion.${safeCorrelationKey(sessionID)}`)
+    writeFileSync(path, "not-a-pid done\n")
+    const won = await withClaimDir(dir, () => claimCompletion(sessionID, "done"))
+    nodeAssert.equal(won, true, "a marker with no leading pid has no live owner to protect")
+    nodeAssert.match(readFileSync(path, "utf8"), /^\d+ done/, "the takeover must install the winner's pid")
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

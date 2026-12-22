@@ -29,6 +29,7 @@ import {
   type TimelineInputEntry,
   type TimelineMessage,
 } from "../lib/timeline.ts"
+import { reportDebug, reportError } from "../lib/reporter.ts"
 // Per-session timeline summarizer.
 //
 // This is a HOOK FACTORY, not a plugin: it returns the hooks object and exports
@@ -278,6 +279,7 @@ export function timelineHooks(input: PluginInput, options?: PluginOptions): Hook
       })
     } catch (error) {
       debug("persist failed", { sessionID: id, error })
+      reportError("timeline.persist", error, { detail: { sessionID: id } })
     }
   }
 
@@ -671,7 +673,7 @@ export function timelineHooks(input: PluginInput, options?: PluginOptions): Hook
       writeFileSync(temp, "")
       for (let i = 0; i < MAX_REPROCESS_SLICES; i++) {
         if (abort?.aborted) {
-          try { rmSync(temp, { force: true }) } catch {}
+          try { rmSync(temp, { force: true }) } catch (error) { reportDebug("timeline.temp-cleanup", "could not remove a temporary timeline file; previous timeline kept", { error }) }
           return `Aborted after ${calls} summarizer calls; previous timeline kept.`
         }
         messages = await expandTaskSessions(client, messages, directory, owned, debug, cursor?.messageID)
@@ -683,7 +685,7 @@ export function timelineHooks(input: PluginInput, options?: PluginOptions): Hook
         const result = await summarize(rootId, info.title ?? "untitled", excerpt.text, prior, open, abort)
         calls++
         if (!result.ok) {
-          try { rmSync(temp, { force: true }) } catch {}
+          try { rmSync(temp, { force: true }) } catch (error) { reportDebug("timeline.temp-cleanup", "could not remove a temporary timeline file; previous timeline kept", { error }) }
           return `Stopped after ${calls} summarizer calls: ${result.error}. Previous timeline kept.`
         }
         if (result.entries.length) {
@@ -692,11 +694,11 @@ export function timelineHooks(input: PluginInput, options?: PluginOptions): Hook
         cursor = excerpt.next
       }
       if (abort?.aborted) {
-        try { rmSync(temp, { force: true }) } catch {}
+        try { rmSync(temp, { force: true }) } catch (error) { reportDebug("timeline.temp-cleanup", "could not remove a temporary timeline file; previous timeline kept", { error }) }
         return `Aborted after ${calls} summarizer calls; previous timeline kept.`
       }
       if (entries === 0) {
-        try { rmSync(temp, { force: true }) } catch {}
+        try { rmSync(temp, { force: true }) } catch (error) { reportDebug("timeline.temp-cleanup", "could not remove a temporary timeline file; previous timeline kept", { error }) }
         return "No entries generated; previous timeline kept."
       }
       renameSync(temp, targetFile)
@@ -718,7 +720,7 @@ export function timelineHooks(input: PluginInput, options?: PluginOptions): Hook
       })
       return `Rebuilt ${messages.length} messages into ${entries} entries with ${calls} summarizer calls.`
     } catch (error) {
-      try { rmSync(temp, { force: true }) } catch {}
+      try { rmSync(temp, { force: true }) } catch (cleanupError) { reportDebug("timeline.temp-cleanup", "could not remove a temporary timeline file; previous timeline kept", { error: cleanupError }) }
       return `Reprocess failed: ${String(error)}. Previous timeline kept.`
     } finally {
       reprocessing.delete(rootId)

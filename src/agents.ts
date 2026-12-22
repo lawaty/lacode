@@ -5,7 +5,7 @@
 // own once it is installed, and would make every agent silently lose its
 // instructions in a published install. Inline text always works. The
 // cartographer's prompt is a module constant (src/lib/cartographer-prompt.ts)
-// so the tracked copy in .opencode/prompts/context.txt can be checked against
+// so the tracked copy in .lacode/prompts/context.txt can be checked against
 // the text actually sent; esbuild inlines it into dist like any other string.
 //
 // Nothing here names a provider or a model. The pooled bases carry no `model`

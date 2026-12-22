@@ -758,7 +758,7 @@ The same gate covers browser automation: every injected agent prompt carries a s
 - [ ] Given the injected agent configs for `build`, `plan`, `explore`, `implement`, and `instructions`, When their permissions are inspected, Then `webfetch` and `websearch` are `allow`.
 - [ ] Given the build agent prompt body, When it is inspected, Then it states web access is available only with explicit user permission for the current request and does not claim web access is denied or cannot be used.
 - [ ] Given any injected agent prompt, When it is inspected, Then it carries the browser-automation soft rule: `playwright_browser_*` is never implied, requires explicit per-request permission, and is never a substitute for file or system access.
-- [ ] Given `.opencode/prompts/build.txt`, When it is inspected, Then it states web access is available only with explicit user permission for the current request, and carries the same browser-automation soft rule.
+- [ ] Given `.lacode/prompts/build.txt`, When it is inspected, Then it states web access is available only with explicit user permission for the current request, and carries the same browser-automation soft rule.
 - [ ] Given the injected agent configs for `build` and `plan`, When their permissions are inspected, Then `read`, `glob`, `grep`, and `list` remain `deny`.
 
 ### US-45: CLI presentation keeps machine output clean

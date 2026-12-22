@@ -5,6 +5,7 @@ import { globSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync 
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
 import { readClipboardImage } from "../lib/clipboard.ts"
+import { reportError } from "../lib/reporter.ts"
 import { isRemote, requestRemoteClipboard, resolveTunnel } from "../tunnel/index.ts"
 import type { ClipboardFetchResult } from "../tunnel/clipboard.ts"
 
@@ -316,15 +317,12 @@ export async function imagePasteHooks(
             return
           }
         } catch (error) {
-          try {
-            input.client.app
-              .log({ body: { service: "image-paste", level: "error", message: `image-paste failed: ${String(error)}` } })
-              .catch(() => {})
-          } catch {}
+          reportError("image-paste.paste", error)
         }
       },
     }
-  } catch {
+  } catch (error) {
+    reportError("image-paste.factory", error)
     return {}
   }
 }

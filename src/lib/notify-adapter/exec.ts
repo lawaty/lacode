@@ -8,6 +8,7 @@
 // This module is pure: it imports nothing from `src/tunnel` or `src/plugins`.
 
 import { spawnSync } from "node:child_process"
+import { reportDebug, reportError } from "../reporter.ts"
 import type { ExecOptions, ExecResult, ExecSeam } from "./types.ts"
 
 /**
@@ -40,6 +41,7 @@ export const exec = (command: string, args: string[], options: ExecOptions = {})
       detail: result.error ? String((result.error as NodeJS.ErrnoException).code ?? result.error.message) : undefined,
     }
   } catch (error) {
+    reportError("notify-adapter.exec", error, { detail: { command } })
     return { ok: false, stdout: "", stderr: "", detail: String(error) }
   }
 }
@@ -59,7 +61,8 @@ export const have = (
       return execFn("where", [command], { timeout: 2000 }).ok
     }
     return execFn("sh", ["-c", `command -v ${command}`], { timeout: 2000 }).ok
-  } catch {
+  } catch (error) {
+    reportDebug("notify-adapter.have", `capability probe for ${command} failed; treating it as absent`, { error })
     return false
   }
 }

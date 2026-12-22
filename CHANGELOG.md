@@ -9,6 +9,24 @@ commit as the changelog entry it describes.
 
 ## [Unreleased]
 
+## [3.0.0-beta.5] — error reporter, review-files sidebar, and prompt migration (2026-12-22)
+
+### Added
+
+- Prompt mirrors moved to `.lacode/prompts/` (canonical, shared across agents); `.opencode/prompts/` accepted only as a legacy fallback.
+- Conditional OpenCode adapter: the `opencode` render target writes `.lacode/opencode/injected.json` and is emitted only when OpenCode is detected in the render root (`opencode.json`, `opencode.jsonc`, or `.opencode`); other targets remain unconditional.
+- Global error reporter (`src/lib/reporter.ts`) for structured error reporting across CLI, TUI, and plugins, with secret redaction, fingerprint dedupe, toast cooldown, sinks (stderr, app log, toast, diagnostics file), env knobs `LACODE_REPORT_LEVEL`/`LACODE_REPORT_DEDUPE_MS`/`LACODE_REPORT_FILE`, and a diagnostics log (`~/.local/share/opencode/lacode/diagnostics.log` by default).
+- `reviewFiles` option and "Files under review" TUI sidebar section listing the session's changed files (default on; disable with `reviewFiles: false` or `{ enabled: false }`).
+
+### Changed
+
+- `bin/oc-sync` now soft-migrates the local OpenCode config dir's prompt mirrors from `~/.config/opencode/.opencode/prompts/` to `~/.config/opencode/.lacode/prompts/` (backup + atomic `{file:}` rewrite + verify, legacy removed only after success), pushes hosts to `~/.config/opencode/.lacode/prompts/`, and cleans the legacy host prompt dir only after a successful push. Both legacy and new `{file:...}` prompt refs remain accepted with legacy fallback.
+
+### Fixed
+
+- Completion notifications: stale per-session completion markers from dead processes are now taken over (matching the pool-ready claim recovery) instead of suppressing completion notifications indefinitely; completion proof-of-work now counts observed session/message activity, not only a `busy` status event, so a plugin loaded mid-session still notifies when the task finishes while truly idle sessions stay suppressed.
+- Linux GUI clipboard: `resolveClipboardEnv` (`src/lib/clipboard.ts`) and `bin/oc-notify-receiver` derive missing `XDG_RUNTIME_DIR`/`WAYLAND_DISPLAY`/`DISPLAY` (and `~/.local/bin` on PATH) in forced-command/sshd sessions so remote clipboard reads work when GUI env vars are absent.
+
 ## [3.0.0-beta.4] — configurable pause shortcut and /pause fallback (2026-12-18)
 
 ### Added
@@ -1648,7 +1666,8 @@ experimental; `latest` remains 0.4.2.
 
 - First published release: pooled subagents over a shared set of models.
 
-[Unreleased]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.6...HEAD
+[Unreleased]: https://github.com/lawaty/lacode/compare/v3.0.0-beta.5...HEAD
+[3.0.0-beta.5]: https://github.com/lawaty/lacode/compare/v3.0.0-beta.4...v3.0.0-beta.5
 [2.8.0-beta.6]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.5...v2.8.0-beta.6
 [2.8.0-beta.5]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.4...v2.8.0-beta.5
 [2.8.0-beta.4]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.3...v2.8.0-beta.4

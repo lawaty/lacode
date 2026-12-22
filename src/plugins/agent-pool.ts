@@ -10,6 +10,7 @@ import { requestQuickRefresh } from "../lib/quick-refresh.ts"
 import { appendPause, extractTaskHandle, formatPauseReceipt, findPause, markResumed, summarizeMessages, writeHandoff } from "../lib/pause.ts"
 import type { Claim } from "../lib/pool.ts"
 import type { PauseCause, PauseRecord } from "../lib/pause.ts"
+import { reportDebug } from "../lib/reporter.ts"
 
 /**
  * Raised when routing finds no usable slot. It is deliberately NOT swallowed by
@@ -330,7 +331,9 @@ const poolHealthLines = (slots: pool.Slot[], now: number, goContract: boolean): 
         lines.push(`last refresh: ${mins < 60 ? `${mins}m ago` : `${Math.floor(mins / 60)}h${mins % 60}m ago`} (${stamp})`)
       }
     }
-  } catch {}
+  } catch (error) {
+    reportDebug("agent-pool.pool-refresh-info", "could not read pool refresh stamp; skipping that status line", { error })
+  }
   try {
     const raw = readFileSync(join(homedir(), ".config", "lacode", "provider-status.json"), "utf8")
     const status = JSON.parse(raw) as {
@@ -347,7 +350,9 @@ const poolHealthLines = (slots: pool.Slot[], now: number, goContract: boolean): 
         `status page: ${status.ok === false ? "unreachable" : (status.overall ?? "unknown")}${detail}${ageS >= 0 ? ` (checked ${ageS}s ago)` : ""}`,
       )
     }
-  } catch {}
+  } catch (error) {
+    reportDebug("agent-pool.provider-status-info", "could not read provider-status.json; skipping that status line", { error })
+  }
   return lines
 }
 
@@ -503,8 +508,9 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         s.connected = new Set(connected.filter((id): id is string => typeof id === "string"))
         // Do not set connectedReady true if all missing; keep previous credentialed
       }
-    } catch {
+    } catch (error) {
       // Keep the last successful set. Until the first success, providerReady fails open.
+      reportDebug("agent-pool.connected-providers", "could not refresh connected providers; keeping the last successful set", { error })
     }
   }
 
@@ -735,16 +741,18 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           const path = writeHandoff(childSessionID, md)
           if (path) record.handoffPath = path
         }
-      } catch {
+      } catch (error) {
         // Degrade silently: no handoff, but the receipt still carries the handle.
+        reportDebug("agent-pool.handoff-summary", "could not read child messages for a handoff summary; receipt still carries the handle", { error })
       }
     }
     let receipt = ""
     try {
       appendPause(record)
       receipt = formatPauseReceipt(record)
-    } catch {
+    } catch (error) {
       // Degrade: a ledger failure must never throw into the hook.
+      reportDebug("agent-pool.pause-ledger", "could not append the pause ledger; receipt omitted", { error })
     }
     const error = `${cancelledPrefix} ${report.message}${receipt ? `\n\n${receipt}` : ""}`
     const updated = { ...part, state: { ...part.state, error } }
@@ -915,7 +923,8 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       const modelInfo = userMsgs[userMsgs.length - 1]?.info?.model
       if (!modelInfo?.providerID) return undefined
       return modelInfo.modelID ? `${modelInfo.providerID}/${modelInfo.modelID}` : modelInfo.providerID
-    } catch {
+    } catch (error) {
+      reportDebug("agent-pool.parent-model", "could not read the parent session's model; leaving it unknown", { error })
       return undefined
     }
   }
@@ -988,7 +997,8 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       }
       if (!slot) return undefined
       return { agent, slot: slot.index, model: slot.model }
-    } catch {
+    } catch (error) {
+      reportDebug("agent-pool.identify-pooled-session", "could not inspect a session to identify a pooled child; leaving it alone", { error })
       return undefined
     }
   }
@@ -1270,8 +1280,9 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         cause === "quota" ? "LaCode: rate limit reset" : "LaCode: overload cleared",
         cause === "quota" ? resetMessage(fresh) : overloadMessage(fresh),
       )
-    } catch {
+    } catch (error) {
       /* a notification is best effort; the log line above is the record */
+      reportDebug("agent-pool.desktop-notice", "desktop recovery notification failed; the log line is the record", { error })
     }
   }
 
@@ -1316,8 +1327,9 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       try {
         const stamp = JSON.parse(readFileSync(probeStampPath, "utf8")) as { at?: number }
         if (Date.now() - Number(stamp?.at ?? 0) < stampWindow) return EMPTY_REPORT
-      } catch {
+      } catch (error) {
         /* no stamp yet; this is the first pass */
+        reportDebug("agent-pool.probe-stamp-read", "no usable probe stamp; treating this as the first pass", { error })
       }
     }
     let report = EMPTY_REPORT
@@ -1330,7 +1342,8 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         let cooling: string[] = []
         try {
           cooling = [...pool.readLimits(s).keys()].filter((model) => !reserve.has(model))
-        } catch {
+        } catch (error) {
+          reportDebug("agent-pool.cooling-read", "could not read cooling limits; probing no models automatically", { error })
           cooling = []
         }
         if (cooling.length === 0) return EMPTY_REPORT
@@ -1345,8 +1358,9 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
     }
     try {
       writeFileSync(probeStampPath, JSON.stringify({ at: Date.now() }))
-    } catch {
+    } catch (error) {
       /* best effort; a missing stamp only costs a redundant pass */
+      reportDebug("agent-pool.probe-stamp-write", "could not write the probe stamp; a redundant pass may follow", { error })
     }
     await announce(report)
     return report
@@ -1376,8 +1390,9 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
   let coolingSeen = new Map<string, { reason?: string; until: number; cause?: pool.StrikeCause }>()
   try {
     for (const [model, strike] of pool.readLimits(s)) coolingSeen.set(model, { reason: strike.reason, until: strike.until, cause: strike.cause })
-  } catch {
+  } catch (error) {
     /* no state dir yet; the first tick will populate it */
+    reportDebug("agent-pool.expiry-baseline", "could not read cooling limits for the expiry watcher; the first tick will populate it", { error })
   }
   const expiryTimer =
     expiryMs > 0
@@ -1388,7 +1403,8 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           let current: ReturnType<typeof pool.readLimits>
           try {
             current = pool.readLimits(s)
-          } catch {
+          } catch (error) {
+            reportDebug("agent-pool.expiry-tick", "could not read cooling limits on the expiry tick; skipping this tick", { error })
             return
           }
           const still = new Set<string>()
@@ -1611,8 +1627,9 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
     let prior: ReturnType<typeof pool.readLimits> = new Map()
     try {
       prior = pool.readLimits(s)
-    } catch {
+    } catch (error) {
       /* no state dir yet */
+      reportDebug("agent-pool.validation-prior", "could not read prior cooling limits; validating without a baseline", { error })
     }
     let report = EMPTY_REPORT
     try {
@@ -2205,8 +2222,9 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
                 try {
                   const detail = typeof originalError === "string" ? originalError : JSON.stringify(originalError)
                   if (typeof detail === "string" && detail.length > 0) message = detail.slice(0, 500)
-                } catch {
+                } catch (error) {
                   // Keep the fallback when the error cannot be stringified.
+                  reportDebug("agent-pool.cancel-detail", "could not stringify a task error; keeping the generic cancel message", { error })
                 }
               }
               const report: AbortReport = {
@@ -2516,8 +2534,9 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       if (typeof taskId === "string" && taskId.length > 0) {
         try {
           if (findPause(taskId)) markResumed(taskId)
-        } catch {
+        } catch (error) {
           // Degrade: a ledger failure must never throw into the hook.
+          reportDebug("agent-pool.resume-ledger", "could not mark a paused task resumed; spawn proceeds unchanged", { error })
         }
       }
       let requested = output.args?.subagent_type
@@ -2695,7 +2714,8 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
                 .messages({ path: { id: child }, query: { directory } })
                 .then((r) => r.data)
                 .catch(() => undefined)
-            } catch {
+            } catch (error) {
+              reportDebug("agent-pool.paid-usage", "could not read child messages for paid-spend accounting; charging the slot unit", { error })
               msgs = undefined
             }
           }

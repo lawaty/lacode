@@ -450,8 +450,8 @@ test("auditMap reports a missing vocab.md when the five nav files are present", 
 })
 
 test("the prompt the model runs is the tracked prompt, and it states the contract", () => {
-  const tracked = readFileSync(join(process.cwd(), ".opencode", "prompts", "context.txt"), "utf8")
-  assert.equal(AGENTS.context.prompt, tracked, "src/agents.ts and .opencode/prompts/context.txt must not drift")
+  const tracked = readFileSync(join(process.cwd(), ".lacode", "prompts", "context.txt"), "utf8")
+  assert.equal(AGENTS.context.prompt, tracked, "src/agents.ts and .lacode/prompts/context.txt must not drift")
   for (const phrase of [
     "[binding]",
     "[provisional]",

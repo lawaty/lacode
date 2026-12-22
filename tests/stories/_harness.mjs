@@ -17,7 +17,7 @@
 // Nothing here reaches the network, spawns a real model, or sleeps for a wall
 // clock second longer than it must.
 
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs"
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -68,6 +68,19 @@ if (!process.env.XDG_CONFIG_HOME) {
 }
 // Story tests must never install real systemd timers.
 process.env.LACODE_NO_TIMER_MIGRATION = "1"
+// Default: bootLaCode() story suites must not spawn real desktop helpers.
+// When unset, point at a no-op helper so findNotifyHelper() picks it first and
+// no real desktop notification is spawned. Explicitly-set values are preserved
+// (tests that set their own helper/stub, or clear it to exercise missing-helper).
+if (process.env.OC_NOTIFY_HELPER === undefined) {
+  const notifyBin = scratch("lacode-notify-stub-")
+  const helper = join(notifyBin, "oc-notify")
+  // Succeeds with empty output/stderr so deliverViaHelper reports ok and no
+  // desktop notification is emitted. Uses /bin/sh (no bash/node dependency).
+  writeFileSync(helper, "#!/bin/sh\nexit 0\n")
+  chmodSync(helper, 0o755)
+  process.env.OC_NOTIFY_HELPER = helper
+}
 
 /**
  * A controllable clock.

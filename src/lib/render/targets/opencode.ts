@@ -7,7 +7,8 @@ export const openCode: RenderTarget = {
   displayName: "OpenCode (native; export only)",
   status: "supported",
   docsUrl: "",
-  detection: { files: ["opencode.json", "opencode.jsonc"] },
+  detection: { files: ["opencode.json", "opencode.jsonc", ".opencode"] },
+  conditional: true,
   capabilities: {
     imports: true,
     subagents: true,
@@ -16,7 +17,7 @@ export const openCode: RenderTarget = {
   },
   artifacts: [
     {
-      path: ".lacode/render/opencode/injected.json",
+      path: ".lacode/opencode/injected.json",
       kind: "export",
       policy: "marker-gated",
     },
@@ -25,7 +26,7 @@ export const openCode: RenderTarget = {
   compose(model) {
     return [
       {
-        path: ".lacode/render/opencode/injected.json",
+        path: ".lacode/opencode/injected.json",
         content: JSON.stringify(
           {
             "_lacodeRender": marker("opencode"),
@@ -39,6 +40,6 @@ export const openCode: RenderTarget = {
     ];
   },
   setup: [
-    "OpenCode loads these natively via the plugin, so this export is for transparency/auditing only; nothing needs to be imported from the generated file.",
+    "OpenCode loads these natively via the plugin, so this export is for transparency/auditing only; nothing needs to be imported from the generated file. This adapter is emitted only when OpenCode is detected in the render root (opencode.json, opencode.jsonc, or .opencode).",
   ],
 };

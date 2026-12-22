@@ -1,0 +1,100 @@
+/** @jsxImportSource @opentui/solid */
+import type { TuiPlugin, TuiPluginModule } from "@opencode-ai/plugin/tui"
+import { reportDebug } from "../lib/reporter.ts"
+import { REVIEW_FILES_MAX_ROWS, reviewFilesRows, rowsSignature, type ReviewFileItem } from "../lib/review-files-view.ts"
+
+let registered = false
+
+/** One row per file under review, plus one overflow row. */
+const ROW_COUNT = REVIEW_FILES_MAX_ROWS + 1
+
+type ReviewFileLine = { content: string; requestRender?: () => void }
+
+const tui: TuiPlugin = async (api) => {
+  if (registered) return
+  registered = true
+  // built-in sidebar panels are context 100, MCP 200, LSP 300, todo 400, files 500, so 140 places files under review right after context and above the timeline at 150
+  api.slots.register({
+    order: 140,
+    slots: {
+      // The rows are static and their text is written through the renderable's
+      // `content` setter. Solid signals are deliberately NOT used here: the
+      // plugin's `solid-js` is a different instance from the TUI renderer's, so
+      // signal updates never reach the screen. Plain renderables always do.
+      sidebar_content(ctx, props) {
+        const rows: (ReviewFileLine | undefined)[] = []
+        let header: ReviewFileLine | undefined
+        const muted = ctx.theme.current.textMuted
+        const sessionId = props.session_id
+        let lastSignature: string | undefined
+
+        const paint = () => {
+          let items: ReadonlyArray<ReviewFileItem> = []
+          if (typeof api.state?.session?.diff === "function") {
+            try {
+              const result = api.state.session.diff(sessionId) as ReadonlyArray<ReviewFileItem>
+              if (Array.isArray(result)) items = result
+            } catch (error) {
+              // A state fetch must never throw out of the interval callback;
+              // degrade to "no files" the way timeline's readEntries does.
+              reportDebug("tui.review-files", "session.diff failed; degrading to empty sidebar", { error })
+            }
+          }
+          const signature = rowsSignature(items)
+          if (signature === lastSignature) return
+          lastSignature = signature
+          const next = reviewFilesRows(items)
+          if (header) {
+            header.content = items.length === 0 ? "" : "Files under review"
+            header.requestRender?.()
+          }
+          for (let i = 0; i < ROW_COUNT; i++) {
+            const row = rows[i]
+            if (!row) continue
+            row.content = next[i] ?? ""
+            row.requestRender?.()
+          }
+        }
+
+        const timer = setInterval(paint, 1000)
+        timer.unref?.()
+        api.lifecycle.onDispose(() => clearInterval(timer))
+
+        return (
+          <box flexDirection="column">
+            <text
+              fg={muted}
+              ref={(node: ReviewFileLine | undefined) => {
+                header = node
+              }}
+            >
+              Files under review
+            </text>
+            {Array.from({ length: ROW_COUNT }, (_, index) => (
+              <text
+                wrapMode="word"
+                width={"100%"}
+                flexShrink={0}
+                ref={(node: ReviewFileLine | undefined) => {
+                  rows[index] = node
+                  // The last row mounts after every earlier one, so paint once
+                  // the whole column exists rather than showing a blank frame.
+                  if (index === ROW_COUNT - 1) paint()
+                }}
+              >
+                {""}
+              </text>
+            ))}
+          </box>
+        )
+      },
+    },
+  })
+}
+
+const plugin: TuiPluginModule & { id: string } = {
+  id: "lacode.review-files",
+  tui,
+}
+
+export default plugin

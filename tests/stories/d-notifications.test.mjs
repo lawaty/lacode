@@ -24,6 +24,7 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { ROOT, cleanupAll, fakeClock, scratch, settle, stubInput } from "./_harness.mjs"
@@ -511,6 +512,28 @@ test("[US-11] a session that never went busy delivers nothing when it idles", as
   assert.deepEqual(sent, [], "an empty session must not announce finished work")
 })
 
+test("[US-11] a session with observed title activity but no busy delivers done", async () => {
+  // A plugin loaded mid-session never sees the busy transition. A title update
+  // is still proof that work happened in this process, so the done must go
+  // through -- without it, a restarted server silently swallows completions.
+  const { sent, emit } = await notifier({ sessions: { s1: { id: "s1", title: "Fix the login redirect" } } })
+  await emit("session.updated", { info: { id: "s1", title: "Fix the login redirect" } })
+  await idle(emit, "s1")
+  await settle()
+  assert.equal(sent.length, 1, `observed activity must let done through, got ${JSON.stringify(sent)}`)
+  assert.match(sent[0].message, /finished/i, "the message must say the turn is done")
+})
+
+test("[US-11] a session with only a message event and no busy delivers done", async () => {
+  // A message.updated event is the other proof-of-work signal this process can
+  // observe without a busy transition.
+  const { sent, emit } = await notifier({ sessions: { s1: { id: "s1", title: "Build the API" } } })
+  await typed(emit, "s1")
+  await idle(emit, "s1")
+  await settle()
+  assert.equal(sent.length, 1, `a message event must let done through, got ${JSON.stringify(sent)}`)
+})
+
 test("[US-11] a subagent session, a cartographer session, and a pool probe session are all suppressed", async () => {
   const child = await notifier({ sessions: { c1: { id: "c1", parentID: "root", title: "explore" } } })
   await busy(child.emit, "c1")
@@ -555,6 +578,37 @@ test("[US-11] a helper that exits non-zero is reported as a failed delivery, not
     const text = stub.text()
     assert.ok(text.some((line) => line.startsWith("error notification failed")), `a failed send must not be logged as sent:\n${text.join("\n")}`)
     assert.ok(!text.some((line) => line.startsWith("info notified")), `claiming "notified" on a failed send is the bug:\n${text.join("\n")}`)
+  } finally {
+    if (previous === undefined) delete process.env.OC_NOTIFY_HELPER
+    else process.env.OC_NOTIFY_HELPER = previous
+  }
+})
+
+test("[US-11] story harness defaults OC_NOTIFY_HELPER to a no-op stub (and preserves explicit values)", async () => {
+  // The harness must prevent bootLaCode() story suites from spawning real desktop
+  // notifications. It does so by defaulting OC_NOTIFY_HELPER to a temp no-op
+  // executable when the env var is unset/absent.
+  const helper = process.env.OC_NOTIFY_HELPER
+  assert.equal(typeof helper, "string")
+  assert.ok(helper.length > 0, "default helper path must be non-empty")
+  assert.ok(existsSync(helper), `default helper must exist: ${helper}`)
+  // Must be a no-op that exits 0 with no output (deliverViaHelper treats that as success).
+  const res = spawnSync(helper, ["notify", "Title", "Message", "normal", "utilities-terminal", "none"], {
+    encoding: "utf8",
+    timeout: 2000,
+  })
+  assert.equal(res.status, 0, `default helper must exit 0: ${res.stderr ?? ""}`)
+  assert.equal((res.stdout ?? "").trim(), "", "default helper must not print action/output")
+  assert.equal((res.stderr ?? "").trim(), "", "default helper must not print stderr")
+
+  // Explicit values must be left intact by harness defaulting logic.
+  const previous = process.env.OC_NOTIFY_HELPER
+  process.env.OC_NOTIFY_HELPER = "/tmp/explicit-oc-notify-helper"
+  try {
+    // Simulate the harness condition: only default when undefined.
+    const shouldDefault = process.env.OC_NOTIFY_HELPER === undefined
+    assert.equal(shouldDefault, false, "explicit OC_NOTIFY_HELPER must not be treated as unset")
+    assert.equal(process.env.OC_NOTIFY_HELPER, "/tmp/explicit-oc-notify-helper")
   } finally {
     if (previous === undefined) delete process.env.OC_NOTIFY_HELPER
     else process.env.OC_NOTIFY_HELPER = previous

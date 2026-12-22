@@ -322,7 +322,7 @@ to check is that permission rule, not the map's content.
 ## Reference
 
 - The agent and command definitions, as injected: `src/agents.ts`, `src/commands.ts`.
-- The prompt the model actually runs, in one place: `src/lib/cartographer-prompt.ts`; the tracked copy is `.opencode/prompts/context.txt`, and a test pins equality.
+- The prompt the model actually runs, in one place: `src/lib/cartographer-prompt.ts`; the tracked copy is `.lacode/prompts/context.txt`, and a test pins equality.
 - The idle/edit trigger and the post-run audit wiring: `src/plugins/context-autoupdate.ts`.
 - The schema, budget, lifecycle and deterministic drift check: `src/lib/map-schema.ts`.
 

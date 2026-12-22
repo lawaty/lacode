@@ -8,6 +8,8 @@
  */
 import type { TuiPlugin, TuiPluginApi, TuiPluginModule } from "@opencode-ai/plugin/tui"
 import type { PluginOptions } from "@opencode-ai/plugin"
+import { watchFile, unwatchFile } from "node:fs"
+import { configureReporter, report, reportDebug } from "../lib/reporter.ts"
 import { createRecorder, type Recorder } from "../voice/recorder.ts"
 import { resolveGroqKey, transcribe } from "../voice/groq.ts"
 import { parseQuestionAnswers, parsePermissionReply, cleanTranscript } from "../voice/parse.ts"
@@ -16,10 +18,16 @@ import type { ParsedQuestion } from "../voice/parse.ts"
 import { createVoiceClient } from "../voice/transport.ts"
 import { VOICE_PROTOCOL_VERSION } from "../voice/protocol.ts"
 import timelineMod from "./timeline.tsx"
+import reviewFilesMod from "./review-files.tsx"
 import { runPauseSubagent } from "./pause.ts"
 import { readModes, toggleMode, type ModeName } from "../lib/modes.ts"
 import { isYoloPermission } from "../lib/permission-kinds.ts"
-import { installClipboardShim } from "./clipboard-shim.ts"
+import {
+  installClipboardShim,
+  shimLogPath,
+  readShimLogEntries,
+  shimHopMessage,
+} from "./clipboard-shim.ts"
 
 export type VoiceOptions = {
   enabled?: boolean
@@ -414,12 +422,88 @@ async function answerWithText(
   toast(api, { variant: "success", message: labels })
 }
 
+/**
+ * Watch the shim diagnostics file and surface fresh failures as toasts.
+ * Wrapped so a missing file or a bad entry can never throw into the plugin.
+ */
+function startShimDiagnosticsWatch(api: TuiPluginApi, logPath: string): void {
+  try {
+    // A failure from the previous TUI run within 10 minutes still deserves a
+    // toast. ISO timestamps are fixed-width UTC, so lexicographic compare is
+    // chronological; note `date -u` has 1-second resolution, so two failures
+    // within the same second collapse to one.
+    const startup = readShimLogEntries(logPath, { maxAgeMs: 10 * 60_000, limit: 1 })
+    let lastSeen = startup[0]?.at ?? ""
+    if (startup[0]) {
+      const mapped = shimHopMessage(startup[0])
+      report("clipboard.shim", mapped.message, {
+        level: mapped.level,
+        detail: { hop: startup[0].hop, code: startup[0].code, log: logPath },
+      })
+    }
+
+    const onChange = (): void => {
+      try {
+        const entries = readShimLogEntries(logPath, { maxAgeMs: 60_000, limit: 5 })
+        const fresh = entries.filter((entry) => entry.at > lastSeen)
+        if (fresh.length === 0) return
+        const newest = fresh[fresh.length - 1]
+        lastSeen = newest.at
+        const mapped = shimHopMessage(newest)
+        // One toast per burst; the reporter's 60s dedupe + 10-min toast
+        // cooldown bound repeats.
+        report("clipboard.shim", mapped.message, {
+          level: mapped.level,
+          detail: { hop: newest.hop, code: newest.code, log: logPath },
+        })
+      } catch {
+        // The file may have vanished mid-read; nothing to surface.
+      }
+    }
+    watchFile(logPath, { interval: 2000 }, onChange)
+    api.lifecycle.onDispose(() => unwatchFile(logPath, onChange))
+  } catch {
+    // Diagnostics are best-effort; they must never break plugin load.
+  }
+}
+
 const tui: TuiPlugin = async (api, options) => {
+  // Attach the TUI sinks to the global reporter. Merge-only: the server
+  // plugin's sinks from src/index.ts are preserved when both load. This sits
+  // above the voice `enabled` gate -- paste diagnostics must not depend on
+  // voice being on.
+  configureReporter({
+    appLog: (body) => api.client?.app?.log?.({ body }),
+    showToast: (body) => {
+      api.ui.toast({
+        title: body.title,
+        message: body.message,
+        variant: body.variant,
+        duration: body.duration,
+      })
+    },
+  })
+
   // Install the remote clipboard shim before any await: opencode's native
-  // Ctrl+Shift+V paste spawns wl-paste/xclip with PATH at spawn time, so the
+  // Ctrl+V paste spawns wl-paste/xclip with PATH at spawn time, so the
   // wrappers must be on PATH before the TUI starts handling input. The shim is
   // synchronous and never throws, so it cannot prevent plugin load.
-  installClipboardShim()
+  const shim = installClipboardShim()
+  if (shim.installed) {
+    startShimDiagnosticsWatch(api, shimLogPath())
+  } else if (shim.reason === "no-tunnel") {
+    report("clipboard.shim", "remote image paste unavailable: no tunnel config (OC_LOCAL_USER) — see docs/TUNNEL.md", {
+      level: "warn",
+      detail: { reason: "no-tunnel" },
+    })
+  } else if (shim.reason === "error") {
+    report("clipboard.shim", `clipboard shim install failed: ${shim.detail ?? "unknown error"}`, {
+      level: "error",
+      detail: { reason: "error" },
+    })
+  } else {
+    reportDebug("clipboard.shim", `clipboard shim not installed (${shim.reason ?? "unknown"})`)
+  }
 
   // The timeline sidebar is a separate feature from voice. Register it FIRST:
   // a voice option that turns the rest off, or a throw anywhere in the voice
@@ -436,6 +520,23 @@ const tui: TuiPlugin = async (api, options) => {
       // A broken sidebar must never cost dictation, but it must not be silent:
       // this line is how a registration failure is diagnosed after the fact.
       void api.client?.app?.log?.({ body: { service: "timeline", level: "warn", message: `timeline sidebar registration failed: ${String(error)}` } })?.catch?.(() => {})
+    }
+  }
+
+  const reviewFilesOpts = (options ?? {}) as { reviewFiles?: boolean | { enabled?: boolean } }
+  const reviewFilesOff =
+    reviewFilesOpts.reviewFiles === false ||
+    (typeof reviewFilesOpts.reviewFiles === "object" && reviewFilesOpts.reviewFiles !== null && reviewFilesOpts.reviewFiles.enabled === false)
+  if (!reviewFilesOff) {
+    try {
+      await reviewFilesMod.tui(api, options)
+    } catch (error) {
+      // A broken sidebar must never cost dictation, but it must not be silent:
+      // this line is how a registration failure is diagnosed after the fact.
+      report("tui.review-files", `review-files sidebar registration failed: ${String(error)}`, {
+        level: "warn",
+        error,
+      })
     }
   }
 

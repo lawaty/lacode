@@ -7,7 +7,7 @@
 # $HOME/.config/opencode. So each item in the sync set is sourced from whichever
 # of the two actually owns it:
 #
-#   from CONFIG_DIR  opencode.jsonc, AGENTS.md, commands/, rules/, .opencode/prompts/
+#   from CONFIG_DIR  opencode.jsonc, AGENTS.md, commands/, rules/, .lacode/prompts/ (legacy .opencode/prompts/ accepted)
 #   from REPO_DIR    bin/oc, bin/oc-notify, src/, presets/, plugins/
 #
 # Get this wrong and the sync is silently wrong in one of two directions: a path
@@ -658,6 +658,105 @@ PREPARED_CONFIG_REPLACED=""
 PREPARED_CONFIG_INLINED=""
 cleanup_prepared_config() { [[ -n "$PREPARED_CONFIG" ]] && rm -f "$PREPARED_CONFIG"; }
 trap cleanup_prepared_config EXIT
+
+# Soft-migrate the local config dir from the legacy .opencode/prompts location
+# to .lacode/prompts. Idempotent and safe to run repeatedly:
+#   - .lacode/prompts exists                  -> no-op (new wins; never merge/delete legacy)
+#   - only .opencode/prompts exists            -> copy to .lacode/prompts, rewrite
+#        opencode.jsonc prompt refs, then remove legacy prompts dir
+#   - neither exists / both exist              -> no-op
+# The new prompts dir is installed first, then the config is swapped atomically
+# (temp + verify no legacy prefix remains + mv), then the legacy dir is removed.
+# This way a failed dir install leaves config pointing at the legacy dir (no swap),
+# and a failed config swap leaves both dirs present with config still pointing at
+# the legacy dir (consistent). The legacy dir is removed ONLY after both the new
+# dir and rewritten config are in place, so a half-migration cannot lose prompts.
+migrate_prompts_dir() {
+  local new_dir="$CONFIG_DIR/.lacode/prompts"
+  local old_dir="$CONFIG_DIR/.opencode/prompts"
+  local cfg="$CONFIG_DIR/opencode.jsonc"
+
+  [[ -d "$new_dir" ]] && return 0
+  [[ -d "$old_dir" ]] || return 0
+
+  if [[ ! -f "$cfg" ]]; then
+    echo "oc-sync: $cfg not found; refusing to migrate prompt refs (legacy prompts left in place)" >&2
+    return 1
+  fi
+
+  local backup="${cfg}.bak-lacode-prompts"
+  if ! cp -a "$cfg" "$backup"; then
+    echo "oc-sync: could not back up $cfg before prompt migration" >&2
+    return 1
+  fi
+
+  local tmp
+  tmp="$(mktemp "${cfg}.XXXXXX")" || return 1
+  if ! python3 - "$cfg" "$tmp" <<'PY'
+import sys
+
+src, dest = sys.argv[1], sys.argv[2]
+old = "{file:./.opencode/prompts/"
+new = "{file:./.lacode/prompts/"
+with open(src, encoding="utf-8") as fh:
+    raw = fh.read()
+rewritten = raw.replace(old, new)
+if old in rewritten:
+    print("oc-sync: legacy prompt ref still present after rewrite", file=sys.stderr)
+    sys.exit(2)
+with open(dest, "w", encoding="utf-8") as fh:
+    fh.write(rewritten)
+PY
+  then
+    rm -f "$tmp"
+    echo "oc-sync: failed to rewrite prompt refs in $cfg; legacy prompts left in place" >&2
+    return 1
+  fi
+
+  # Verify the temp result has no remaining legacy prefix before swapping it in.
+  if grep -qF '{file:./.opencode/prompts/' "$tmp"; then
+    rm -f "$tmp"
+    echo "oc-sync: migrated config still contains legacy prompt refs; refusing to swap" >&2
+    return 1
+  fi
+
+  local new_tmp="${new_dir}.tmp.$$"
+  rm -rf -- "$new_tmp"
+  mkdir -p "$(dirname -- "$new_dir")"
+  if ! cp -a "$old_dir" "$new_tmp"; then
+    rm -f "$tmp"
+    rm -rf -- "$new_tmp"
+    echo "oc-sync: could not copy $old_dir -> $new_dir (legacy prompts left in place)" >&2
+    return 1
+  fi
+
+  # Install the new prompts dir first. If this fails, config is untouched and
+  # still points at the legacy dir (consistent).
+  if ! mv -f "$new_tmp" "$new_dir"; then
+    rm -f "$tmp"
+    rm -rf -- "$new_tmp"
+    echo "oc-sync: could not install $new_dir; legacy prompts left in place" >&2
+    return 1
+  fi
+
+  # Swap the config only after the new dir is in place. If this fails, both
+  # dirs are present and config still points at the legacy dir (consistent).
+  if ! mv -f "$tmp" "$cfg"; then
+    rm -f "$tmp"
+    echo "oc-sync: could not install rewritten $cfg; legacy prompts left in place" >&2
+    return 1
+  fi
+
+  # Config rewritten and new dir installed: the legacy dir is now safe to remove.
+  if ! rm -rf -- "$old_dir"; then
+    echo "oc-sync: config rewritten but could not remove legacy $old_dir" >&2
+    return 1
+  fi
+
+  ok "migrated prompts dir to $new_dir (config refs rewritten, backup: $backup)"
+  return 0
+}
+
 prepare_config() {
   local src="$CONFIG_DIR/opencode.jsonc" tmp info
   tmp="$(mktemp "${TMPDIR:-/tmp}/oc-sync-opencode.XXXXXX.jsonc")" || return 1
@@ -677,30 +776,41 @@ pattern = re.compile(r'"file://[^"]*/lacode/dist/index\.js"|"@lawaty/lacode(?:@[
 new, count = pattern.subn(f'"{spec}"', raw)
 
 # Hosts run opencode from arbitrary project directories. A prompt written as
-# {file:./.opencode/prompts/NAME} would then be resolved against the project,
-# which usually has no .opencode, and every such agent would lose its prompt.
-# Inline the text here so the pushed config is self-contained.
-prompts_dir = os.path.join(config_dir, ".opencode", "prompts")
+# {file:./.lacode/prompts/NAME} (or the legacy {file:./.opencode/prompts/NAME})
+# would then be resolved against the project, which usually has neither
+# directory, and every such agent would lose its prompt. Inline the text here
+# so the pushed config is self-contained. Resolve against .lacode/prompts/
+# first, then the legacy .opencode/prompts/, so a config still carrying the
+# old reference keeps working until it is rewritten.
+prompts_dirs = [
+    os.path.join(config_dir, ".lacode", "prompts"),
+    os.path.join(config_dir, ".opencode", "prompts"),
+]
 inlined = 0
 missing = []
 
 def inline_prompt(match):
     global inlined
-    name = match.group(1)
-    path = os.path.join(prompts_dir, name)
-    try:
-        with open(path, encoding="utf-8") as fh:
-            text = fh.read()
-    except OSError:
-        missing.append(name)
-        return match.group(0)
-    inlined += 1
-    return json.dumps(text, ensure_ascii=False)
+    name = match.group(2)
+    for prompts_dir in prompts_dirs:
+        path = os.path.join(prompts_dir, name)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
+        except OSError:
+            continue
+        inlined += 1
+        return json.dumps(text, ensure_ascii=False)
+    missing.append(name)
+    return match.group(0)
 
-new = re.sub(r'"\{file:\./\.opencode/prompts/([^}"]+)\}"', inline_prompt, new)
+new = re.sub(r'"\{file:\./(\.lacode|\.opencode)/prompts/([^}"]+)\}"', inline_prompt, new)
 if missing:
     print(
-        "oc-sync: prompt file(s) missing from " + prompts_dir + ": " + ", ".join(missing),
+        "oc-sync: prompt file(s) missing from "
+        + " or ".join(prompts_dirs)
+        + ": "
+        + ", ".join(missing),
         file=sys.stderr,
     )
     sys.exit(1)
@@ -716,6 +826,10 @@ PY
 }
 
 if [[ $WITH_CONFIG -eq 1 && $DRY_RUN -eq 0 ]]; then
+  if ! migrate_prompts_dir; then
+    bad "could not migrate local prompts dir to .lacode/prompts"
+    exit 1
+  fi
   if prepare_config; then
     if [[ "$PREPARED_CONFIG_REPLACED" -gt 0 || "$PREPARED_CONFIG_INLINED" -gt 0 ]]; then
       ok "opencode.jsonc prepared: LaCode entry -> @lawaty/lacode@${PREPARED_CONFIG_VERSION} (${PREPARED_CONFIG_REPLACED} replaced, ${PREPARED_CONFIG_INLINED} prompt file(s) inlined)"
@@ -1404,10 +1518,10 @@ for HOST in "${HOSTS[@]}"; do
   if [[ $WITH_CONFIG -eq 1 ]]; then
     echo "  --- opencode config ---"
     if [[ $DRY_RUN -eq 1 ]]; then
-      ok "[dry-run] would rsync src/, presets/, plugins/ (from $REPO_DIR) and opencode.jsonc (LaCode dev path rewritten to the published spec), AGENTS.md, commands/, rules/, .opencode/prompts/ (from $CONFIG_DIR) (remote backed up first)"
+      ok "[dry-run] would rsync src/, presets/, plugins/ (from $REPO_DIR) and opencode.jsonc (LaCode dev path rewritten to the published spec), AGENTS.md, commands/, rules/, .lacode/prompts/ (from $CONFIG_DIR, legacy .opencode/prompts/ fallback) (remote backed up first)"
     else
       if timeout "$SSH_TIMEOUT" "${SSH_BASE[@]}" "$HOST" \
-           "tar czf ~/opencode-config-backup-\$(date +%Y%m%d-%H%M%S).tar.gz --ignore-failed-read -C ~/.config/opencode opencode.jsonc presets src plugins .opencode AGENTS.md commands rules 2>/dev/null" >/dev/null 2>&1; then
+           "tar czf ~/opencode-config-backup-\$(date +%Y%m%d-%H%M%S).tar.gz --ignore-failed-read -C ~/.config/opencode opencode.jsonc presets src plugins .opencode .lacode AGENTS.md commands rules 2>/dev/null" >/dev/null 2>&1; then
         ok "remote config backed up to ~/opencode-config-backup-*.tar.gz"
       else
         warn "remote backup failed - skipping config sync for $HOST"
@@ -1464,26 +1578,31 @@ for HOST in "${HOSTS[@]}"; do
           push "$DIR/" "$CONFIG_DIR/$DIR/" "${HOST}:~/.config/opencode/$DIR/" || continue
         fi
       done
-      # .opencode/ narrows to prompts/ and is sourced from CONFIG_DIR. Two
-      # changes, both forced by the split:
-      #   * contents -- .opencode/ carries a package.json, a lockfile and a
-      #     63 MB node_modules in BOTH trees (the per-agent @opencode-ai/plugin
-      #     install). Syncing the directory wholesale pushed all of it; the one
-      #     file the hosts actually read is the prompt opencode.jsonc resolves
-      #     through {file:./.opencode/prompts/...}.
-      #   * source -- prompts exist in the config dir AND, tracked, in the repo.
-      #     The config dir wins because the host must match the machine that runs,
-      #     which is what this script exists to guarantee. The repo's copy is
-      #     version-controlled, so if the two drift the tracked one is the one to
-      #     update and re-copy; that duplication is a known open question, not
-      #     something to resolve by picking the other source here.
-      if [[ -d "$CONFIG_DIR/.opencode/prompts" ]]; then
-        timeout "$SSH_TIMEOUT" "${SSH_BASE[@]}" "$HOST" 'mkdir -p ~/.config/opencode/.opencode/prompts' >/dev/null 2>&1
-        push ".opencode/prompts/" "$CONFIG_DIR/.opencode/prompts/" "${HOST}:~/.config/opencode/.opencode/prompts/" || continue
+      # Prompts are sourced from CONFIG_DIR. The canonical location is
+      # .lacode/prompts/; .opencode/prompts/ is accepted as a legacy fallback
+      # for an unmigrated config dir (migrate_prompts_dir should have moved it).
+      # We push only prompts/: the old .opencode/ also carried a package.json,
+      # a lockfile and node_modules in both trees, none of which belong on a host.
+      local_prompts_dir=""
+      if [[ -d "$CONFIG_DIR/.lacode/prompts" ]]; then
+        local_prompts_dir="$CONFIG_DIR/.lacode/prompts"
+      elif [[ -d "$CONFIG_DIR/.opencode/prompts" ]]; then
+        local_prompts_dir="$CONFIG_DIR/.opencode/prompts"
       fi
-      # .opencode/context/ is the derived map of whatever projects a host works
-      # on, so each host regenerates its own and it is never shipped -- which the
-      # narrowed path above now makes structural rather than an --exclude.
+      if [[ -n "$local_prompts_dir" ]]; then
+        timeout "$SSH_TIMEOUT" "${SSH_BASE[@]}" "$HOST" 'mkdir -p ~/.config/opencode/.lacode/prompts' >/dev/null 2>&1
+        if push ".lacode/prompts/" "$local_prompts_dir/" "${HOST}:~/.config/opencode/.lacode/prompts/"; then
+          # After a successful push of the new path, remove only the legacy
+          # prompts dir on the host (same remote step, single ssh command).
+          # Do NOT touch .opencode/node_modules|package.json.
+          timeout "$SSH_TIMEOUT" "${SSH_BASE[@]}" "$HOST" 'if [ -d ~/.config/opencode/.lacode/prompts ]; then rm -rf -- ~/.config/opencode/.opencode/prompts; fi' >/dev/null 2>&1 || true
+        else
+          continue
+        fi
+      fi
+      # .lacode/context/ and .opencode/context/ are derived maps of whatever
+      # projects a host works on, so each host regenerates its own and neither
+      # is ever shipped -- which the narrowed path above now makes structural.
       # node_modules / package-lock.json / tests/ / dist/ are intentionally not
       # synced: each host keeps its own install and SDK version.
     fi

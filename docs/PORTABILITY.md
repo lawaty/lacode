@@ -33,7 +33,7 @@ lacode render --target codex --stdout
 
 | Target | Status | Files written | Capabilities | Degradation / notes |
 | --- | --- | --- | --- | --- |
-| `opencode` | supported | `.lacode/render/opencode/injected.json` | export only (native plugin loads agent/command config) | Audit/transparency export. OpenCode still uses the config hook natively; do not import this file. |
+| `opencode` | supported | `.lacode/opencode/injected.json` (only when OpenCode is detected: `opencode.json`, `opencode.jsonc`, or `.opencode` in the render root) | export only (native plugin loads agent/command config) | Conditional adapter: emitted only when OpenCode is detected in the render root; otherwise skipped with `skip opencode (not detected: ...)` and no artifacts. Audit/transparency export. OpenCode still uses the config hook natively; do not import this file. Other targets are unaffected and render without detection files. |
 | `claude-code` | supported | `.lacode/render/claude/instructions.md`; `CLAUDE.md` pointer line; `.claude/agents/lacode-{build,plan,review,ykb,explore,implement,context}.md`; `.claude/commands/lacode/{context-init,context-update,context-review}.md` | imports, subagents, commands, YAML frontmatter | Emits Claude-native agent/command files plus one `CLAUDE.md` `@`-import pointer line. Hooks/MCP are out of scope. |
 | `codex` | supported | `.lacode/render/codex/AGENTS-lacode.md`; `AGENTS.md` pointer line | no imports, no subagents, no commands, no frontmatter | Roles/commands degrade to sections in the instructions document. Codex reads `AGENTS.md`; the pointer line is followed by the model, not guaranteed by the engine. |
 | `copilot` | supported | `.github/instructions/lacode.instructions.md`; `.github/copilot-instructions.md` | no imports, no subagents, no commands, YAML frontmatter | Roles/commands degrade to sections. Both files are marker-gated LaCode-owned outputs; duplication is intentional (scoped instructions file + broad repo-wide fallback). |
@@ -44,7 +44,8 @@ lacode render --target codex --stdout
 
 ### `opencode`
 
-- Writes `.lacode/render/opencode/injected.json` with a `<!-- lacode:render target=opencode schema=v1 -->` marker in `_lacodeRender`, plus the injected `agent` and `command` objects.
+- Writes `.lacode/opencode/injected.json` with a `<!-- lacode:render target=opencode schema=v1 -->` marker in `_lacodeRender`, plus the injected `agent` and `command` objects.
+- This adapter is conditional: it is emitted only when OpenCode is detected in the render root (`opencode.json`, `opencode.jsonc`, or `.opencode`). When none of those exist, the target is skipped (`skip opencode (not detected: opencode.json, opencode.jsonc, .opencode)`), produces no artifacts, and does not affect the exit code. `--check` treats a skipped conditional target as clean (no missing/drift). Other (non-conditional) targets are unaffected and render without detection files.
 - This is an export/audit artifact only. OpenCode loads LaCode natively through the plugin config hook; nothing needs to import the generated JSON.
 - The export keeps canonical prompt text (it is not sanitized for external hosts).
 
@@ -190,7 +191,7 @@ Antigravity is **experimental**. These external format checks must be confirmed 
 ## OpenCode parity notes
 
 - OpenCode native behavior is unchanged: LaCode still injects agents/commands through the OpenCode config hook.
-- The `opencode` render target is export/audit only (`.lacode/render/opencode/injected.json`); it is not imported by OpenCode.
+- The `opencode` render target is export/audit only (`.lacode/opencode/injected.json`), emitted only when OpenCode is detected in the render root (`opencode.json`, `opencode.jsonc`, or `.opencode`); it is not imported by OpenCode.
 - External rendered instructions always include the critique section. (OpenCode runtime prompt-critique is opt-in; rendered external instructions do not depend on that runtime toggle.)
 - External role prompts are sanitized: the OpenCode pool-unavailable section is removed; lines mentioning pool mechanics (`pooled`, `pool`, `slots`, `cooldowns`, `quota`, `standby`, `last-resort`, `failover`, `rate limit`, `ceiling`) are removed; `@basic` becomes `the default agent`; `@expert` / `` `expert` `` becomes `the expert agent`; `Free Via Zen` is removed.
 - The hidden `instructions` agent is not rendered.

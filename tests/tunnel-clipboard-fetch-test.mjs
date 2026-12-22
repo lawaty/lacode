@@ -120,7 +120,7 @@ await check("ssh error (non-zero exit) is a transport failure and never throws",
     result = requestRemoteClipboard(directTunnel, { exec })
   })
   assertTransport(result)
-  assert.equal(result.detail, "Permission denied (publickey)")
+  assert.equal(result.detail, "Permission denied (publickey) (first attempt: Permission denied (publickey))")
   assert.equal(calls.length, 2, "a failed hop retries once, both attempts failing")
 })
 

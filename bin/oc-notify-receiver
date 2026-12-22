@@ -116,6 +116,64 @@ clipboard_env_get() {
   printf '%s' "$result"
 }
 
+# Derive the GUI env a forced command / sshd session leaves unset. wl-paste and
+# xclip need these to find the compositor / X socket; without them wl-paste
+# reports "no image" even when the clipboard holds one. Fill ONLY what is
+# missing -- never overwrite a value the caller already set. Bash 3.2-safe:
+# no arrays-of-globs, no mapfile, no [[ -v ]], and every ${...:-} guards against
+# `set -u`. Nothing here writes to stdout (that is the JSON protocol).
+clipboard_resolve_display_env() {
+  local uid dir sock
+
+  if [[ -z "${XDG_RUNTIME_DIR:-}" ]]; then
+    uid="$(id -u 2>/dev/null || printf '')"
+    if [[ -n "$uid" ]]; then
+      dir="/run/user/$uid"
+      [[ -d "$dir" ]] && export XDG_RUNTIME_DIR="$dir"
+    fi
+  fi
+
+  if [[ -z "${WAYLAND_DISPLAY:-}" && -n "${XDG_RUNTIME_DIR:-}" ]]; then
+    # Sorted, first real wayland-* socket; skip *.lock and non-sockets.
+    for sock in "$XDG_RUNTIME_DIR"/wayland-*; do
+      [[ -e "$sock" || -L "$sock" ]] || continue
+      [[ "$sock" == *.lock ]] && continue
+      [[ -S "$sock" ]] || continue
+      export WAYLAND_DISPLAY="${sock##*/}"
+      break
+    done
+  fi
+
+  if [[ -z "${DISPLAY:-}" ]]; then
+    for sock in /tmp/.X11-unix/X[0-9]*; do
+      [[ -S "$sock" ]] || continue
+      local num="${sock##*/X}"
+      [[ "$num" =~ ^[0-9]+$ ]] || continue
+      export DISPLAY=":$num"
+      break
+    done
+  fi
+
+  # sshd's forced-command PATH omits ~/.local/bin, where wl-paste often lives.
+  # Without it `command -v wl-paste` fails and the clipboard reads as no-image
+  # even with the GUI variables above. Prepend the directory when HOME is set
+  # and that EXACT colon-delimited segment is not already present. The sentinel
+  # match (":$dir:" inside ":${PATH}:") is bash 3.2-safe, needs no arrays or
+  # word splitting, and ${PATH:-} keeps `set -u` happy when PATH is unset.
+  # Nothing here writes to stdout -- that is the JSON protocol.
+  if [[ -n "${HOME:-}" ]]; then
+    local local_bin="$HOME/.local/bin"
+    local path_with_colons=":${PATH:-}:"
+    if [[ "$path_with_colons" != *":$local_bin":* ]]; then
+      if [[ -n "${PATH:-}" ]]; then
+        export PATH="$local_bin:$PATH"
+      else
+        export PATH="$local_bin:/usr/local/bin:/usr/bin:/bin"
+      fi
+    fi
+  fi
+}
+
 serve_clipboard_request() {
   local knob_file="${HOME:-}/.config/opencode/receive.env"
   local flag max_raw max=4194304 tmp size data
@@ -132,6 +190,10 @@ serve_clipboard_request() {
   if [[ "$max_raw" =~ ^[0-9]+$ ]] && (( max_raw > 0 )); then
     max="$max_raw"
   fi
+
+  # sshd runs this forced command with a bare environment. Derive the missing
+  # GUI variables before probing/running wl-paste or xclip; pre-set values win.
+  clipboard_resolve_display_env
 
   tmp="$(mktemp "${TMPDIR:-/tmp}/lacode-clipboard.XXXXXX" 2>/dev/null)" || {
     echo "oc-notify: clipboard-image: could not create a temporary file" >&2

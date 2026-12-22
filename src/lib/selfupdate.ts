@@ -24,6 +24,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statS
 import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { PACKAGE_NAME } from "./package-root.ts"
+import { reportDebug } from "./reporter.ts"
 
 export const REGISTRY_LATEST = `https://registry.npmjs.org/${PACKAGE_NAME}/latest`
 /** Re-check the registry at most this often per machine. */
@@ -193,8 +194,9 @@ export function writeState(state: UpdateState, path = STATE_PATH): void {
   try {
     mkdirSync(dirname(path), { recursive: true })
     writeFileSync(path, JSON.stringify(state))
-  } catch {
+  } catch (error) {
     // losing the throttle marker only costs an extra check next time
+    reportDebug("selfupdate.state-write", "could not write the update throttle marker; an extra check may follow", { error })
   }
 }
 
@@ -354,14 +356,16 @@ export async function refreshCache(opts: {
   if (ok) {
     try {
       rmSync(aside, { recursive: true, force: true })
-    } catch {
+    } catch (error) {
       // a leftover backup costs disk, not correctness
+      reportDebug("selfupdate.stale-cleanup", "could not remove the stale cache backup; leaving it on disk", { error })
     }
   } else {
     try {
       renameSync(aside, cacheRoot)
-    } catch {
+    } catch (error) {
       // the failed install may have recreated cacheRoot; leave both
+      reportDebug("selfupdate.cache-restore", "could not restore the old cache after a failed install; leaving both dirs", { error })
     }
   }
   return {

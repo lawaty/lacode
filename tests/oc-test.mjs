@@ -11,6 +11,7 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process"
 import { test as nodeTest } from "node:test"
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync, chmodSync, symlinkSync } from "node:fs"
+import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { join } from "node:path"
@@ -328,7 +329,7 @@ check("every synced item is read from the tree that owns it", () => {
   const fromRepo = ['$REPO_DIR/bin/$SCRIPT', '$REPO_DIR/src/', '$REPO_DIR/presets/', '$REPO_DIR/plugins/']
   const fromConfig = [
     '$CONFIG_DIR/opencode.jsonc', '$CONFIG_DIR/AGENTS.md', '$CONFIG_DIR/$DIR',
-    '$CONFIG_DIR/.opencode/prompts', '$CONFIG_DIR/.opencode/prompts/',
+    '$CONFIG_DIR/.lacode/prompts',
   ]
   for (const needle of fromRepo) {
     assert(src.includes(needle), `the repo owns this and it must be sourced there: ${needle}`)
@@ -336,6 +337,8 @@ check("every synced item is read from the tree that owns it", () => {
   for (const needle of fromConfig) {
     assert(src.includes(needle), `the config dir owns this and it must be sourced there: ${needle}`)
   }
+  // Legacy .opencode/prompts is accepted only as a fallback source / migration input.
+  assert(src.includes('$CONFIG_DIR/.opencode/prompts'), "the legacy prompts dir must remain a recognized fallback source")
   // The inverse, which is how the regression presents: a package path read out
   // of the config dir, where it does not exist.
   for (const stale of ['$CONFIG_DIR/bin/', '$CONFIG_DIR/src', '$CONFIG_DIR/presets', '$CONFIG_DIR/plugins']) {
@@ -344,39 +347,275 @@ check("every synced item is read from the tree that owns it", () => {
   // .opencode/ carries a package.json, a lockfile and tens of megabytes of
   // node_modules in both trees, so only prompts/ may be pushed.
   assert(!/push "\.opencode\/" /.test(src), "the whole .opencode/ must not be pushed, only .opencode/prompts/")
+  // Host prompt destination is the new .lacode path.
+  assert(src.includes('${HOST}:~/.config/opencode/.lacode/prompts/'), "host prompt destination must be ~/.config/opencode/.lacode/prompts/")
+  assert(!src.includes('${HOST}:~/.config/opencode/.opencode/prompts/'), "host prompt destination must not be the legacy .opencode/prompts path")
+})
+
+check("host prompt push uses .lacode destination and cleans legacy host dir after push", () => {
+  const src = read("oc-sync")
+  // Source selection prefers new, falls back to legacy.
+  assert(src.includes('local_prompts_dir="$CONFIG_DIR/.lacode/prompts"'), "must prefer .lacode/prompts as source")
+  assert(src.includes('local_prompts_dir="$CONFIG_DIR/.opencode/prompts"'), "must fall back to legacy .opencode/prompts as source")
+  // Push destination is the new path.
+  assert(src.includes("mkdir -p ~/.config/opencode/.lacode/prompts"), "must create new host prompts dir")
+  assert(src.includes('${HOST}:~/.config/opencode/.lacode/prompts/'), "must push to new host prompts dir")
+  // Legacy host dir removed only after successful push, and only that prompts dir.
+  const pushIdx = src.indexOf('push ".lacode/prompts/" "$local_prompts_dir/" "${HOST}:~/.config/opencode/.lacode/prompts/"')
+  const rmIdx = src.indexOf("rm -rf -- ~/.config/opencode/.opencode/prompts")
+  assert(pushIdx !== -1, "new-path push must exist")
+  assert(rmIdx !== -1, "legacy host prompts cleanup must exist")
+  assert(rmIdx > pushIdx, "legacy host cleanup must come after the push")
+  // Scoped to prompts dir only.
+  assert(!src.includes("rm -rf -- ~/.config/opencode/.opencode'\n"), "must not remove the whole .opencode dir on host")
+  assert(src.includes("rm -rf -- ~/.config/opencode/.opencode/prompts"), "cleanup must target only the legacy prompts dir")
+})
+
+check("migrate_prompts_dir soft-migrates legacy config prompts to .lacode", () => {
+  const src = read("oc-sync")
+  // Extract migrate_prompts_dir function body by running it in a controlled bash harness.
+  const run = (setup) => {
+    const dir = mkdtempSync(join(tmpdir(), "oc-migrate-"))
+    const home = join(dir, "home")
+    const cfg = join(home, ".config", "opencode")
+    mkdirSync(cfg, { recursive: true })
+    // minimal oc-sync helpers used by migrate_prompts_dir
+    const harness = join(dir, "harness.sh")
+    writeFileSync(harness, `#!/usr/bin/env bash
+set -euo pipefail
+CONFIG_DIR=${JSON.stringify(cfg)}
+ok() { echo "OK:$*"; }
+warn() { echo "WARN:$*" >&2; }
+bad() { echo "BAD:$*" >&2; }
+${src.match(/migrate_prompts_dir\(\) \{[\s\S]*?\n\}\n/)[0]}
+${setup}
+`)
+    chmodSync(harness, 0o755)
+    const res = spawnSync("bash", [harness], { encoding: "utf8", env: { ...process.env, HOME: home } })
+    return { dir, home, cfg, res }
+  }
+
+  // (a) legacy-only -> .lacode created, config refs rewritten, backup created, legacy removed.
+  {
+    const { dir, cfg, res } = run(`
+mkdir -p "$CONFIG_DIR/.opencode/prompts"
+printf 'hello "world"\\n' > "$CONFIG_DIR/.opencode/prompts/build.txt"
+cat > "$CONFIG_DIR/opencode.jsonc" <<'JSON'
+{ "agent": { "build": { "prompt": "{file:./.opencode/prompts/build.txt}" }, "x": "{file:./.opencode/prompts/build.txt}" } }
+JSON
+migrate_prompts_dir
+`)
+    try {
+      assert(res.status === 0, `expected success: ${res.status} ${res.stdout} ${res.stderr}`)
+      assert(existsSync(join(cfg, ".lacode", "prompts", "build.txt")), "new prompts dir must exist")
+      assert(readFileSync(join(cfg, ".lacode", "prompts", "build.txt"), "utf8") === 'hello "world"\n', "prompt content must be identical")
+      assert(!existsSync(join(cfg, ".opencode", "prompts")), "legacy prompts dir must be removed after successful rewrite")
+      const rewritten = readFileSync(join(cfg, "opencode.jsonc"), "utf8")
+      assert(!rewritten.includes("{file:./.opencode/prompts/"), "legacy refs must be gone")
+      assert(rewritten.includes("{file:./.lacode/prompts/build.txt}"), "new refs must be present")
+      // count occurrences
+      assert(rewritten.split("{file:./.lacode/prompts/build.txt}").length - 1 === 2, "both refs must be rewritten")
+      assert(existsSync(join(cfg, "opencode.jsonc.bak-lacode-prompts")), "backup must be created")
+      const backup = readFileSync(join(cfg, "opencode.jsonc.bak-lacode-prompts"), "utf8")
+      assert(backup.includes("{file:./.opencode/prompts/"), "backup must preserve original")
+      assert(res.stdout.includes("migrated prompts dir"), "must report migration")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
+  // (b) already-new -> no-op (legacy left if both exist).
+  {
+    const { dir, cfg, res } = run(`
+mkdir -p "$CONFIG_DIR/.lacode/prompts" "$CONFIG_DIR/.opencode/prompts"
+printf 'new\\n' > "$CONFIG_DIR/.lacode/prompts/build.txt"
+printf 'old\\n' > "$CONFIG_DIR/.opencode/prompts/build.txt"
+cat > "$CONFIG_DIR/opencode.jsonc" <<'JSON'
+{ "agent": { "build": { "prompt": "{file:./.lacode/prompts/build.txt}" } } }
+JSON
+migrate_prompts_dir
+`)
+    try {
+      assert(res.status === 0, `expected success: ${res.status} ${res.stderr}`)
+      assert(readFileSync(join(cfg, ".lacode", "prompts", "build.txt"), "utf8") === "new\n", "new dir must be untouched")
+      assert(existsSync(join(cfg, ".opencode", "prompts", "build.txt")), "legacy dir must be left when new exists")
+      assert(readFileSync(join(cfg, ".opencode", "prompts", "build.txt"), "utf8") === "old\n", "legacy content untouched")
+      const cfgText = readFileSync(join(cfg, "opencode.jsonc"), "utf8")
+      assert(cfgText.includes("{file:./.lacode/prompts/build.txt}"), "config must be untouched")
+      assert(!existsSync(join(cfg, "opencode.jsonc.bak-lacode-prompts")), "no backup on no-op")
+      assert(res.stdout.trim() === "", "no migration message on no-op")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
+  // (c) neither exists -> no-op.
+  {
+    const { dir, cfg, res } = run(`
+cat > "$CONFIG_DIR/opencode.jsonc" <<'JSON'
+{ "agent": {} }
+JSON
+migrate_prompts_dir
+`)
+    try {
+      assert(res.status === 0, `expected success: ${res.status} ${res.stderr}`)
+      assert(!existsSync(join(cfg, ".lacode", "prompts")), "no new dir created")
+      assert(!existsSync(join(cfg, ".opencode", "prompts")), "no legacy dir created")
+      assert(res.stdout.trim() === "", "silent no-op")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
+  // (d) rewrite failure keeps legacy dir (simulated by making config unwritable target dir? use a broken config path)
+  {
+    const dir = mkdtempSync(join(tmpdir(), "oc-migrate-fail-"))
+    const home = join(dir, "home")
+    const cfg = join(home, ".config", "opencode")
+    mkdirSync(join(cfg, ".opencode", "prompts"), { recursive: true })
+    writeFileSync(join(cfg, ".opencode", "prompts", "build.txt"), "x\n")
+    // No opencode.jsonc -> migration must fail and keep legacy
+    const harness = join(dir, "harness.sh")
+    writeFileSync(harness, `#!/usr/bin/env bash
+set -uo pipefail
+CONFIG_DIR=${JSON.stringify(cfg)}
+ok() { echo "OK:$*"; }
+warn() { echo "WARN:$*" >&2; }
+bad() { echo "BAD:$*" >&2; }
+${src.match(/migrate_prompts_dir\(\) \{[\s\S]*?\n\}\n/)[0]}
+migrate_prompts_dir
+echo "STATUS:$?"
+`)
+    chmodSync(harness, 0o755)
+    const res = spawnSync("bash", [harness], { encoding: "utf8", env: { ...process.env, HOME: home } })
+    try {
+      assert(res.stdout.includes("STATUS:1"), `must fail: ${res.stdout} ${res.stderr}`)
+      assert(existsSync(join(cfg, ".opencode", "prompts", "build.txt")), "legacy dir must be kept on failure")
+      // .lacode/prompts may have been copied (copy happens before rewrite) - that's acceptable as long as legacy not deleted;
+      // but our implementation copies then fails before delete; the copied dir existing is harmless and new-wins applies.
+      // The critical invariant: legacy is NOT removed.
+      assert(existsSync(join(cfg, ".opencode", "prompts")), "legacy must remain")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
 })
 
 check("prepare_config inlines project-relative prompt files", () => {
   const src = read("oc-sync")
-  const block = /<<'PY'\n([\s\S]*?)\nPY\n/.exec(src)
-  assert(block, "prepare_config must embed a PY program")
+  // prepare_config embeds a python inliner (the block that contains inline_prompt).
+  const blocks = [...src.matchAll(/<<'PY'\n([\s\S]*?)\nPY\n/g)].map(m => m[1])
+  const block = blocks.find(b => b.includes("def inline_prompt"))
+  assert(block, "prepare_config must embed a PY inliner program")
 
-  const dir = mkdtempSync(join(tmpdir(), "oc-inline-"))
-  try {
-    const cfg = join(dir, "cfg")
-    mkdirSync(join(cfg, ".opencode", "prompts"), { recursive: true })
-    writeFileSync(join(cfg, ".opencode", "prompts", "build.txt"), 'hello "world"\nline2 caf\u00e9\n')
-    writeFileSync(
-      join(cfg, "opencode.jsonc"),
-      '{ "agent": { "build": { "prompt": "{file:./.opencode/prompts/build.txt}" } } }\n',
-    )
-
+  const runInline = (cfg, dir) => {
     const prog = join(dir, "prog.py")
-    writeFileSync(prog, block[1] + "\n")
+    writeFileSync(prog, block + "\n")
     const dest = join(dir, "out.jsonc")
     const stdout = execFileSync(
       "python3",
       [prog, join(cfg, "opencode.jsonc"), dest, REPO, cfg],
       { encoding: "utf8" },
     )
+    return { dest, stdout }
+  }
 
-    const text = readFileSync(dest, "utf8")
-    assert(!text.includes("{file:"), "no {file: reference may survive")
-    assert(text.includes('hello \\"world\\"'), "the prompt text must be inlined and JSON-escaped")
-    const fields = stdout.trim().split(/\s+/)
-    assert(fields[fields.length - 1] === "1", "one prompt file must be reported inlined")
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
+  // (a) New form resolved from $CONFIG_DIR/.lacode/prompts/.
+  {
+    const dir = mkdtempSync(join(tmpdir(), "oc-inline-new-"))
+    try {
+      const cfg = join(dir, "cfg")
+      mkdirSync(join(cfg, ".lacode", "prompts"), { recursive: true })
+      writeFileSync(join(cfg, ".lacode", "prompts", "build.txt"), 'hello "world"\nline2 café\n')
+      writeFileSync(
+        join(cfg, "opencode.jsonc"),
+        '{ "agent": { "build": { "prompt": "{file:./.lacode/prompts/build.txt}" } } }\n',
+      )
+      const { dest, stdout } = runInline(cfg, dir)
+      const text = readFileSync(dest, "utf8")
+      assert(!text.includes("{file:"), "no {file: reference may survive")
+      assert(text.includes('hello \\"world\\"'), "the prompt text must be inlined and JSON-escaped")
+      const fields = stdout.trim().split(/\s+/)
+      assert(fields[fields.length - 1] === "1", "one prompt file must be reported inlined")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
+  // (a2) Both dirs exist -> .lacode wins (new wins).
+  {
+    const dir = mkdtempSync(join(tmpdir(), "oc-inline-both-"))
+    try {
+      const cfg = join(dir, "cfg")
+      mkdirSync(join(cfg, ".lacode", "prompts"), { recursive: true })
+      mkdirSync(join(cfg, ".opencode", "prompts"), { recursive: true })
+      writeFileSync(join(cfg, ".lacode", "prompts", "build.txt"), 'new\n')
+      writeFileSync(join(cfg, ".opencode", "prompts", "build.txt"), 'old\n')
+      writeFileSync(
+        join(cfg, "opencode.jsonc"),
+        '{ "agent": { "build": { "prompt": "{file:./.lacode/prompts/build.txt}" } } }\n',
+      )
+      const { dest } = runInline(cfg, dir)
+      const text = readFileSync(dest, "utf8")
+      assert(text.includes('new\\n'), "new .lacode prompt must win over legacy")
+      assert(!text.includes('old'), "legacy prompt must not be used when new exists")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
+  // (b) Legacy form resolved from $CONFIG_DIR/.opencode/prompts/ (fallback).
+  {
+    const dir = mkdtempSync(join(tmpdir(), "oc-inline-legacy-"))
+    try {
+      const cfg = join(dir, "cfg")
+      mkdirSync(join(cfg, ".opencode", "prompts"), { recursive: true })
+      writeFileSync(join(cfg, ".opencode", "prompts", "build.txt"), 'legacy "world"\n')
+      writeFileSync(
+        join(cfg, "opencode.jsonc"),
+        '{ "agent": { "build": { "prompt": "{file:./.opencode/prompts/build.txt}" } } }\n',
+      )
+      const { dest, stdout } = runInline(cfg, dir)
+      const text = readFileSync(dest, "utf8")
+      assert(!text.includes("{file:"), "no {file: reference may survive")
+      assert(text.includes('legacy \\"world\\"'), "the legacy prompt text must be inlined and JSON-escaped")
+      const fields = stdout.trim().split(/\s+/)
+      assert(fields[fields.length - 1] === "1", "one prompt file must be reported inlined")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
+  // (c) A prompt missing from both dirs still fails fatally.
+  {
+    const dir = mkdtempSync(join(tmpdir(), "oc-inline-missing-"))
+    try {
+      const cfg = join(dir, "cfg")
+      mkdirSync(cfg, { recursive: true })
+      writeFileSync(
+        join(cfg, "opencode.jsonc"),
+        '{ "agent": { "build": { "prompt": "{file:./.lacode/prompts/build.txt}" } } }\n',
+      )
+      const prog = join(dir, "prog.py")
+      writeFileSync(prog, block + "\n")
+      const dest = join(dir, "out.jsonc")
+      let failed = false
+      try {
+        execFileSync(
+          "python3",
+          [prog, join(cfg, "opencode.jsonc"), dest, REPO, cfg],
+          { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+        )
+      } catch (error) {
+        failed = true
+        assert(error.status === 1, `a prompt missing from both dirs must exit 1, got ${error.status}`)
+        const err = String(error.stderr || "") + String(error.stdout || "") + String(error.message || "")
+        assert(err.includes("build.txt"), `the fatal error must name the missing prompt file: ${err}`)
+      }
+      assert(failed, "a prompt missing from both dirs must fail, not silently pass")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   }
 })
 
@@ -636,6 +875,95 @@ check("receiver actually splits the payload, on this machine's bash", () => {
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
+})
+
+check("receiver derives WAYLAND_DISPLAY and finds wl-paste in ~/.local/bin under a bare sshd env", () => {
+  // The forced command runs with no XDG_RUNTIME_DIR / WAYLAND_DISPLAY / DISPLAY
+  // and a PATH that omits ~/.local/bin. wl-paste lives in $HOME/.local/bin, so
+  // the receiver must BOTH derive the GUI variables from the well-known socket
+  // locations AND prepend ~/.local/bin to PATH, or it reports no-image even
+  // when the clipboard holds one. It must NOT overwrite a value the caller set.
+  const home = mkdtempSync(path.join(tmpdir(), "ocsync-clipenv-"))
+  const localBin = path.join(home, ".local", "bin")
+  const config = path.join(home, ".config", "opencode")
+  const runtime = path.join(home, "runtime")
+  mkdirSync(localBin, { recursive: true })
+  mkdirSync(config, { recursive: true })
+  mkdirSync(runtime)
+  writeFileSync(path.join(config, "receive.env"), "LACODE_RECEIVE_CLIPBOARD=1\n")
+
+  // A real unix socket named wayland-1 inside the runtime dir.
+  const socketPath = path.join(runtime, "wayland-1")
+  const server = createServer()
+  const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 1, 2, 3, 4, 5])
+
+  // A fake wl-paste that succeeds ONLY when both variables are set and
+  // non-empty, and prints minimal PNG bytes. It records what it saw. It lives
+  // in ~/.local/bin -- NOT on the child PATH -- so finding it proves the PATH
+  // fallback. It also records PATH so we can assert no dev PATH leaked in.
+  const seen = path.join(home, "wl-paste.env")
+  writeFileSync(
+    path.join(localBin, "wl-paste"),
+    `#!/bin/sh\n` +
+      `printf '%s|%s|%s\\n' "\${XDG_RUNTIME_DIR-}" "\${WAYLAND_DISPLAY-}" "\${PATH-}" >> ${JSON.stringify(seen)}\n` +
+      `if [ -n "\${XDG_RUNTIME_DIR-}" ] && [ -n "\${WAYLAND_DISPLAY-}" ]; then\n` +
+      `  printf '\\211PNG\\r\\n\\032\\n\\000\\000\\000\\r\\001\\002\\003\\004\\005'\n` +
+      `  exit 0\n` +
+      `fi\n` +
+      `exit 1\n`,
+  )
+  chmodSync(path.join(localBin, "wl-paste"), 0o755)
+
+  // Deliberately bare child PATH: no ~/.local/bin, and none of the developer's
+  // real PATH entries. The receiver must add ~/.local/bin itself.
+  const childPath = "/usr/bin:/bin"
+  const runReceiver = (extraEnv) => spawnSync("bash", [path.join(BIN, "oc-notify-receiver")], {
+    encoding: "utf8",
+    env: {
+      PATH: childPath,
+      HOME: home,
+      SSH_ORIGINAL_COMMAND: "clipboard-image",
+      // Bare environment: no GUI variables at all.
+      XDG_RUNTIME_DIR: runtime,
+      ...extraEnv,
+    },
+  })
+
+  return new Promise((resolve, reject) => {
+    server.once("error", reject)
+    server.listen(socketPath, () => {
+      try {
+        // WAYLAND_DISPLAY unset -> derived from the socket -> ok:true, and
+        // wl-paste is found via the prepended ~/.local/bin.
+        const bare = runReceiver({ WAYLAND_DISPLAY: "" })
+        assert(bare.status === 0, `receiver must exit 0: ${bare.stderr}`)
+        const parsed = JSON.parse(bare.stdout.trim())
+        assert(parsed.ok === true, `expected ok:true, got ${bare.stdout.trim()}`)
+        assert(parsed.size === PNG.length, `expected size ${PNG.length}, got ${parsed.size}`)
+        const seenLines = readFileSync(seen, "utf8").trim().split("\n")
+        const parts = seenLines[0].split("|")
+        assert(parts[0] === runtime, `wl-paste must see the derived XDG_RUNTIME_DIR, got ${JSON.stringify(parts[0])}`)
+        assert(parts[1] === "wayland-1", `wl-paste must see the derived WAYLAND_DISPLAY, got ${JSON.stringify(parts[1])}`)
+        assert(parts[2] === `${localBin}:${childPath}`, `PATH must be ~/.local/bin prepended to the child PATH, got ${JSON.stringify(parts[2])}`)
+        assert(!parts[2].includes(process.env.PATH), "the developer's real PATH must not leak into the child")
+
+        // A pre-set WAYLAND_DISPLAY is preserved, not overwritten.
+        writeFileSync(seen, "")
+        const preset = runReceiver({ WAYLAND_DISPLAY: "wayland-custom" })
+        assert(preset.status === 0, `receiver must exit 0: ${preset.stderr}`)
+        const presetParsed = JSON.parse(preset.stdout.trim())
+        assert(presetParsed.ok === true, `expected ok:true with a preset display, got ${preset.stdout.trim()}`)
+        const presetLines = readFileSync(seen, "utf8").trim().split("\n")
+        assert(presetLines[0].split("|")[1] === "wayland-custom", `preset display must be preserved, got ${JSON.stringify(presetLines[0])}`)
+        resolve()
+      } catch (error) {
+        reject(error)
+      } finally {
+        server.close()
+        rmSync(home, { recursive: true, force: true })
+      }
+    })
+  })
 })
 
 check("receiver never evaluates the payload, and says why", () => {

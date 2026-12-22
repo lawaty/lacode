@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { mkdtemp } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 
 const REPO = join(import.meta.dirname, "..")
@@ -163,4 +163,105 @@ test("render --target generic --stdout --out <tmp> prints exactly the pointer li
   assert.ok(!output.includes("- keep changes small"), `stdout must not print existing file content, got: ${output}`)
   // --stdout must not mutate the file
   assert.strictEqual(readFileSync(agentsPath, "utf8"), existing)
+})
+
+test("render --target opencode without opencode detection → skipped, no files written, exit 0", async () => {
+  const tmpDir = await mkdtemp(join(tmpdir(), "lacode-render-"))
+  const result = runLacode(["render", "--target", "opencode", "--out", tmpDir])
+  assert.strictEqual(result.status, 0, `expected exit 0, got ${result.status}`)
+  const output = result.stdout || ""
+  assert.ok(
+    output.includes("skip opencode (not detected:"),
+    `stdout must indicate opencode skipped, got: ${output}`,
+  )
+  assert.strictEqual(
+    existsSync(join(tmpDir, ".lacode", "opencode", "injected.json")),
+    false,
+    "injected.json must not be written without detection",
+  )
+  assert.strictEqual(
+    existsSync(join(tmpDir, ".lacode", "render", "opencode", "injected.json")),
+    false,
+    "old injected.json path must not be written",
+  )
+})
+
+test("render --target opencode with opencode.json → writes .lacode/opencode/injected.json, exit 0", async () => {
+  const tmpDir = await mkdtemp(join(tmpdir(), "lacode-render-"))
+  writeFileSync(join(tmpDir, "opencode.json"), "{}\n")
+  const result = runLacode(["render", "--target", "opencode", "--out", tmpDir])
+  assert.strictEqual(result.status, 0, `expected exit 0, got ${result.status}`)
+  const output = result.stdout || ""
+  assert.ok(!output.includes("skip opencode"), `stdout must not skip opencode, got: ${output}`)
+  const injectedPath = join(tmpDir, ".lacode", "opencode", "injected.json")
+  assert.strictEqual(existsSync(injectedPath), true, "injected.json must exist at .lacode/opencode/injected.json")
+  assert.ok(readFileSync(injectedPath, "utf8").includes("<!-- lacode:render target=opencode"), "must contain marker")
+})
+
+test("render --target opencode with .opencode dir → writes .lacode/opencode/injected.json, exit 0", async () => {
+  const tmpDir = await mkdtemp(join(tmpdir(), "lacode-render-"))
+  mkdirSync(join(tmpDir, ".opencode"), { recursive: true })
+  const result = runLacode(["render", "--target", "opencode", "--out", tmpDir])
+  assert.strictEqual(result.status, 0, `expected exit 0, got ${result.status}`)
+  assert.strictEqual(
+    existsSync(join(tmpDir, ".lacode", "opencode", "injected.json")),
+    true,
+    "injected.json must exist when .opencode dir present",
+  )
+})
+
+test("render --target opencode with opencode.jsonc → writes .lacode/opencode/injected.json, exit 0", async () => {
+  const tmpDir = await mkdtemp(join(tmpdir(), "lacode-render-"))
+  writeFileSync(join(tmpDir, "opencode.jsonc"), "{}\n")
+  const result = runLacode(["render", "--target", "opencode", "--out", tmpDir])
+  assert.strictEqual(result.status, 0, `expected exit 0, got ${result.status}`)
+  const output = result.stdout || ""
+  assert.ok(!output.includes("skip opencode"), `stdout must not skip opencode, got: ${output}`)
+  assert.strictEqual(
+    existsSync(join(tmpDir, ".lacode", "opencode", "injected.json")),
+    true,
+    "injected.json must exist when opencode.jsonc present",
+  )
+})
+
+test("render --check --target opencode without detection → clean, exit 0, no missing", async () => {
+  const tmpDir = await mkdtemp(join(tmpdir(), "lacode-render-"))
+  const result = runLacode(["render", "--check", "--target", "opencode", "--out", tmpDir])
+  assert.strictEqual(result.status, 0, `expected exit 0, got ${result.status}`)
+  const output = result.stdout || ""
+  assert.ok(!output.includes("missing"), `stdout must not report missing, got: ${output}`)
+  assert.ok(!output.includes("drift"), `stdout must not report drift, got: ${output}`)
+})
+
+test("render --target generic in dir with no detection files → still renders (non-conditional regression)", async () => {
+  const tmpDir = await mkdtemp(join(tmpdir(), "lacode-render-"))
+  const result = runLacode(["render", "--target", "generic", "--out", tmpDir])
+  assert.strictEqual(result.status, 0, `expected exit 0, got ${result.status}`)
+  assert.strictEqual(
+    existsSync(join(tmpDir, ".lacode", "render", "generic", "instructions.md")),
+    true,
+    "generic instructions must be written without detection files",
+  )
+})
+
+test("render --target opencode --stdout without detection → skip line, no artifact printed", async () => {
+  const tmpDir = await mkdtemp(join(tmpdir(), "lacode-render-"))
+  const result = runLacode(["render", "--target", "opencode", "--stdout", "--out", tmpDir])
+  assert.strictEqual(result.status, 0, `expected exit 0, got ${result.status}`)
+  const output = result.stdout || ""
+  assert.ok(output.includes("skip opencode (not detected:"), `stdout must indicate skip, got: ${output}`)
+  assert.ok(!output.includes("=== .lacode/opencode/injected.json ==="), `stdout must not print artifact, got: ${output}`)
+})
+
+test("render --target opencode --dry-run without detection → skip line, nothing written", async () => {
+  const tmpDir = await mkdtemp(join(tmpdir(), "lacode-render-"))
+  const result = runLacode(["render", "--target", "opencode", "--dry-run", "--out", tmpDir])
+  assert.strictEqual(result.status, 0, `expected exit 0, got ${result.status}`)
+  const output = result.stdout || ""
+  assert.ok(output.includes("skip opencode (not detected:"), `stdout must indicate skip, got: ${output}`)
+  assert.strictEqual(
+    existsSync(join(tmpDir, ".lacode", "opencode", "injected.json")),
+    false,
+    "dry-run must not write injected.json",
+  )
 })

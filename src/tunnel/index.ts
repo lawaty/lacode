@@ -33,6 +33,7 @@
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { readEnvFile } from "../lib/env-file.ts"
+import { report, reportDebug, reportError } from "../lib/reporter.ts"
 import { NOTIFY_CLOSE_ENV, NOTIFY_SESSION_ENV } from "../lib/notify.ts"
 import { exec, have } from "../lib/notify-adapter/exec.ts"
 import { closeCorrelationKey } from "../lib/notify-adapter/ids.ts"
@@ -412,6 +413,23 @@ export function sendRemote(request: NotifyRequest, tunnel: TunnelConfig): Result
     return { result, timedOut: raw.detail === "ETIMEDOUT" }
   }
 
+  // Preserve the first hop's ssh cause: a retry that also fails used to
+  // discard it, leaving only the second attempt's stderr in the Result.
+  const withFirstCause = (retry: Result, first: Result): Result => ({
+    ...retry,
+    detail: `${retry.detail ?? ""}${first.detail ? ` (first attempt: ${first.detail})` : ""}`,
+  })
+  const reportRetry = (first: Result, retry: Result): void => {
+    if (!retry.ok) {
+      report("tunnel.notify.send", `notification send failed on both ssh attempts: ${retry.detail ?? "unknown"}`, {
+        level: "warn",
+        detail: { first: first.detail ?? first.transport, retry: retry.detail ?? retry.transport },
+      })
+    } else {
+      reportDebug("tunnel.notify.send", `notification send needed a retry (first hop failed: ${first.detail ?? first.transport})`)
+    }
+  }
+
   if (tunnel.host) {
     const first = deliver(directNormal)
     if (first.result.ok) return first.result
@@ -422,13 +440,17 @@ export function sendRemote(request: NotifyRequest, tunnel: TunnelConfig): Result
     // permission popup. A non-timeout failure of an actionable request is
     // therefore returned as-is, never retried.
     if (actionable) return first.result
-    return deliver(directRetry).result
+    const retry = deliver(directRetry).result
+    reportRetry(first.result, retry)
+    return retry.ok ? retry : withFirstCause(retry, first.result)
   }
   const first = deliver(legacyNormal)
   if (first.result.ok) return first.result
   if (first.timedOut) return first.result
   if (actionable) return first.result
-  return deliver(legacyRetry).result
+  const retry = deliver(legacyRetry).result
+  reportRetry(first.result, retry)
+  return retry.ok ? retry : withFirstCause(retry, first.result)
 }
 
 /** How long past the connect ceiling a clipboard fetch may wait for the image. */
@@ -531,17 +553,39 @@ export function requestRemoteClipboard(tunnel: TunnelConfig, deps: RequestRemote
       return { result: parseClipboardResponse(raw.stdout), timedOut: false, hopOk: true }
     }
 
+    // Preserve the first hop's ssh cause: a retry that also fails used to
+    // discard it, leaving only the second attempt's stderr in the Result.
+    const withFirstCause = (retry: ClipboardFetchResult, first: ClipboardFetchResult): ClipboardFetchResult => ({
+      ...retry,
+      detail: `${retry.detail ?? ""}${first.detail ? ` (first attempt: ${first.detail})` : ""}`,
+    })
+    const reportRetry = (first: ClipboardFetchResult, retry: ClipboardFetchResult): void => {
+      if (!retry.ok) {
+        report("tunnel.clipboard.fetch", `clipboard fetch failed on both ssh attempts: ${retry.detail ?? "unknown"}`, {
+          level: "warn",
+          detail: { first: first.detail ?? first.code, retry: retry.detail ?? retry.code },
+        })
+      } else {
+        reportDebug("tunnel.clipboard.fetch", `clipboard fetch needed a retry (first hop failed: ${first.detail ?? first.code})`)
+      }
+    }
+
     if (tunnel.host) {
       const first = deliver(directNormal)
       if (first.result.ok || first.timedOut || first.hopOk) return first.result
       // Only a failed hop (non-ok exit / spawn error) earns the one no-mux
       // retry; a response that reached the receiver is returned as-is above.
-      return deliver(directRetry).result
+      const retry = deliver(directRetry).result
+      reportRetry(first.result, retry)
+      return retry.ok ? retry : withFirstCause(retry, first.result)
     }
     const first = deliver(legacyNormal)
     if (first.result.ok || first.timedOut || first.hopOk) return first.result
-    return deliver(legacyRetry).result
+    const retry = deliver(legacyRetry).result
+    reportRetry(first.result, retry)
+    return retry.ok ? retry : withFirstCause(retry, first.result)
   } catch (error) {
+    reportError("tunnel.clipboard.fetch", error)
     return { ok: false, code: "transport", detail: error instanceof Error ? error.message : String(error) }
   }
 }

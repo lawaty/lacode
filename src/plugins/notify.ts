@@ -31,6 +31,7 @@ import {
 } from "../lib/notify.ts"
 import { isYoloPermission } from "../lib/permission-kinds.ts"
 import { createQuestionRejector, isNestedSession } from "../lib/question-guard.ts"
+import { report } from "../lib/reporter.ts"
 
 // Desktop notification when a session needs you: a finished turn, or a question
 // it cannot proceed without.
@@ -284,6 +285,17 @@ export const notifyHooks = (async ({ client, directory, serverUrl }, options?: u
   // Sessions this process has actually seen do work in. Distinguishes "finished
   // after a turn" from "an idle event for a session that was merely opened".
   const active = new Set<string>()
+  // Proof-of-work for the "done" gate. Broader than `active`: a plugin loaded
+  // mid-session never sees the busy transition, but a title update
+  // (session.updated) or a message (message.updated) is just as real evidence
+  // that work happened here. Deliberately NOT fed by session.get -- an empty
+  // shell has a title too, so counting successful lookups would disable the
+  // gate entirely. Bounded like the other per-session stores.
+  const observedActivity = new Set<string>()
+  const noteActivity = (sessionID: string) => {
+    observedActivity.add(sessionID)
+    while (observedActivity.size > MAX_TRACKED_SESSIONS) observedActivity.delete(observedActivity.values().next().value as string)
+  }
   // Latest known title per session. session.get is the authority and is always
   // consulted before notifying; this exists so an idle event racing the title
   // update still names the session rather than falling back to "session".
@@ -359,8 +371,9 @@ export const notifyHooks = (async ({ client, directory, serverUrl }, options?: u
       } catch {
         /* no TUI attached */
       }
-    } catch {
+    } catch (error) {
       /* health check must never throw */
+      report("notify.health-check", "notification health check failed; skipping the startup warning", { level: "warn", error })
     }
   }
 
@@ -882,7 +895,13 @@ export const notifyHooks = (async ({ client, directory, serverUrl }, options?: u
         info: titled,
         outcome,
         detail,
-        sawMessage: active.has(sessionID),
+        // Proof of work is broader than "this process saw busy": a plugin
+        // loaded mid-session never sees the busy transition, but a title update
+        // (session.updated) or a message (message.updated) is just as real
+        // evidence that work happened here. Successful session.get info is NOT
+        // proof -- an empty shell has a title too, so counting it would disable
+        // the gate entirely.
+        sawMessage: observedActivity.has(sessionID),
         // Either kind of block suppresses the idle event's "finished": a session
         // parked on a permission or question prompt has not finished, it is waiting.
         awaitingResponse: questions.has(sessionID) || permissions.has(sessionID),
@@ -1036,6 +1055,7 @@ export const notifyHooks = (async ({ client, directory, serverUrl }, options?: u
           const { sessionID, status } = event.properties
           if (status.type === "busy" && sessionID) {
             rememberActive(sessionID)
+            noteActivity(sessionID)
             releaseCompletion(sessionID)
             bumpTurn(sessionID)
             // NOT an interaction. The runtime raises `busy` whenever the
@@ -1058,15 +1078,20 @@ export const notifyHooks = (async ({ client, directory, serverUrl }, options?: u
         // continuation does without the user.
         if (event.type === "message.updated") {
           const info = event.properties.info
+          if (info?.sessionID) noteActivity(info.sessionID)
           if (info?.role === "user" && info.sessionID) noteInteraction(info.sessionID)
           return
         }
 
         if (event.type === "session.updated") {
           // A title arrives here, and the notification is named after it, so
-          // capture the latest. Not the marker of "work happened" -- see above.
+          // capture the latest. It is also proof of work for a plugin loaded
+          // mid-session that never saw the busy transition.
           const info = event.properties.info as SessionInfo | undefined
-          if (info?.id) rememberTitle(info.id, info.title)
+          if (info?.id) {
+            rememberTitle(info.id, info.title)
+            noteActivity(info.id)
+          }
           return
         }
 
@@ -1089,6 +1114,7 @@ export const notifyHooks = (async ({ client, directory, serverUrl }, options?: u
           // A question is also proof of work, so it must not be suppressed by the
           // never-went-busy rule -- and if it was never seen busy, treat it as busy.
           rememberActive(sessionID)
+          noteActivity(sessionID)
           const headline = questionHeadline(properties.questions)
           void (async () => {
             try {
@@ -1100,8 +1126,13 @@ export const notifyHooks = (async ({ client, directory, serverUrl }, options?: u
                   return
                 }
               }
-            } catch {
+            } catch (error) {
               // Never throw from the async handler; fall through to normal announce.
+              report("notify.question-check", "nested-question check failed; falling back to normal announce", {
+                level: "warn",
+                error,
+                detail: { sessionID, requestID },
+              })
             }
             void announce(sessionID, "question", headline || undefined)
           })()
@@ -1165,6 +1196,7 @@ export const notifyHooks = (async ({ client, directory, serverUrl }, options?: u
           // suppressed by the never-went-busy rule -- and if it was never seen
           // busy, treat it as busy.
           rememberActive(sessionID)
+          noteActivity(sessionID)
           // YOLO auto-approves filesystem kinds and bash, so those are the popups
           // it makes redundant. Decision-making kinds (task, webfetch, websearch,
           // question) still block on the user and fall through to tracking and the
@@ -1246,6 +1278,7 @@ export const notifyHooks = (async ({ client, directory, serverUrl }, options?: u
           if (sessionID) {
             bumpTurn(sessionID)
             active.delete(sessionID)
+            observedActivity.delete(sessionID)
             titles.delete(sessionID)
             questions.delete(sessionID)
             permissions.delete(sessionID)

@@ -7,8 +7,14 @@ import {
   DISABLE_ENV,
   installClipboardShim,
   isDisabled,
+  parseShimLogLine,
+  readShimLogEntries,
+  shimHopMessage,
+  shimLogPath,
   shellQuote,
   sshArgs,
+  wlPasteScript,
+  xclipScript,
 } from "../src/tui/clipboard-shim.ts"
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52])
@@ -192,6 +198,159 @@ await check("quoting safety: spaces and quotes in config do not break the script
   assert.ok(args.includes(`${tricky.user}@${tricky.host}`))
   assert.ok(args.includes(tricky.key))
   assert.equal(shellQuote("it's"), `'it'\\''s'`)
+})
+
+// --- diagnostics: generated script content ---------------------------------
+
+await check("generated scripts bake log paths, log_diag and hop strings", async () => {
+  const { dataHome, env } = fresh()
+  const log = shimLogPath(env)
+  const logDir = join(dataHome, "opencode", "lacode")
+  for (const script of [wlPasteScript(TUNNEL, undefined, env), xclipScript(TUNNEL, undefined, env)]) {
+    assert.ok(script.includes("log_diag()"), "must define log_diag")
+    assert.ok(script.includes(`log_dir=${shellQuote(logDir)}`), "must bake log_dir literal")
+    assert.ok(script.includes(`log_file=${shellQuote(log)}`), "must bake log_file literal")
+    for (const hop of ["ssh-failed", "ssh-empty", "remote-denied", "decode-failed", "mktemp-failed"]) {
+      assert.ok(script.includes(hop), `must log hop ${hop}`)
+    }
+    const syntax = spawnSync("sh", ["-n"], { input: script, encoding: "utf8", timeout: 10000 })
+    assert.equal(syntax.status, 0, `sh -n: ${syntax.stderr}`)
+  }
+})
+
+// --- diagnostics: execution (stdout purity + status 0 on every failure) ----
+
+const shimLog = (dataHome) => join(dataHome, "opencode", "lacode", "clipboard-shim.log")
+const readLog = (dataHome) => {
+  try {
+    return readFileSync(shimLog(dataHome), "utf8")
+  } catch {
+    return ""
+  }
+}
+
+await check("ssh exit 255: empty stdout, status 0, ssh-failed/exit=255 logged", async () => {
+  const { dataHome, bin, env } = fresh()
+  writeScript(bin, "ssh", "#!/bin/sh\nexit 255\n")
+  // Shadow the real tool so the fallback path emits nothing on stdout.
+  writeScript(bin, "wl-paste", "#!/bin/sh\nexit 0\n")
+  installClipboardShim(depsFor(env))
+  const result = run(join(wrapperDir(dataHome), "wl-paste"), ["-t", "image/png"], env)
+  assert.equal(result.status, 0)
+  assert.equal(result.stdout.length, 0, "stdout must stay pure on failure")
+  const log = readLog(dataHome)
+  assert.ok(log.includes("ssh-failed"), log)
+  assert.ok(log.includes("exit=255"), log)
+})
+
+await check("remote denied: empty stdout, status 0, remote-denied logged", async () => {
+  const { dataHome, bin, env } = fresh()
+  writeScript(bin, "ssh", `#!/bin/sh\nprintf '%s\\n' '{"ok":false,"error":"denied"}'\n`)
+  writeScript(bin, "wl-paste", "#!/bin/sh\nexit 0\n")
+  installClipboardShim(depsFor(env))
+  const result = run(join(wrapperDir(dataHome), "wl-paste"), ["-t", "image/png"], env)
+  assert.equal(result.status, 0)
+  assert.equal(result.stdout.length, 0)
+  assert.ok(readLog(dataHome).includes("remote-denied"))
+})
+
+await check("invalid base64: empty stdout, status 0, decode-failed logged", async () => {
+  const { dataHome, bin, env } = fresh()
+  writeScript(bin, "ssh", `#!/bin/sh\nprintf '%s\\n' '{"ok":true,"size":3,"data":"!!!"}'\n`)
+  writeScript(bin, "wl-paste", "#!/bin/sh\nexit 0\n")
+  installClipboardShim(depsFor(env))
+  const result = run(join(wrapperDir(dataHome), "wl-paste"), ["-t", "image/png"], env)
+  assert.equal(result.status, 0)
+  assert.equal(result.stdout.length, 0)
+  assert.ok(readLog(dataHome).includes("decode-failed"))
+})
+
+await check("valid base64: raw bytes on stdout, status 0, no diagnostics written", async () => {
+  const { dataHome, bin, env } = fresh()
+  writeScript(bin, "ssh", `#!/bin/sh\nprintf '%s\\n' '{"ok":true,"size":${PNG.length},"data":"${B64}"}'\n`)
+  installClipboardShim(depsFor(env))
+  const result = run(join(wrapperDir(dataHome), "wl-paste"), ["-t", "image/png"], env)
+  assert.equal(result.status, 0)
+  assert.deepEqual(result.stdout, PNG)
+  assert.equal(readLog(dataHome), "", "a clean fetch must not write diagnostics")
+})
+
+// --- diagnostics: pure reader/mapper helpers -------------------------------
+
+const NOW_ISO = new Date().toISOString().replace(/\.\d{3}Z$/, "Z")
+const OLD_ISO = new Date(Date.now() - 60 * 60 * 1000).toISOString().replace(/\.\d{3}Z$/, "Z")
+
+await check("parseShimLogLine: tab-split, timestamp validation, malformed lines", async () => {
+  assert.deepEqual(parseShimLogLine(`${NOW_ISO}\tssh-failed\texit=255\t`), {
+    at: NOW_ISO,
+    hop: "ssh-failed",
+    code: "exit=255",
+    detail: "",
+  })
+  assert.deepEqual(parseShimLogLine(`${NOW_ISO}\tremote-denied\tresponse\t{"error":"denied"}`), {
+    at: NOW_ISO,
+    hop: "remote-denied",
+    code: "response",
+    detail: '{"error":"denied"}',
+  })
+  assert.equal(parseShimLogLine("not-a-timestamp\thop\tcode\tdetail"), null)
+  assert.equal(parseShimLogLine(`${NOW_ISO}\tonly\tthree`), null)
+})
+
+await check("readShimLogEntries: age filter, limit, last-in-file-order, missing file", async () => {
+  const { dataHome } = fresh()
+  const log = shimLogPath({ XDG_DATA_HOME: dataHome })
+  mkdirSync(join(dataHome, "opencode", "lacode"), { recursive: true })
+  const lines = [
+    `${OLD_ISO}\tssh-failed\texit=1\told`,
+    `${NOW_ISO}\tssh-empty\tno-output\t`,
+    `${NOW_ISO}\tdecode-failed\tbase64\tlen=3`,
+    "garbage line",
+  ]
+  writeFileSync(log, lines.join("\n") + "\n")
+  const all = readShimLogEntries(log)
+  assert.equal(all.length, 3, "malformed line dropped; old + 2 fresh kept without age filter")
+  assert.deepEqual(all.map((e) => e.hop), ["ssh-failed", "ssh-empty", "decode-failed"])
+  const limited = readShimLogEntries(log, { limit: 1 })
+  assert.deepEqual(limited.map((e) => e.hop), ["decode-failed"], "limit returns the LAST entries")
+  const freshOnly = readShimLogEntries(log, { maxAgeMs: 60_000 })
+  assert.equal(freshOnly.length, 2, "age filter drops the old entry")
+  assert.deepEqual(freshOnly.map((e) => e.hop), ["ssh-empty", "decode-failed"])
+  assert.deepEqual(readShimLogEntries(join(dataHome, "missing.log")), [], "missing file -> []")
+})
+
+await check("shimHopMessage: exact messages for every hop case", async () => {
+  const cases = [
+    [{ hop: "ssh-failed", code: "exit=255", detail: "" }, "error", "Image paste failed: ssh to the desktop could not connect (exit 255) — check the tunnel (lacode tunnel preflight, docs/TUNNEL.md)"],
+    [{ hop: "ssh-failed", code: "exit=1", detail: "" }, "error", "Image paste failed: ssh to the desktop exited exit=1"],
+    [{ hop: "ssh-empty", code: "no-output", detail: "" }, "error", "Image paste failed: the desktop returned no clipboard response"],
+    [{ hop: "remote-denied", code: "response", detail: '{"error":"denied"}' }, "warn", "Desktop refused the clipboard request — set LACODE_RECEIVE_CLIPBOARD=1 in ~/.config/opencode/receive.env on the desktop"],
+    [{ hop: "remote-denied", code: "response", detail: '{"error":"no-image"}' }, "warn", "No image on the desktop clipboard"],
+    [{ hop: "remote-denied", code: "response", detail: '{"error":"too-large"}' }, "warn", "Image too large for the desktop clipboard cap (LACODE_IMAGE_MAX_BYTES)"],
+    [{ hop: "remote-denied", code: "response", detail: '{"error":"other"}' }, "warn", 'Desktop refused the clipboard request: {"error":"other"}'],
+    [{ hop: "decode-failed", code: "base64", detail: "len=3" }, "error", "Clipboard image corrupted in transit (base64 decode failed)"],
+    [{ hop: "mktemp-failed", code: "no-temp-file", detail: "" }, "error", "Could not create a temp file for the clipboard image"],
+    [{ hop: "mystery", code: "x", detail: "a  b" }, "warn", "Clipboard shim failed: mystery x a b"],
+  ]
+  for (const [entry, level, message] of cases) {
+    assert.deepEqual(shimHopMessage(entry), { level, message })
+  }
+})
+
+await check("install failure: throwing resolveBinary yields reason=error with detail", async () => {
+  const { env } = fresh()
+  const result = installClipboardShim(
+    depsFor(env, {
+      resolveBinary: () => {
+        throw new Error("probe exploded")
+      },
+    }),
+  )
+  assert.equal(result.installed, false)
+  assert.equal(result.reason, "error")
+  assert.equal(typeof result.detail, "string")
+  assert.ok(result.detail.length > 0)
+  assert.ok(result.detail.includes("probe exploded"))
 })
 
 if (failures > 0) {

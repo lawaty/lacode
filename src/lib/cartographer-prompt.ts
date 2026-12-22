@@ -1,7 +1,7 @@
 // The cartographer's system prompt, in one place.
 //
 // It lives here rather than inline in agents.ts so the tracked copy in
-// .opencode/prompts/context.txt can be checked against the text that is ACTUALLY
+// .lacode/prompts/context.txt can be checked against the text that is ACTUALLY
 // sent. A prompt that exists in two places drifts, and the copy a reviewer reads
 // is then not the one the model runs. tests/map-schema-test.mjs pins equality.
 

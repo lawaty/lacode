@@ -174,12 +174,15 @@ option is optional:
 | `omniroute` | — | Optional [OmniRoute](docs/OMNIROUTE.md) gateway integration. Absent or `{ enabled: false }` changes nothing. |
 | `contextAutoUpdate` | `true` | Automatic context-map refresh when a session that edited files goes idle. `false` turns the automatic update off; the `/context-init` and `/context-update` commands still work. |
 | `timeline` | enabled | Per-session timeline summary. `false` disables it (`LACODE_TIMELINE=0` does the same); an object sets `intervalMs`, `maxEntries`, `retryMs` and `maxBackoffMs`. |
+| `reviewFiles` | enabled | "Files under review" sidebar section listing the session's changed files. `false` — or `{ enabled: false }` — disables it, mirroring `timeline`. |
 | `yolo` | `false` | YOLO mode: filesystem/file-directory permission requests (`read`, `glob`, `grep`, `list`, `edit`, `write`, `apply_patch`, `external_directory`) and `bash` requests (including git) that would `ask` are auto-approved. `task`, `webfetch`, `websearch`, and `question` still prompt. An explicit `deny` still wins. The TUI writes this option when you run `/yolo`. |
 | `watchMs` | `1000` | How often the pool files are checked for changes. `0` disables live reload. |
 | `watchDebounceMs` | `250` | Collapse a burst of editor writes into one reload. |
-| Image paste | — | Screenshot paste uses opencode's native Ctrl+Shift+V / Ctrl+V. On remote sessions lacode's TUI PATH shim fetches the desktop clipboard image over the notify tunnel; disable with `LACODE_IMAGE_REMOTE_CLIPBOARD=0` (see [docs/TUNNEL.md](docs/TUNNEL.md)). |
+| Image paste | — | Screenshot paste uses opencode's native Ctrl+V. On remote sessions lacode's TUI PATH shim fetches the desktop clipboard image over the notify tunnel; disable with `LACODE_IMAGE_REMOTE_CLIPBOARD=0` (see [docs/TUNNEL.md](docs/TUNNEL.md)). |
 
 The `timeline` option controls a per-session timeline sidebar (`src/tui/timeline.tsx`), mounted by default. The summarizer groups entries into named threads (`PRIMARY <thread>`) and the sidebar shows one row per thread, newest first; `<leader>j` and `<leader>k` move between threads, and `<leader>t` expands or collapses a thread's detail. `timeline: false` removes it.
+
+The `reviewFiles` option controls a "Files under review" sidebar section (`src/tui/review-files.tsx`), mounted by default directly above the Timeline. It lists the session's changed files from `api.state.session.diff(session_id)` — path plus additions/deletions — refreshing every second. The plugin API exposes no review-mode state, so the section shows whenever the session has changes (the same set review mode reviews), not only while a review is active. It is capped at 10 rows with a `+N more files` overflow line. `reviewFiles: false` — or `{ enabled: false }` — removes it, mirroring `timeline`.
 
 ## Modes
 

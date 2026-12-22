@@ -8,6 +8,7 @@
 // This module is pure: it imports nothing from src/tunnel or src/plugins.
 
 import { closeSync, mkdirSync, openSync } from "node:fs"
+import { reportDebug, reportError } from "../../reporter.ts"
 import { notificationIdFile, notificationStateDir } from "../../notify.ts"
 import { exec, have } from "../exec.ts"
 import { closeCorrelationKey, recordNotificationId } from "../ids.ts"
@@ -106,7 +107,8 @@ export const freedesktopAdapter: DesktopAdapter = {
           mkdirSync(notificationStateDir(), { recursive: true })
           idFd = openSync(notificationIdFile(correlationKey), "a")
           useIdFd = true
-        } catch {
+        } catch (error) {
+          reportDebug("notify-adapter.freedesktop-idfd", "could not open the notification id fd; falling back to --print-id", { error })
           idFd = undefined
           useIdFd = false
         }
@@ -145,12 +147,14 @@ export const freedesktopAdapter: DesktopAdapter = {
         if (idFd !== undefined) {
           try {
             closeSync(idFd)
-          } catch {
+          } catch (error) {
             // A close failure after notify-send has exited is not actionable.
+            reportDebug("notify-adapter.freedesktop-close", "could not close the notification id fd after delivery", { error })
           }
         }
       }
     } catch (error) {
+      reportError("notify-adapter.freedesktop", error, { detail: { channel: "notify-send" } })
       return { ok: false, detail: String(error), channel: "notify-send" }
     }
   },

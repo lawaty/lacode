@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url"
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
 
 const { exec, have } = await import(join(ROOT, "src", "lib", "notify-adapter", "exec.ts"))
+const { configureReporter, getRecentReports, resetReporterForTests } = await import(join(ROOT, "src", "lib", "reporter.ts"))
 const {
   sessionBusEnv,
   supportsNotifyAction,
@@ -126,6 +127,30 @@ test("have on linux still uses sh command -v", () => {
   }
   assert.equal(have("notify-send", fake, "linux"), true)
   assert.deepEqual(calls[0], ["sh", ["-c", "command -v notify-send"]])
+})
+
+test("have treats a throwing exec seam as absent and reports debug without throwing", () => {
+  resetReporterForTests()
+  configureReporter({ file: false }, { level: "debug" })
+  const boom = () => {
+    throw new Error("probe exploded")
+  }
+  let thrown = null
+  let result
+  try {
+    result = have("paplay", boom, "linux")
+  } catch (error) {
+    thrown = error
+  }
+  assert.equal(thrown, null)
+  assert.equal(result, false)
+  const reports = getRecentReports().filter((r) => r.event === "notify-adapter.have")
+  assert.equal(reports.length, 1)
+  assert.equal(reports[0].level, "debug")
+  assert.match(reports[0].message, /paplay/)
+  assert.match(reports[0].message, /absent/)
+  assert.equal(reports[0].error?.message, "probe exploded")
+  resetReporterForTests()
 })
 
 // ---------------------------------------------------------------------------

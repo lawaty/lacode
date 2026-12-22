@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, unlinkSync, writeFileSync } from "n
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { isLimitText, limitReason } from "./pool.ts"
+import { reportDebug } from "./reporter.ts"
 
 export type OpenCodeRunResult =
   | { ok: true; text: string }
@@ -294,7 +295,7 @@ async function retireSession(rawStdout: string, sessionID: string | undefined, o
       code = await del(sessionID).catch(() => -1)
     }
     if (code !== 0) {
-      console.error(`lacode: could not retire rewrite session ${sessionID}`)
+      reportDebug("opencode-run.retire-session", "could not retire rewrite session; leaving it for manual cleanup", { sessionID, code })
     }
   } catch {
     // never throw

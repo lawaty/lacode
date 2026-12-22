@@ -7,6 +7,7 @@ import { auditMap, formatViolations, maintainMap } from "../lib/map-schema.ts"
 import { verifyWriterRule } from "../lib/writer-rule.ts"
 import { isInternalTitle } from "../lib/timeline.ts"
 import { CONTEXT_DIR as CONTEXT_DIR_PATH, LEGACY_CONTEXT_DIR as LEGACY_CONTEXT_DIR_PATH } from "../lib/context-dir.ts"
+import { reportDebug } from "../lib/reporter.ts"
 
 // Auto-maintains the repository context map in every project.
 //
@@ -91,8 +92,9 @@ export function migrateLegacyContextDir(root: string): void {
       if (!existsSync(next)) return
       rmSync(legacy, { recursive: true, force: true })
     }
-  } catch {
+  } catch (error) {
     // never block hook install; leave whatever exists in place
+    reportDebug("context-autoupdate.legacy-migration", "could not migrate the legacy context directory; leaving whatever exists in place", { error })
   }
 }
 
@@ -142,9 +144,13 @@ const snapshotMap = (dir: string) => {
       try {
         const st = statSync(file)
         if (st.isFile()) out.set(name, `${st.size}:${st.mtimeMs}`)
-      } catch {}
+      } catch (error) {
+        reportDebug("context-autoupdate.map-snapshot-entry", "could not stat a context-map file; skipping it in the snapshot", { error })
+      }
     }
-  } catch {}
+  } catch (error) {
+    reportDebug("context-autoupdate.map-snapshot", "could not read the context-map directory; treating it as empty", { error })
+  }
   return out
 }
 
@@ -248,10 +254,13 @@ const pruneTranscripts = (dir: string) => {
       .filter((name) => name.endsWith(".json"))
       .sort()
     for (const name of entries.slice(0, Math.max(0, entries.length - RETAIN_TRANSCRIPTS))) {
-      try { unlinkSync(path.join(dir, name)) } catch {}
+      try { unlinkSync(path.join(dir, name)) } catch (error) {
+        reportDebug("context-autoupdate.transcript-prune", "could not delete an old transcript; leaving it on disk", { error })
+      }
     }
-  } catch {
+  } catch (error) {
     /* no transcripts yet */
+    reportDebug("context-autoupdate.transcript-list", "could not list transcripts to prune; nothing deleted", { error })
   }
 }
 
@@ -324,7 +333,8 @@ export const contextAutoUpdateHooks = (async (
         )
       }
       return result
-    } catch {
+    } catch (error) {
+      reportDebug("context-autoupdate.map-lifecycle", "map lifecycle housekeeping failed; leaving the map unchanged", { error })
       return undefined
     }
   }

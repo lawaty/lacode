@@ -103,15 +103,37 @@ terminal.
 ## The clipboard hop
 
 Pasting a screenshot on a remote host has no local clipboard to read — the
-keyboard and clipboard belong to the desktop. opencode's native paste (Ctrl+Shift+V
-/ Ctrl+V) spawns `wl-paste -t image/png` or `xclip` on the remote host, where
-neither tool can see the desktop clipboard. lacode's TUI PATH shim installs tiny
+keyboard and clipboard belong to the desktop. opencode's native paste (Ctrl+V)
+spawns `wl-paste -t image/png` or `xclip` on the remote host, where neither tool
+can see the desktop clipboard. lacode's TUI PATH shim installs tiny
 wrappers ahead of the real binaries: for an image request they ask the desktop
 for its clipboard image over the existing ssh connection, and for everything
 else they delegate to the real tool unchanged. The answer rides down the forced
 command's stdout exactly as a permission answer does (see
 [The way back](#the-way-back)). No new port, listener, key, daemon or forward is
 involved.
+
+### Clipboard diagnostics
+
+The shim wrappers log failures to `$XDG_DATA_HOME/opencode/lacode/clipboard-shim.log` (default `~/.local/share/opencode/lacode/clipboard-shim.log`), capped at 256 KiB. They never touch stdout (reserved for image bytes) or the exit status.
+
+| Hop | Meaning |
+| --- | --- |
+| `ssh-failed` | Code exit=N; 255 = could not connect/authenticate to the desktop. |
+| `ssh-empty` | Desktop returned no output. |
+| `remote-denied` | Detail carries the desktop's `{"ok":false,"error":...}`. `denied` = LACODE_RECEIVE_CLIPBOARD not 1 on the desktop, `no-image` = empty desktop clipboard, `too-large` = over the desktop cap. |
+| `decode-failed` | Base64 corrupted in transit. |
+| `mktemp-failed` | Could not create a temp file. |
+
+The remote TUI plugin surfaces a toast for the newest failure (startup self-check surfaces failures up to 10 minutes old; a 2s file watch surfaces new ones as they happen).
+
+**End-to-end debugging:**
+1. The TUI toast states which hop failed.
+2. On the remote host: `cat ~/.local/share/opencode/lacode/clipboard-shim.log` (last line = newest failure).
+3. On the desktop: `cat ~/.local/share/opencode/lacode/diagnostics.log`.
+4. Run with `LACODE_REPORT_LEVEL=debug` for probe-level detail.
+5. Check the tunnel with the repo's real tunnel preflight invocation: `bin/oc-tunnel-preflight <host> <port>` (it frees a port a dead session still holds; it always exits 0).
+6. On the desktop confirm `~/.config/opencode/receive.env` has `LACODE_RECEIVE_CLIPBOARD=1`.
 
 **One verb, as the whole command.** The request is the reserved word
 `clipboard-image` sent as the entire `SSH_ORIGINAL_COMMAND` — not a newline

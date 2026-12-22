@@ -24,6 +24,7 @@ export interface RenderTarget {
   status: TargetStatus;
   docsUrl: string;
   detection: { files: string[] };
+  conditional?: boolean;
   capabilities: TargetCapabilities;
   artifacts: ArtifactSpec[];
   mapMaintenance: MapMaintenance;

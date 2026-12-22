@@ -3,7 +3,18 @@ import { TARGETS, listTargetIds } from "./targets/index.ts"
 import { composeInstructionsDoc } from "./markdown.ts"
 import { marker } from "./markdown.ts"
 import { planWrites, applyPlan, appendPointer, checkPlan, hasPointerLine } from "./write.ts"
-import { resolve } from "node:path"
+import { join, resolve } from "node:path"
+import { existsSync } from "node:fs"
+import type { RenderTarget } from "./types.ts"
+
+export function isTargetDetected(outDir: string, target: RenderTarget): boolean {
+  if (!target.conditional) return true
+  return target.detection.files.some((f) => existsSync(join(outDir, f)))
+}
+
+function skipLine(targetId: string, target: RenderTarget): string {
+  return `skip ${targetId} (not detected: ${target.detection.files.join(", ")})`
+}
 
 export type RenderAction = {
   type: "list" | "render" | "check"
@@ -135,6 +146,7 @@ export async function runRender(action: RenderAction): Promise<number> {
     for (const targetId of targetIds) {
       const target = TARGETS[targetId]
       if (!target) continue
+      if (!isTargetDetected(outDir, target)) continue
 
       const files = target.compose(model)
       const plan = planWrites(files, outDir)
@@ -207,6 +219,10 @@ export async function runRender(action: RenderAction): Promise<number> {
     for (const targetId of targetIds) {
       const target = TARGETS[targetId]
       if (!target) continue
+      if (!isTargetDetected(outDir, target)) {
+        process.stdout.write(`${skipLine(targetId, target)}\n`)
+        continue
+      }
 
       const files = target.compose(model)
 
@@ -232,9 +248,14 @@ export async function runRender(action: RenderAction): Promise<number> {
   const allFiles: any[] = []
   const allPointers: any[] = []
 
+  const skippedTargets: { targetId: string; target: RenderTarget }[] = []
   for (const targetId of targetIds) {
     const target = TARGETS[targetId]
     if (!target) continue
+    if (!isTargetDetected(outDir, target)) {
+      skippedTargets.push({ targetId, target })
+      continue
+    }
 
     const files = target.compose(model)
     const plan = planWrites(files, outDir)
@@ -249,6 +270,9 @@ export async function runRender(action: RenderAction): Promise<number> {
   }
 
   if (dryRun) {
+    for (const { targetId, target } of skippedTargets) {
+      process.stdout.write(`${skipLine(targetId, target)}\n`)
+    }
     // Print planned actions without writing
     for (const file of allFiles) {
       const byteLen = Buffer.byteLength(file.content, "utf8")
@@ -279,6 +303,9 @@ export async function runRender(action: RenderAction): Promise<number> {
   }
 
   // Write mode: apply plan
+  for (const { targetId, target } of skippedTargets) {
+    process.stdout.write(`${skipLine(targetId, target)}\n`)
+  }
   const res = applyPlan({ files: allFiles as any }, { force })
 
   // Print write results

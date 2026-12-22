@@ -40,8 +40,8 @@ test("[US-44] build prompt requires explicit per-request web permission and does
   assert.doesNotMatch(prompt, /cannot\s+fetch\s+or\s+search\s+the\s+web/i, "build prompt must not claim web cannot be used")
 })
 
-test("[US-44] .opencode/prompts/build.txt requires explicit per-request web permission", () => {
-  const prompt = readFileSync(join(ROOT, ".opencode", "prompts", "build.txt"), "utf8")
+test("[US-44] .lacode/prompts/build.txt requires explicit per-request web permission", () => {
+  const prompt = readFileSync(join(ROOT, ".lacode", "prompts", "build.txt"), "utf8")
   assert.match(prompt, /webfetch/, "build.txt must name webfetch")
   assert.match(prompt, /websearch/, "build.txt must name websearch")
   assert.match(prompt, /explicitly grants?\s+permission\s+for\s+the\s+current\s+request/i, "build.txt must require explicit per-request permission")
@@ -85,8 +85,8 @@ test("[US-44] appending the cost rule is idempotent, ordered after browser, and 
   assert.equal(AGENTS.build.prompt, before, "the source AGENTS tree must not be mutated")
 })
 
-test("[US-44] .opencode/prompts/build.txt carries the browser soft rule", () => {
-  const prompt = readFileSync(join(ROOT, ".opencode", "prompts", "build.txt"), "utf8")
+test("[US-44] .lacode/prompts/build.txt carries the browser soft rule", () => {
+  const prompt = readFileSync(join(ROOT, ".lacode", "prompts", "build.txt"), "utf8")
   assert.match(prompt, /playwright_browser_\*/, "build.txt must name playwright_browser_*")
   assert.match(prompt, /explicitly grants?\s+permission\s+for\s+the\s+current\s+request/i, "build.txt must require explicit per-request permission")
 })

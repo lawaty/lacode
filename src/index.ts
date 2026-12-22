@@ -88,11 +88,13 @@ import { readModes } from "./lib/modes.ts"
 import { PACKAGE_ROOT } from "./lib/package-root.ts"
 import { resolveModels } from "./lib/pool.ts"
 import { applyPromptCritique } from "./lib/prompt-critique.ts"
+import { configureReporter, report, reportError } from "./lib/reporter.ts"
 import { readInstalledVersion } from "./lib/selfupdate.ts"
 import { applyYoloPermissions } from "./lib/yolo-permissions.ts"
 import { agentPoolHooks } from "./plugins/agent-pool.ts"
 import { contextAutoUpdateHooks } from "./plugins/context-autoupdate.ts"
 import { feedbackHooks } from "./plugins/feedback.ts"
+import { imagePasteHooks } from "./plugins/image-paste.ts"
 import { modesHooks } from "./plugins/modes.ts"
 import { scrubSlotNames } from "./lib/prompt-guard.ts"
 import { notifyHooks } from "./plugins/notify.ts"
@@ -137,6 +139,13 @@ const LaCode = (async (input: PluginInput, options?: PluginOptions) => {
 
   if (opts.enabled === false) return inertHooks
 
+  // Merge-only: the TUI plugin's later configureReporter call (which wires
+  // api.ui.toast) adds its sinks without removing these.
+  configureReporter({
+    appLog: (body) => input.client.app.log({ body }),
+    showToast: (body) => input.client.tui?.showToast?.({ body }),
+  })
+
   const log = (level: "debug" | "info" | "warn" | "error", message: string, extra?: Record<string, unknown>) =>
     input.client.app.log({ body: { service: "lacode", level, message, extra } }).catch(() => {})
 
@@ -167,7 +176,7 @@ const LaCode = (async (input: PluginInput, options?: PluginOptions) => {
     try {
       return await make()
     } catch (error) {
-      await log("error", `${label} failed to start: ${String(error)}`)
+      report("plugin.factory", `${label} failed to start: ${String(error)}`, { level: "error", error, detail: { label } })
       return undefined
     }
   }
@@ -192,6 +201,7 @@ const LaCode = (async (input: PluginInput, options?: PluginOptions) => {
   const compat = (await settled("provider-compat", () => providerCompatHooks(input))) ?? inertHooks
   const timeline = (await settled("timeline", () => timelineHooks(input, options))) ?? inertHooks
   const modes = (await settled("modes", () => modesHooks(input, options))) ?? inertHooks
+  const imagepaste = (await settled("image-paste", () => imagePasteHooks(input, options))) ?? inertHooks
 
   // Order is the whole design: the pool must see variant agents that already
   // exist, and the agent set must exist before the pool writes models into it.
@@ -222,12 +232,10 @@ const LaCode = (async (input: PluginInput, options?: PluginOptions) => {
       await omniroute.config?.(cfg)
       await pool.config?.(cfg)
     } catch (error) {
-      await log("error", `config hook failed: ${String(error)}`)
+      report("config.hook", `config hook failed: ${String(error)}`, { level: "error", error })
     }
   }
 
-  const EVENT_FAIL_LOG_INTERVAL_MS = 60_000
-  const lastEventFailLog = new Map<string, number>()
   const fanoutEvent = async (
     name: string,
     run: ((payload: Parameters<NonNullable<Hooks["event"]>>[0]) => Promise<void> | void) | undefined,
@@ -236,18 +244,7 @@ const LaCode = (async (input: PluginInput, options?: PluginOptions) => {
     try {
       await run?.(payload)
     } catch (error) {
-      const now = Date.now()
-      const last = lastEventFailLog.get(name) ?? 0
-      if (now - last < EVENT_FAIL_LOG_INTERVAL_MS) return
-      lastEventFailLog.set(name, now)
-      const message = error instanceof Error ? error.message : String(error)
-      const stack = error instanceof Error ? error.stack : undefined
-      await log("error", `event handler failed: ${name}`, {
-        handler: name,
-        event: payload.type,
-        message,
-        ...(stack ? { stack } : {}),
-      })
+      report("event.handler", `event handler failed: ${name}`, { level: "error", error, detail: { handler: name, event: payload.type } })
     }
   }
 
@@ -272,6 +269,10 @@ const LaCode = (async (input: PluginInput, options?: PluginOptions) => {
     "tool.execute.after": pool["tool.execute.after"],
     tool: { ...(pool.tool ?? {}), ...(timeline.tool ?? {}) },
     "permission.ask": modes["permission.ask"],
+    // image-paste is inert when disabled; only forward the key when it has a handler.
+    ...(imagepaste["command.execute.before"]
+      ? { "command.execute.before": imagepaste["command.execute.before"] }
+      : {}),
     dispose: async () => {
       await pool.dispose?.()
       await autoupdate.dispose?.()

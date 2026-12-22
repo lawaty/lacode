@@ -33,6 +33,7 @@ import { c, symbols, createSpinner } from "../scripts/cli-display.mjs"
 // carries. It still runs unbundled straight from a git checkout.
 import { describe, forward, notify, normalizeSound, parsePayload, resolveTunnel, safeTitle, sendLocal } from "../src/tunnel/index.ts"
 import { CLIPBOARD_REQUEST_VERB, encodeClipboardResponse, serveClipboardRequest } from "../src/tunnel/clipboard.ts"
+import { configureReporter, reportError } from "../src/lib/reporter.ts"
 import { PACKAGE_ROOT } from "../src/lib/package-root.ts"
 import { checkForUpdate, refreshCache } from "../src/lib/selfupdate.ts"
 import { formatVersion, readVersionReport } from "../src/lib/version.ts"
@@ -153,6 +154,12 @@ Environment:
 
 const argv = process.argv.slice(2)
 const command = argv.shift()
+
+// Activate stderr + the default diagnostics file sink for every CLI invocation.
+// stdout is protocol for several subcommands (--json, notify click action,
+// vocab-rewrite transcript, render --stdout, refresh-pool --print, forward
+// passthrough) -- the reporter never writes stdout, so this is safe everywhere.
+configureReporter({ stderr: true })
 
 function workspaceSummary(map) {
   const entries = Object.values(map?.workspaces ?? {})
@@ -379,6 +386,7 @@ switch (command) {
         const response = await serveClipboardRequest()
         console.log(encodeClipboardResponse(response))
       } catch (error) {
+        reportError("receive.clipboard", error)
         console.error(`lacode receive: ${error instanceof Error ? error.message : String(error)}`)
         process.exit(1)
       }
