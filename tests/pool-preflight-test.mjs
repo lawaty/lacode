@@ -6,7 +6,7 @@
 // refuses, the error leads with the nearest cooldown and its remaining seconds.
 //
 // Run with: node tests/pool-preflight-test.mjs
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -16,6 +16,8 @@ import { shippedConfig } from "./fixtures/config.mjs"
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PLUGIN = join(HERE, "..", "src", "plugins", "agent-pool.ts")
 const { agentPoolHooks: AgentPool } = await import(PLUGIN)
+const pool = await import(join(HERE, "..", "src", "lib", "pool.ts"))
+const probe = await import(join(HERE, "..", "src", "lib", "probe.ts"))
 
 let failures = 0
 const assert = (cond, msg) => {
@@ -43,7 +45,7 @@ const answered = () => ({ data: { info: {} } })
  * `answers` maps a model id to a response: a function is called per request, a
  * plain object is returned as-is. A model missing from the map answers.
  */
-const make = async ({ dir, models, answers, preflightMs }) => {
+const make = async ({ dir, models, answers, preflightMs, preflightBudgetMs, preflightGraceMs }) => {
   const modelsFile = join(dir, "models.txt")
   writeFileSync(modelsFile, `${models.map((model) => `${model} 1`).join("\n")}\n`)
 
@@ -84,9 +86,11 @@ const make = async ({ dir, models, answers, preflightMs }) => {
 
   const opts = { id: `preflight-${process.pid}-${Math.random()}`, dir, modelsFile, probeMs: 0 }
   if (preflightMs !== undefined) opts.preflightMs = preflightMs
+  if (preflightBudgetMs !== undefined) opts.preflightBudgetMs = preflightBudgetMs
+  if (preflightGraceMs !== undefined) opts.preflightGraceMs = preflightGraceMs
   const hooks = await AgentPool({ client, serverUrl: new URL("http://127.0.0.1:59999") }, opts)
   await hooks.config(shippedConfig())
-  return { hooks, calls }
+  return { hooks, calls, opts, state: pool.state(opts), client }
 }
 
 const spawn = async (hooks, callID, sessionID = "parent") => {
@@ -158,6 +162,246 @@ const spawn = async (hooks, callID, sessionID = "parent") => {
   const routed = await spawn(hooks, "p4")
   assert(routed === "explore-1", `disabled preflight must take the first slot, got ${routed}`)
   assert(calls.prompts.length === 0, `disabled preflight must send no probe, got ${calls.prompts.length}`)
+}
+
+// 4. A preflight timeout is not a strike: a slow or rate-limited provider that
+//    hangs past the short deadline gets one flat window and never escalates.
+{
+  const dir = scratch()
+  const { hooks } = await make({
+    dir,
+    models: ["opencode/alpha"],
+    answers: { "opencode/alpha": () => new Promise(() => {}) },
+    preflightMs: 600,
+  })
+
+  let error
+  try {
+    await spawn(hooks, "p5")
+  } catch (caught) {
+    error = caught
+  }
+  assert(error instanceof Error, "an all-timing-out pool must fail the spawn")
+  const record = JSON.parse(readFileSync(join(dir, "limit.opencode__alpha.json"), "utf8"))
+  assert(
+    record.reason === "preflight-timeout",
+    `a preflight timeout must be a flat preflight-timeout window, got ${record.reason}`,
+  )
+  assert(record.strikes === 1, `a preflight timeout must not escalate a strike, got ${record.strikes}`)
+}
+
+// 5. Budget exhausted with no verified candidate: fail closed instead of
+//    handing back an unprobed slot that dies a second later.
+{
+  const { hooks, calls } = await make({
+    dir: scratch(),
+    models: ["opencode/alpha", "opencode/beta", "opencode/gamma"],
+    answers: {
+      "opencode/alpha": () => new Promise(() => {}),
+      "opencode/beta": () => new Promise(() => {}),
+      "opencode/gamma": answered(),
+    },
+    preflightMs: 60,
+    preflightBudgetMs: 90,
+    preflightGraceMs: 0,
+  })
+
+  let error
+  try {
+    await spawn(hooks, "p6")
+  } catch (caught) {
+    error = caught
+  }
+  assert(error instanceof Error, "budget-exhausted preflight must fail the spawn closed")
+  assert(/no slots to route to/i.test(String(error?.message)), `error must name the refusal, got ${error?.message}`)
+  assert(
+    calls.prompts.join(",") === "opencode/alpha,opencode/beta",
+    `only the probed candidates may be asked, got ${calls.prompts.join(",")}`,
+  )
+}
+
+// 6. Probe cap: the fourth candidate is never asked and never routed unverified.
+{
+  const { hooks, calls } = await make({
+    dir: scratch(),
+    models: ["opencode/alpha", "opencode/beta", "opencode/gamma", "opencode/delta"],
+    answers: {
+      "opencode/alpha": refused(),
+      "opencode/beta": refused(),
+      "opencode/gamma": refused(),
+      "opencode/delta": answered(),
+    },
+  })
+
+  let error
+  try {
+    await spawn(hooks, "p7")
+  } catch (caught) {
+    error = caught
+  }
+  assert(error instanceof Error, "probe-cap exhaustion must fail the spawn closed")
+  assert(/no slots to route to/i.test(String(error?.message)), `error must name the refusal, got ${error?.message}`)
+  assert(
+    calls.prompts.join(",") === "opencode/alpha,opencode/beta,opencode/gamma",
+    `preflight must stop at the probe cap, got ${calls.prompts.join(",")}`,
+  )
+}
+
+// 7. A refusal that lands just past the preflight deadline is classified from
+//    its error text (daily quota), not misread as a timeout and silently flat.
+{
+  const dir = scratch()
+  const { hooks, calls } = await make({
+    dir,
+    models: ["opencode/alpha", "opencode/beta"],
+    answers: {
+      "opencode/alpha": () =>
+        new Promise((resolve) =>
+          setTimeout(
+            () =>
+              resolve({
+                error: {
+                  name: "APIError",
+                  data: { message: "Rate limit exceeded: free-models-per-day. Add credits", statusCode: 429 },
+                },
+              }),
+            30,
+          ),
+        ),
+      "opencode/beta": answered(),
+    },
+    preflightMs: 10,
+    preflightGraceMs: 500,
+  })
+
+  const routed = await spawn(hooks, "p8")
+  assert(routed === "explore-2", `late refusal must bench alpha and route beta, got ${routed}`)
+  const record = JSON.parse(readFileSync(join(dir, "limit.opencode__alpha.json"), "utf8"))
+  assert(record.reason !== "preflight-timeout", `late refusal must be classified, not a timeout, got ${record.reason}`)
+  assert(/quota|limit/i.test(record.reason), `late refusal must record the quota/limit reason, got ${record.reason}`)
+}
+
+// 8. A strike clears TTL trust, and re-admission does not grant it back: the
+//    next spawn must probe the model again.
+{
+  const dir = scratch()
+  const { hooks, calls, state } = await make({
+    dir,
+    models: ["opencode/alpha"],
+    answers: { "opencode/alpha": answered() },
+  })
+
+  const first = await spawn(hooks, "p9")
+  assert(first === "explore-1", `first spawn must route to slot 1, got ${first}`)
+  assert(calls.prompts.length === 1, `first spawn must probe once, got ${calls.prompts.length}`)
+
+  pool.recordStrike(state, "opencode/alpha", "rate-limited")
+  assert(!state.verifiedAt.has("opencode/alpha"), "a recorded strike must clear TTL trust")
+  pool.clearCooldowns(state, ["opencode/alpha"])
+  assert(!state.verifiedAt.has("opencode/alpha"), "a cooldown re-admission must not grant TTL trust")
+
+  const second = await spawn(hooks, "p10")
+  assert(second === "explore-1", `second spawn must route to slot 1, got ${second}`)
+  assert(calls.prompts.length === 2, `re-admitted model must be probed again, got ${calls.prompts.length}`)
+}
+
+// 9. A background cooldown probe re-admits a model but must not grant route TTL.
+{
+  const dir = scratch()
+  const { hooks, calls, state, client } = await make({
+    dir,
+    models: ["opencode/alpha"],
+    answers: { "opencode/alpha": answered() },
+  })
+
+  pool.recordStrike(state, "opencode/alpha", "rate-limited")
+  const report = await probe.probeCooling(client, {
+    state,
+    directory: dir,
+    models: ["opencode/alpha"],
+    timeoutMs: 100,
+  })
+  assert(report.cleared.includes("opencode/alpha"), `cooldown probe must re-admit alpha, got ${JSON.stringify(report.cleared)}`)
+  assert(!state.verifiedAt.has("opencode/alpha"), "a background re-admission must not grant TTL trust")
+  const promptsBefore = calls.prompts.length
+  const routed = await spawn(hooks, "p11")
+  assert(routed === "explore-1", `spawn after re-admission must route to slot 1, got ${routed}`)
+  assert(
+    calls.prompts.length === promptsBefore + 1,
+    `spawn after a background re-admission must still preflight (${promptsBefore} -> ${calls.prompts.length})`,
+  )
+}
+
+// 10. While a background probe is in flight, route preflight is skipped but a
+//     TTL-verified slot is preferred over an unverified one.
+{
+  const { hooks, calls, state } = await make({
+    dir: scratch(),
+    models: ["opencode/alpha", "opencode/beta"],
+    answers: { "opencode/beta": answered() },
+  })
+
+  state.probing = true
+  state.verifiedAt.set("opencode/beta", Date.now())
+  let routed
+  try {
+    routed = await spawn(hooks, "p12")
+  } finally {
+    state.probing = false
+  }
+  assert(routed === "explore-2", `verified slot must be preferred while probing, got ${routed}`)
+  assert(calls.prompts.length === 0, `no route probe may run while a background probe is in flight, got ${calls.prompts.length}`)
+}
+
+// 11. The borrow helper (context autoupdate / timeline) uses the same preflight.
+{
+  const dir = scratch()
+  const { calls, state, client } = await make({
+    dir,
+    models: ["opencode/alpha", "opencode/beta"],
+    answers: { "opencode/alpha": refused(), "opencode/beta": answered() },
+  })
+
+  const slot = await probe.pickWorkingSlot(client, {
+    state,
+    directory: dir,
+    snapshot: pool.snapshot(state),
+    timeoutMs: 100,
+    graceMs: 0,
+  })
+  assert(slot?.index === 2, `borrow helper must skip the refusing slot and return slot 2, got ${slot?.index}`)
+  assert(
+    calls.prompts.join(",") === "opencode/alpha,opencode/beta",
+    `borrow helper must probe in order, got ${calls.prompts.join(",")}`,
+  )
+}
+
+// 12. Repeated preflight timeouts stay flat: never a strike escalation.
+{
+  const dir = scratch()
+  const { state, client } = await make({
+    dir,
+    models: ["opencode/alpha"],
+    answers: { "opencode/alpha": () => new Promise(() => {}) },
+    preflightMs: 30,
+    preflightGraceMs: 0,
+  })
+
+  for (let i = 1; i <= 2; i++) {
+    await probe.probeFirst(client, {
+      state,
+      directory: dir,
+      models: ["opencode/alpha"],
+      timeoutMs: 30,
+      graceMs: 0,
+      benchFailures: true,
+    })
+    const record = JSON.parse(readFileSync(join(dir, "limit.opencode__alpha.json"), "utf8"))
+    assert(
+      record.reason === "preflight-timeout" && record.strikes === 1,
+      `timeout #${i} must stay flat preflight-timeout strike 1, got ${record.reason}/${record.strikes}`,
+    )
+  }
 }
 
 for (const dir of made) rmSync(dir, { recursive: true, force: true })

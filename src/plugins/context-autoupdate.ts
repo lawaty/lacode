@@ -3,6 +3,7 @@ import { homedir } from "node:os"
 import * as path from "node:path"
 import type { Hooks, PluginOptions } from "@opencode-ai/plugin"
 import * as pool from "../lib/pool.ts"
+import * as probe from "../lib/probe.ts"
 import { auditMap, formatViolations, maintainMap } from "../lib/map-schema.ts"
 import { verifyWriterRule } from "../lib/writer-rule.ts"
 import { isInternalTitle } from "../lib/timeline.ts"
@@ -275,7 +276,12 @@ export const contextAutoUpdateHooks = (async (
   { client, directory },
   options?: PluginOptions,
 ): Promise<Hooks> => {
-  const opts = (options ?? {}) as { contextAutoUpdate?: boolean }
+  const opts = (options ?? {}) as {
+    contextAutoUpdate?: boolean
+    preflightMs?: number
+    preflightBudgetMs?: number
+    preflightGraceMs?: number
+  }
   if (opts.contextAutoUpdate === false) return { config: async () => {}, event: async () => {}, dispose: async () => {} }
   const pending = new Set<string>()
   const owned = new Map<string, number>()
@@ -473,7 +479,23 @@ export const contextAutoUpdateHooks = (async (
         // through the pool plugin's routing hook and must pick a slot itself.
         pool.init(state, (m) => void log("warn", m))
         const snap = pool.snapshot(state)
-        const slot = pool.pickSlot(state, snap)
+        // Borrow only a slot that survives the same bounded route preflight the
+        // task hook runs: a rate-limited model is benched and the next candidate
+        // is tried before this run starts; when none verifies, defer as before.
+        const preflightMs = typeof opts.preflightMs === "number" ? opts.preflightMs : probe.PREFLIGHT_TIMEOUT_MS
+        const slot =
+          preflightMs <= 0 || process.env.LACODE_POOL_PREFLIGHT === "0"
+            ? pool.pickSlot(state, snap)
+            : await probe.pickWorkingSlot(client as unknown as probe.ProbeClient, {
+                state,
+                directory,
+                snapshot: snap,
+                timeoutMs: preflightMs,
+                budgetMs: opts.preflightBudgetMs,
+                graceMs: opts.preflightGraceMs,
+                onSkip: (outcome) => log("info", `preflight skipped ${outcome.model} (${outcome.reason})`),
+                onProbeError: (error) => log("debug", `route preflight failed: ${String(error)}`),
+              })
         if (!slot) {
           // No routable slot: defer rather than borrowing a cooling one. The files
           // go back on the pending set so a later idle can retry after a cooldown

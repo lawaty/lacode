@@ -133,7 +133,7 @@ const bootAutoupdate = async ({ withMap = false, sessions = {} } = {}) => {
   const home = scratch("home-")
   // The autoupdate plugin borrows from the same pool; pin it to the preset so a
   // developer's own ~/.config/lacode/pool.txt cannot leak into the assertion.
-  const hooks = await withHome(home, () => contextAutoUpdateHooks(stub.input, { modelsFile: PRESET }))
+  const hooks = await withHome(home, () => contextAutoUpdateHooks(stub.input, { modelsFile: PRESET, preflightMs: 0 }))
   return { stub, hooks, root, mapDir, home }
 }
 

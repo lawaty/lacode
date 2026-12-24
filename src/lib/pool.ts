@@ -100,11 +100,23 @@ export const PROVIDER_DEGRADED_COOLDOWN_MS = 30 * 60 * 1000
  * answer.
  */
 export const SCAN_KEPT_REASON = "scan-kept"
+/**
+ * A route-preflight probe that ran out its short deadline.
+ *
+ * Preflight asks a candidate one word under a deadline measured in seconds, far
+ * shorter than a slow free model needs to answer and shorter than a rate-limited
+ * provider hangs inside opencode's upstream retries before surfacing the error.
+ * A timeout there is therefore not evidence the model is dead, so like an outage
+ * it cools the model for one flat window and never enters the strike memory: a
+ * single preflight must not stampede a slow slot toward quarantine. A genuine
+ * limit that arrives inside the deadline is still classified as quota.
+ */
+export const PREFLIGHT_TIMEOUT_REASON = "preflight-timeout"
 const PROVIDER_DEGRADED_WINDOW_MS = 10 * 60 * 1000
 const PROVIDER_DEGRADED_MIN_MODELS = 2
 const TRANSIENT_DEGRADATION_REASONS =
   /^(?:no answer|no-answer|hang|timeout|timed out|endpoint-unavailable|provider-degraded|empty response|network|server)$/i
-const FLAT_OUTAGE_REASONS = new Set([UNAVAILABLE_REASON, PROVIDER_DEGRADED_REASON])
+const FLAT_OUTAGE_REASONS = new Set([UNAVAILABLE_REASON, PROVIDER_DEGRADED_REASON, PREFLIGHT_TIMEOUT_REASON])
 // A weight is a slot's active-session budget for ONE pass. A slot with a larger
 // ceiling keeps accepting work on later passes, up to `ceiling` concurrent
 // claims, so the pool's capacity is the sum of the ceilings, not the weights.
@@ -1662,7 +1674,8 @@ export function readLimits(s: State): Map<string, Strike> {
       // An outage is not a strike: it benches the model for one flat window and
       // must not count towards the streak, or the next real failure on this
       // model would start at strike 2 and get twice the first window.
-      const countsAsStrike = strike.reason !== UNAVAILABLE_REASON && strike.reason !== SCAN_KEPT_REASON
+      const countsAsStrike =
+        strike.reason !== UNAVAILABLE_REASON && strike.reason !== SCAN_KEPT_REASON && strike.reason !== PREFLIGHT_TIMEOUT_REASON
       if (strike.until > now) {
         cooling.set(strike.model, strike)
         if (countsAsStrike) memory.set(strike.model, strike)
@@ -1952,6 +1965,7 @@ export function recordStrike(s: State, model: string, reason: string, stated?: n
 export function coolUnavailable(s: State, model: string, windowMs = UNAVAILABLE_COOLDOWN_MS, reason = UNAVAILABLE_REASON) {
   if (!s.dirReady) return
   const now = Date.now()
+  s.verifiedAt.delete(model)
   const requested = Number.isFinite(windowMs) && windowMs > 0 ? Math.min(windowMs, STATED_COOLDOWN_MAX_MS) : UNAVAILABLE_COOLDOWN_MS
   const prior = s.cooling.get(model)
   const until = now + requested
@@ -2028,7 +2042,6 @@ export function clearCooldowns(s: State, models?: string[]): ClearedCooldown[] {
     }
     s.cooling.delete(strike.model)
     s.strikes.delete(strike.model)
-    s.verifiedAt.set(strike.model, now)
     cleared.push({
       model: strike.model,
       reason: typeof strike.reason === "string" ? strike.reason : "unknown",

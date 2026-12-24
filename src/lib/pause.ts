@@ -2,8 +2,31 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlink
 import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 
-/** Why a sub-agent run was paused. */
-export type PauseCause = "user-esc" | "user-keybinding" | "reaper" | "unknown"
+/**
+ * Why a sub-agent run was paused.
+ *
+ * `user-esc` and `user-keybinding` are user-initiated stops, `reaper` is the
+ * hang watchdog, and the remaining values describe a pool-initiated abort
+ * (failover on a rate limit/context overflow, a terminal provider error, or an
+ * empty response). `unknown` is reserved for a cancellation where no cause was
+ * ever recorded.
+ */
+export type PauseCause =
+  | "user-esc"
+  | "user-keybinding"
+  | "reaper"
+  | "rate-limit"
+  | "no-answer"
+  | "context-overflow"
+  | "empty-response"
+  | "permission"
+  | "provider-error"
+  | "upstream-transient"
+  | "model-missing"
+  | "invalid-request"
+  | "cross-protocol"
+  | "protocol-incompatible"
+  | "unknown"
 
 /** One row of the append-only pause ledger. */
 export type PauseRecord = {

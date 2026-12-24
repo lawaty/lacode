@@ -792,7 +792,7 @@ The time box is advisory guidance, not enforcement: the hard bounds are the stal
 ## Epic J — Review process
 
 ### US-49: A process-only review organizer for large changes
-**As a** person reviewing a large mixed change, **I want** a primary review agent that groups the unapproved files into features, walks me through them one at a time, and can fix what I explicitly ask it to fix, **so that** I can review and repair in one session while approval is exactly what I stage and the agent stages only on explicit user request/approval (soft-prohibited).
+**As a** person reviewing a large mixed change, **I want** a primary review agent that groups the unapproved files into features, walks me through them one at a time, and can fix what I explicitly ask it to fix, **so that** I can review and repair in one session while approval is exactly what I stage, the agent stages only on explicit user request/approval (soft-prohibited), one feature at a time — only the current open feature — and dequeues the next feature for review.
 
 **Story ID(s) for tests:** US-49
 **Acceptance criteria:**
@@ -804,6 +804,7 @@ The time box is advisory guidance, not enforcement: the hard bounds are the stal
 - [ ] Given the `review` agent's `bash` permission, When it is inspected, Then the table allows only the listed read-only commands and asks for `git add` (soft-prohibited; staging happens only with explicit user approval); it asks for other commands including commit/push/reset/checkout/stash/clean and unlisted commands (including `git diff > f`, `git diff --output=f`, `sort -o f`, `uniq a b`); the prompt's `comm`/`printf` coverage check is allowed (neither denied nor asked).
 - [ ] Given the `review` agent's `task` permission, When it is inspected, Then it allows spawning subagents but gates `basic` and `expert` with `ask` (`{ "*": "allow", basic: "ask", expert: "ask" }`, kept as an object so the paid-reserve variants can be appended); the paid reserve appends `<base>-paid`/`<base>-paid2` with `allow` (it is cash-budget-gated, not dialog-gated), while costly subagents (`expert`/`basic`) require explicit approval (`ask`).
 - [ ] Given the full shipped agent set including `review`, When `verifyWriterRule` runs for any project root, Then no agent is a second writer.
+- [ ] Given the user tells the agent to stage, When it stages, Then it stages only the current open feature's files — never more than one feature at once and never a feature ahead — and dequeues (pops) the next feature from the remaining features for review.
 - [ ] Given a user-defined `review` agent, When the config hook injects the rest of the set, Then the user's `review` is kept byte-identical (US-16).
 - [ ] Given `enabled:false`, When the config hook runs, Then no `review` agent is injected (US-17).
 

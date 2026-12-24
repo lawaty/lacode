@@ -98,7 +98,7 @@ test("a completed run applies the lifecycle, validates, reports and never rewrit
   write(root, "src/app.ts", "export const admit = (request: string) => request\n")
   const stub = stubInput({ sessions: { root: { id: "root", title: "main" } }, directory: root })
   const home = scratch("map-plugin-home-")
-  const hooks = await withHome(home, () => contextAutoUpdateHooks(stub.input, { modelsFile: PRESET }))
+  const hooks = await withHome(home, () => contextAutoUpdateHooks(stub.input, { modelsFile: PRESET, preflightMs: 0 }))
 
   // Write the map AFTER boot: the factory applies the lifecycle at boot, and a
   // fixture written earlier would be pruned there, hiding the post-run sweep
@@ -166,7 +166,7 @@ test("bootstrap prompt includes vocab.md creation wording", async () => {
   const root = scratch("map-plugin-proj-")
   const stub = stubInput({ sessions: { root: { id: "root", title: "main" } }, directory: root })
   const home = scratch("map-plugin-home-")
-  const hooks = await withHome(home, () => contextAutoUpdateHooks(stub.input, { modelsFile: PRESET }))
+  const hooks = await withHome(home, () => contextAutoUpdateHooks(stub.input, { modelsFile: PRESET, preflightMs: 0 }))
 
   await hooks.event({ event: { type: "file.edited", properties: { file: "src/app.ts" } } })
   await hooks.event({ event: { type: "session.idle", properties: { sessionID: "root" } } })
@@ -187,7 +187,7 @@ test("update prompt includes vocab ensure/refresh wording", async () => {
   for (const [name, text] of Object.entries(validMap())) writeFileSync(join(map, name), text)
   const stub = stubInput({ sessions: { root: { id: "root", title: "main" } }, directory: root })
   const home = scratch("map-plugin-home-")
-  const hooks = await withHome(home, () => contextAutoUpdateHooks(stub.input, { modelsFile: PRESET }))
+  const hooks = await withHome(home, () => contextAutoUpdateHooks(stub.input, { modelsFile: PRESET, preflightMs: 0 }))
 
   await hooks.event({ event: { type: "file.edited", properties: { file: "src/app.ts" } } })
   await hooks.event({ event: { type: "session.idle", properties: { sessionID: "root" } } })

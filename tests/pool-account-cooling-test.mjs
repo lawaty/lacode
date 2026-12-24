@@ -218,6 +218,59 @@ const readLimits = (dir, id) => {
   await hooks.dispose?.()
 }
 
+// Scenario E: openrouter's :free models share one account-wide window, so a
+// plain 429 on one must bench its siblings instead of routing the next spawn
+// into the same wall; opencode-go stays per-model.
+{
+  clock = 0
+  const dir = scratch()
+  const modelsFile = join(dir, "models.txt")
+  writeFileSync(
+    modelsFile,
+    "openrouter/free-a 1\nopenrouter/free-b 1\nconsole-openrouter/alias-a 1\nconsole-openrouter/alias-b 1\n",
+  )
+  const client = { app: { log: async () => {} } }
+  const hooks = await AgentPool({ client, serverUrl: new URL("http://127.0.0.1:59999") }, { id: "acct-e", dir, modelsFile })
+  await hooks.config(shippedConfig())
+
+  await hooks.event({
+    event: {
+      type: "message.updated",
+      properties: {
+        info: {
+          role: "assistant",
+          providerID: "openrouter",
+          modelID: "free-a",
+          error: { name: "APIError", data: { statusCode: 429, message: "Rate limit exceeded" } },
+        },
+      },
+    },
+  })
+  let limits = readLimits(dir, "acct-e")
+  assert(limits.get("openrouter/free-a") !== undefined, "the failing openrouter slot must cool")
+  assert(limits.get("openrouter/free-b") !== undefined, "openrouter siblings share the free window and must cool")
+  assert(limits.get("opencode-go/one") === undefined, "openrouter cooling must not touch another provider")
+  assert(limits.get("console-openrouter/alias-a") === undefined, "console-openrouter is a separate credential")
+
+  await hooks.event({
+    event: {
+      type: "message.updated",
+      properties: {
+        info: {
+          role: "assistant",
+          providerID: "console-openrouter",
+          modelID: "alias-a",
+          error: { name: "APIError", data: { statusCode: 429, message: "Rate limit exceeded" } },
+        },
+      },
+    },
+  })
+  limits = readLimits(dir, "acct-e")
+  assert(limits.get("console-openrouter/alias-a") !== undefined, "the failing console-openrouter slot must cool")
+  assert(limits.get("console-openrouter/alias-b") !== undefined, "console-openrouter siblings share their window too")
+  await hooks.dispose?.()
+}
+
 Date.now = REAL
 for (const d of made) rmSync(d, { recursive: true, force: true })
 if (failures === 0) console.log("\nALL ACCOUNT-COOLING CHECKS PASSED")

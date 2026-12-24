@@ -64,10 +64,10 @@ marker, or a `"fallbackSlots": [...]` array in JSON, is still accepted: the
 marker is ignored and its entries are folded onto the tail of the same ordered
 list, with a deprecation warning.
 
-The refresh selector caps a **shared provider** (Google, Groq, Cloudflare, …) at
-two slots: its free models spend one quota window, so a limit on one is a limit
-on all. `opencode-go` publishes per-model windows; `openrouter` is treated as
-per-model too (asserted, not formally verified), so neither is capped. The paid
+The refresh selector caps a **shared provider** (Google, Groq, Cloudflare,
+openrouter, …) at two slots: its free models spend one quota window, so a limit
+on one is a limit on all. `opencode-go` publishes per-model windows and is not
+capped. The paid
 last resort is a **cash budget** in cents per slot per rolling hour
 (`paidReserve`; default 0 = opt-in, `true` = 5¢/slot, `0` = off). The refresh
 keeps the two cheapest paid opencode-go models as weight-2 `lastresort` slots

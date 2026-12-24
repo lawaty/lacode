@@ -170,6 +170,18 @@ test("[US-49] the prompt makes staging the approval signal and soft-prohibits gi
   assert.doesNotMatch(prompt, /Never run `git add` or otherwise modify the git index/)
 })
 
+test("[US-49] the prompt stages one feature at a time and then dequeues the next feature", () => {
+  const prompt = buildAgentSet().review.prompt
+  // Never stage more than one feature at once; stage only the current open feature.
+  assert.match(prompt, /Stage only the current open feature, one feature at a time: never stage several features at once, and never stage ahead\./)
+  assert.match(prompt, /stage only the current open feature's files — never more than one feature at once, and never a feature ahead\./)
+  assert.match(prompt, /When I tell you to stage, run `git add` on the current open feature's files only — never more than one feature at once, never another feature's files, and never stage ahead\./)
+  // After staging, dequeue (pop) the next feature from the remaining features for review.
+  assert.match(prompt, /dequeue \(pop\) the next feature from the remaining features and make it the current feature under review/)
+  assert.match(prompt, /Never stage multiple features at once: when I tell you to stage, run `git add` only on the current open feature's files, then dequeue \(pop\) the next feature from the remaining features for review/)
+  assert.doesNotMatch(prompt, /enqueue/i)
+})
+
 test("[US-49] the prompt auto-lists only unstaged/untracked files when advancing to the next feature", () => {
   const prompt = buildAgentSet().review.prompt
   // Automatic listing on advancing to the next section/feature, scoped to that feature's paths.

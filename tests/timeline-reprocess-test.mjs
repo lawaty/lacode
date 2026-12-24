@@ -19,7 +19,7 @@ after(() => {
 })
 
 let summarizers = 0
-const POOL = { id: "reprocess-test", dir: join(dir, "pool"), modelsFile: PRESET }
+const POOL = { id: "reprocess-test", dir: join(dir, "pool"), modelsFile: PRESET, preflightMs: 0 }
 
 function stub({ sessions = {}, sessionMessages = {} } = {}) {
   const calls = { get: [], messages: [], create: [], prompt: [], delete: [], abort: [] }

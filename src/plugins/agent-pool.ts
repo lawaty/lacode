@@ -114,8 +114,13 @@ const REAP_INTERVAL_MS = 30_000
 // independent, and cooling both on one 429 would empty it. A daily/quota reason
 // is account-wide unless the provider is explicitly per-model; account/shared
 // wording is also honoured.
-const ACCOUNT_QUOTA_PROVIDERS = new Set(["cloudflare-workers-ai"])
-const PER_MODEL_QUOTA_PROVIDERS = new Set(["opencode-go", "openrouter"])
+//
+// openrouter (and its console alias) are here because every `:free` model draws
+// on the SAME account-wide free request window: cooling only the model that
+// answered 429 left the next spawn to pick a sibling that hit the same wall in
+// ~1s. `opencode-go` publishes true per-model windows, so it stays per-model.
+const ACCOUNT_QUOTA_PROVIDERS = new Set(["cloudflare-workers-ai", "openrouter", "console-openrouter"])
+const PER_MODEL_QUOTA_PROVIDERS = new Set(["opencode-go"])
 const ACCOUNT_QUOTA_TEXT = /account[^.]{0,60}(?:quota|limit|daily|per[\s_-]?day)|(?:free[-\s]?tier|daily)[^.]{0,60}(?:account|shared)/i
 const isAccountQuotaProvider = (provider: string, reason: string, text = "") =>
   !PER_MODEL_QUOTA_PROVIDERS.has(provider) &&
@@ -151,30 +156,9 @@ const SLOT_WATCH_DEBOUNCE_MS = 250
 // reaper is the thing that must never wedge: an unbounded fetch would leave
 // s.reaping true and silently disarm the watchdog for the rest of the process.
 const ABORT_TIMEOUT_MS = 10_000
-/**
- * How long route preflight may spend on one candidate.
- *
- * A provider that still has quota answers a one-word question in seconds; one
- * that is out of quota refuses it in well under a second. The deadline exists
- * for the third case — a provider that accepts the request and says nothing —
- * where waiting out the 45s cooling-probe deadline would stall the spawn the
- * user is already waiting on.
- */
-const PREFLIGHT_TIMEOUT_MS = 6_000
-/** The whole preflight, however many candidates it asks, fits inside this. */
-const PREFLIGHT_BUDGET_MS = 12_000
-/** Never ask more than this many candidates before letting the normal pick run. */
-const PREFLIGHT_MAX_PROBES = 3
-/**
- * How long a successful answer is trusted without asking again.
- *
- * One probe per model per window is the cost of catching a free tier that died
- * since the last spawn; without the TTL every spawn would pay it, turning an
- * optimisation into a slowdown. A failed task or a recorded strike clears the
- * entry immediately, so the TTL only ever suppresses probes for models that
- * genuinely answered.
- */
-const PREFLIGHT_TTL_MS = 2 * 60 * 1000
+// Route-preflight defaults live in src/lib/probe.ts (PREFLIGHT_TIMEOUT_MS,
+// PREFLIGHT_BUDGET_MS, PREFLIGHT_MAX_PROBES, PREFLIGHT_TTL_MS) so the task hook
+// and the borrow paths share one implementation.
 
 /**
  * A cooldown window as a person would say it out loud.
@@ -246,9 +230,51 @@ type AbortReport = {
   slot: number
   model: string
   elapsedMs: number
-  kind: "no-answer" | "rate-limit" | "empty response" | "permission" | "provider error" | "context overflow"
+  kind:
+    | "no-answer"
+    | "rate-limit"
+    | "empty response"
+    | "permission"
+    | "provider error"
+    | "context overflow"
+    | "upstream-transient"
+    | "model-missing"
+    | "invalid-request"
+    | "cross-protocol"
+    | "protocol-incompatible"
   released: boolean
   message: string
+}
+
+// A pool-abort report already knows why the task died; the pause receipt must
+// say that rather than falling back to "unknown". The hyphenated cause names
+// user-facing pause reasons; an unclassified provider error stays generic.
+const pauseCauseForReport = (report: AbortReport): PauseCause => {
+  switch (report.kind) {
+    case "rate-limit":
+      return "rate-limit"
+    case "no-answer":
+      return "no-answer"
+    case "context overflow":
+      return "context-overflow"
+    case "empty response":
+      return "empty-response"
+    case "permission":
+      return "permission"
+    case "upstream-transient":
+      return "upstream-transient"
+    case "model-missing":
+      return "model-missing"
+    case "invalid-request":
+      return "invalid-request"
+    case "cross-protocol":
+      return "cross-protocol"
+    case "protocol-incompatible":
+      return "protocol-incompatible"
+    case "provider error":
+    default:
+      return "provider-error"
+  }
 }
 
 type LogFn = (level: "debug" | "info" | "warn" | "error", message: string, extra?: Record<string, unknown>) => Promise<void>
@@ -291,6 +317,10 @@ export type AgentPoolOptions = {
    * 0 disables preflight and restores blind routing.
    */
   preflightMs?: number
+  /** Total wall-clock route preflight may spend across candidates (12s default). */
+  preflightBudgetMs?: number
+  /** Grace after a preflight timeout for a late provider refusal (2s default; 0 disables). */
+  preflightGraceMs?: number
 }
 
 // Typed as a factory returning hooks, NOT as a Plugin: only src/index.ts may
@@ -375,82 +405,49 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
     await log("warn", message)
   }
 
-  // Route preflight (see PREFLIGHT_* above). A slot that refuses a one-word
-  // question would have refused the spawn too, and it refuses the question in
-  // under a second without creating a child session, aborting it, or returning
-  // an error to the caller. The savings are a primary-agent turn per dead slot.
+  // Route preflight (see PREFLIGHT_* in src/lib/probe.ts). A slot that refuses a
+  // one-word question would have refused the spawn too, and it refuses the
+  // question in under a second without creating a child session, aborting it,
+  // or returning an error to the caller. The savings are a primary-agent turn
+  // per dead slot.
   //
   // It is deliberately optional and self-limiting: disabled by option or env,
   // skipped while a background probe runs (a spawn must not queue behind the
-  // 15-minute pass), skipped for a client with no session API (tests, tools),
-  // and skipped for a model that answered inside PREFLIGHT_TTL_MS.
-  const preflightMs = opts.preflightMs ?? PREFLIGHT_TIMEOUT_MS
+  // 15-minute pass; verified slots are preferred meanwhile), skipped for a
+  // client with no session API (tests, tools), and skipped for a model that
+  // answered inside PREFLIGHT_TTL_MS.
+  const preflightMs = opts.preflightMs ?? probe.PREFLIGHT_TIMEOUT_MS
+  const preflightBudgetMs = opts.preflightBudgetMs ?? probe.PREFLIGHT_BUDGET_MS
   const preflightEnabled = preflightMs > 0 && process.env.LACODE_POOL_PREFLIGHT !== "0"
   const canProbe = typeof (client as unknown as { session?: { create?: unknown } })?.session?.create === "function"
   const probeDirectory = directory ?? process.cwd()
 
   const pickWorkingSlot = async (snap: pool.Snapshot, neededContext?: number, preferProvider?: string, exclude?: ReadonlySet<string>): Promise<pool.Slot | undefined> => {
-    // Fast exits before any request: the ordinary pick is still the decider,
-    // preflight only verifies it. A skipped preflight changes speed, never the choice.
-    if (!preflightEnabled || s.probing || !canProbe) return pool.pickSlot(s, snap, neededContext, preferProvider, exclude)
-
-    const fresh = (model: string) => Date.now() - (s.verifiedAt.get(model) ?? 0) < PREFLIGHT_TTL_MS
-    const deadline = Date.now() + PREFLIGHT_BUDGET_MS
-    const probed = new Set<string>()
-    let snapshot = snap
-    let probes = 0
-
-    while (probes < PREFLIGHT_MAX_PROBES) {
-      // Re-pick from current state every pass: a refusal benches its slot via
-      // recordStrike, so the next pass sees it cooling and routes elsewhere.
-      const slot = pool.pickSlot(s, snapshot, neededContext, preferProvider, exclude)
-      if (!slot) return undefined
-      // Never probe the paid reserve before approval: a preflight request would
-      // spend money on a spawn the user has not agreed to. Let the caller's
-      // task-permission dialogue gate it instead.
-      if (slot.lastResort) return slot
-      if (fresh(slot.model)) return slot
-      // Defensive: a refusal that did not bench would otherwise loop on the same model.
-      if (probed.has(slot.model)) break
-
-      const remaining = deadline - Date.now()
-      if (remaining <= 0) break
-      probes++
-      probed.add(slot.model)
-
-      let outcomes: probe.ProbeOutcome[] = []
-      try {
-        outcomes = await probe.probeFirst(client as probe.ProbeClient, {
-          state: s,
-          directory: probeDirectory,
-          models: [slot.model],
-          timeoutMs: preflightMs,
-          budgetMs: remaining,
-          benchFailures: true,
-        })
-      } catch (error) {
-        // A probe must never cost a spawn. Fall through to the state-based pick.
-        await log("debug", `route preflight failed: ${String(error)}`)
-        break
-      }
-      const outcome = outcomes[0]
-      if (outcome?.ok) return slot
-      if (!outcome) break // probe could not run (e.g. state busy): do not add delay
-      await log("info", `preflight skipped ${outcome.model} (${outcome.reason})`)
-      snapshot = pool.snapshot(s)
+    // Fast exits before any request: the ordinary pick is the decider when
+    // preflight is disabled or cannot run.
+    if (!preflightEnabled || !canProbe) return pool.pickSlot(s, snap, neededContext, preferProvider, exclude)
+    if (s.probing) {
+      await log("info", "preflight skipped: background probe in flight; preferring a verified slot")
+      return probe.pickTrustedSlot(s, snap, neededContext, preferProvider, exclude) ?? pool.pickSlot(s, snap, neededContext, preferProvider, exclude)
     }
-
-    // Probe cap or budget reached, or a trusted slot appeared: let the ordinary
-    // state-based pick decide on a fresh snapshot, without further probing delay.
-    // If a paid reserve exists and the probe budget was spent on failing
-    // standbys, exclude the standby tier so the reserve is offered in THIS spawn
-    // instead of leaving the task to fail and retry later (US-54 tuning).
-    const slotsNow = s.slots.length > 0 ? s.slots : pool.FALLBACK_SLOTS
-    const fallThrough =
-      paidCentsPerSlot > 0 && slotsNow.some((slot) => slot.lastResort)
-        ? new Set([...(exclude ?? []), ...slotsNow.filter((slot) => slot.standby).map((slot) => slot.model)])
-        : exclude
-    return pool.pickSlot(s, pool.snapshot(s), neededContext, preferProvider, fallThrough)
+    return probe.pickWorkingSlot(client as probe.ProbeClient, {
+      state: s,
+      directory: probeDirectory,
+      snapshot: snap,
+      neededContext,
+      preferProvider,
+      exclude,
+      timeoutMs: preflightMs,
+      budgetMs: preflightBudgetMs,
+      graceMs: opts.preflightGraceMs,
+      paidReserveEnabled: paidCentsPerSlot > 0,
+      onSkip: async (outcome) => {
+        await log("info", `preflight skipped ${outcome.model} (${outcome.reason})`)
+      },
+      onProbeError: async (error) => {
+        await log("debug", `route preflight failed: ${String(error)}`)
+      },
+    })
   }
 
   const refreshProviders = async (force = false) => {
@@ -568,6 +565,28 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
   const abortReports = new Map<string, AbortReport>()
   const spawns = new Map<string, { base: string; slot: number; model: string; t: number; paid?: boolean; price?: { input?: number; output?: number } }>()
   const observedErrors = new Map<string, { reason: string; detail: string }>()
+  const noteObservedError = (key: string, reason: string, detail: string) => {
+    if (observedErrors.has(key)) return
+    observedErrors.set(key, { reason, detail })
+    if (observedErrors.size > 32) {
+      const oldest = observedErrors.keys().next().value
+      if (oldest !== undefined) observedErrors.delete(oldest)
+    }
+  }
+  const observedAbortReport = (key: string): AbortReport | undefined => {
+    const seen = observedErrors.get(key)
+    if (!seen) return undefined
+    observedErrors.delete(key)
+    const spawn = spawns.get(key)
+    return {
+      slot: spawn?.slot ?? 0,
+      model: spawn?.model ?? "?",
+      elapsedMs: spawn ? Date.now() - spawn.t : 0,
+      kind: seen.reason as AbortReport["kind"],
+      released: true,
+      message: `${spawn?.model ?? "?"} — ${seen.reason}${seen.detail ? `: ${seen.detail.slice(0, 200)}` : ""}`,
+    }
+  }
   const abortKind = (reason: string): AbortReport["kind"] =>
     pool.isContextOverflowText(reason) || pool.isRequestTooLargeText(reason) || reason === "context overflow"
       ? "context overflow"
@@ -702,7 +721,13 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
     // failures never throw into the hook.
     const claim = s.own.get(key)
     const { taskID, childSessionID } = extractTaskHandle(part, claim?.g)
-    const cause: PauseCause = reaperKeys.has(key) ? "reaper" : (pool.isAbortText(part.state.error) ? "user-esc" : "unknown")
+    const cause: PauseCause = fallback
+      ? "unknown"
+      : reaperKeys.has(key)
+        ? "reaper"
+        : pool.isAbortText(part.state.error)
+          ? "user-esc"
+          : pauseCauseForReport(report)
     const input = part.state?.input as Record<string, unknown> | undefined
     let agent: string | undefined
     let prompt: string | undefined
@@ -1914,6 +1939,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
               }
             }
             if (target) {
+              noteObservedError(target.key, pool.MODEL_MISSING_REASON, haystack.slice(0, 400))
               pool.release(s, target.key)
               await log("warn", `released ${target.claim.v} claim on ${target.claim.m} after a terminal model-not-found error`, {
                 base: target.claim.v,
@@ -1948,6 +1974,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
                 released: true,
                 detail: haystack.slice(0, 400),
               })
+              noteObservedError(own.key, pool.TRANSIENT_UPSTREAM_REASON, haystack.slice(0, 400))
               pool.release(s, own.key)
               await log(
                 "warn",
@@ -2189,19 +2216,8 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
             if (report) {
               await patchCancelledPart(full, key, report)
             } else if (observedErrors.has(key)) {
-              const spawn = spawns.get(key)
-              const seen = observedErrors.get(key)!
-              const elapsedMs = spawn ? Date.now() - spawn.t : 0
-              const failureReport: AbortReport = {
-                slot: spawn?.slot ?? 0,
-                model: spawn?.model ?? "?",
-                elapsedMs,
-                kind: seen.reason as AbortReport["kind"],
-                released: true,
-                message: `${spawn?.model ?? "?"} — ${seen.reason}${seen.detail ? `: ${seen.detail.slice(0, 200)}` : ""}`,
-              }
+              const failureReport = observedAbortReport(key)!
               await patchCancelledPart(full, key, failureReport)
-              observedErrors.delete(key)
               pendingCancelledParts.delete(key)
               clearFallbackTimer(key)
               spawns.delete(key)
@@ -2251,6 +2267,17 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
                   const pending = pendingCancelledParts.get(key)
                   if (!pending) return
                   pendingCancelledParts.delete(key)
+                  // The terminal error event can arrive AFTER the cancelled task
+                  // part (it is emitted on a separate event path). Give it the
+                  // full settle window, then prefer the cause it recorded over a
+                  // false "no cause was recorded" failure.
+                  const lateReport = abortReports.get(key) ?? observedAbortReport(key)
+                  if (lateReport) {
+                    spawns.delete(key)
+                    pool.release(s, key)
+                    void patchCancelledPart(pending, key, lateReport)
+                    return
+                  }
                   const spawn = spawns.get(key)
                   recordNoCause(key, pending.sessionID, pending.callID, spawn, pending.state.error)
                   spawns.delete(key)
@@ -2448,6 +2475,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
             }
           }
           if (ownMsgMissing) {
+            noteObservedError(ownMsgMissing.key, pool.MODEL_MISSING_REASON, haystack.slice(0, 400))
             pool.release(s, ownMsgMissing.key)
             await log("warn", `released ${ownMsgMissing.claim.v} claim on ${ownMsgMissing.claim.m} after a model-not-found error`, {
               base: ownMsgMissing.claim.v,
@@ -2494,6 +2522,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
               released: true,
               detail: haystack.slice(0, 400),
             })
+            noteObservedError(ownUnsupported.key, pool.INVALID_REQUEST_REASON, haystack.slice(0, 400))
             pool.release(s, ownUnsupported.key)
             await log("warn", `released ${ownUnsupported.claim.v} claim on ${ownUnsupported.claim.m} after an unsupported-parameter error`, {
               base: ownUnsupported.claim.v,
@@ -2753,7 +2782,15 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         }
       }
       const text = typeof output.output === "string" ? output.output : ""
-      const cancelled = abortReports.has(key) || isCancelledText(text)
+      const { state, body } = taskResultBody(text)
+      // A completed task result wraps the subagent's prose in <task_result>. That
+      // prose can mention a cancellation ("Task cancelled", "task aborted") while
+      // answering — about the pool, a log, or a report — so only a bare or
+      // error-shaped output can be a cancellation signal; a completed envelope
+      // never is. Reading the prose as one would mislabel a good answer as a
+      // cancelled spawn and replace it with the no-cause message.
+      const cancelledText = state !== "completed" && isCancelledText(text)
+      const cancelled = abortReports.has(key) || cancelledText
       // A completed task with no text is a model failure, not a success. The
       // answer is wrapped in `<task …><task_result>…</task_result></task>`, so
       // check the BODY, not the raw string -- a blank answer is a full wrapper,
@@ -2763,7 +2800,6 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       // another slot; the strike backoff lengthens the window if it keeps
       // happening. Only `completed` counts: an `error` state is opencode's own
       // failure (a DB or transport fault) and must not bench a healthy model.
-      const { state, body } = taskResultBody(text)
       const emptyResult = body.trim() === "" && (state === undefined || state === "completed")
       if (!cancelled && spawn && typeof output.output === "string" && emptyResult) {
         const strike = pool.recordStrike(s, spawn.model, "empty response")
@@ -2788,16 +2824,17 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       // TTL so the next spawn need not ask the same model again. A recorded
       // failure deletes the entry, so this can only ever suppress a probe.
       if (!cancelled && spawn && body.trim() !== "") s.verifiedAt.set(spawn.model, Date.now())
+      const abortReport = abortReports.get(key)
+      const report = abortReport ?? (cancelledText && observedErrors.has(key) ? observedAbortReport(key) : undefined)
       spawns.delete(key)
-      const report = abortReports.get(key)
       if (!report) {
-        if (isCancelledText(text) && !text.startsWith(cancelledPrefix)) {
+        if (cancelledText && !text.startsWith(cancelledPrefix)) {
           recordNoCause(key, input.sessionID, input.callID, spawn, text)
           output.output = fallbackCancelledMessage(input.sessionID, input.callID, spawn)
         }
         return
       }
-      abortReports.delete(key)
+      if (abortReport) abortReports.delete(key)
       pool.recordFailure(s, {
         ts: Date.now(),
         source: "pool",
@@ -2818,7 +2855,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       // "Task cancelled" is not reachable for an abort this plugin caused. This
       // only covers a spawn that completed before the abort landed; cancelled
       // spawns are handled by the event hook.
-      output.output = isCancelledText(text) ? detail : text ? `${text}\n\n${detail}` : detail
+      output.output = cancelledText ? detail : text ? `${text}\n\n${detail}` : detail
     },
 
     tool: {

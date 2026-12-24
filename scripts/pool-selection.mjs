@@ -8,8 +8,8 @@ export const MIN_SCORE = 60
 // The pool is ONE ordered list. There is no secondary/fallback tier: a later
 // slot is the implicit fallback for the ones before it, so the selector just
 // ranks the best slots and lets declaration order decide who gets used first.
-// Per-model providers (opencode-go, openrouter) are not capped; every other
-// provider spends ONE shared window, so it is capped at two slots.
+// Per-model providers (opencode-go) are not capped; every other provider spends
+// ONE shared window, so it is capped at two slots.
 export const POOL_SIZE = 10
 export const MAX_ZEN = 1
 export const LARGE_RESERVE = 3
@@ -238,13 +238,13 @@ export function selectStandbys(
 // Which providers spend ONE shared quota window across their free models.
 // `opencode` (Zen) is the known case: every free model draws from the same free
 // bucket, which is why the primary selector tags it `b:opencode`. `opencode-go`
-// publishes a per-model window. `openrouter` is treated as per-model too (each
-// `:free` model has its own limit) — this is the user's asserted assumption, not
-// a formally verified one; flip this one line if it turns out to be shared.
+// publishes a per-model window. `openrouter` is shared: every `:free` model
+// draws on the same account-wide free request window, and observed consecutive
+// openrouter slots were rate-limited in ~1s after one sibling hit the limit.
 // For any other provider the scorer cannot claim two models are independent, so
 // it treats the provider as one shared window (the safe direction).
 export const SHARED_PROVIDER_BUCKETS = { opencode: "opencode" }
-export const PER_MODEL_PROVIDERS = new Set(["opencode-go", "openrouter"])
+export const PER_MODEL_PROVIDERS = new Set(["opencode-go"])
 
 /** The quota group a candidate actually spends: declared, known-shared, or its own model. */
 export function effectiveBucketFor(model, declared) {

@@ -100,6 +100,7 @@ const boot = async ({ session, messages = [], prompt, timeline, childSessions = 
     {
       dir: poolDir ?? join(ROOT, `claims-${created.length}-${Date.now()}-${Math.random().toString(36).slice(2)}`),
       models: models ?? { slots: [{ model: "fake/model", weight: 1 }] },
+      preflightMs: 0,
       ...(timeline ? { timeline } : {}),
     },
   )
@@ -338,7 +339,8 @@ test("the summarizer prompt names NO_PROJECT_CHANGES and excludes side maintenan
     assert.ok(/pool/i.test(system), `expected prompt to mention pool as excluded, got ${system.slice(0, 400)}`)
     assert.ok(/context map/i.test(system), `expected prompt to mention the context map as excluded, got ${system.slice(0, 400)}`)
     assert.ok(/1-8/.test(system), `expected prompt to keep the 1-8 entry range, got ${system.slice(0, 400)}`)
-    assert.ok(/6-16 words/i.test(system), `expected prompt to keep the 6-16 word rule, got ${system.slice(0, 400)}`)
+    assert.ok(/3-10 words/i.test(system), `expected prompt to keep the 3-10 word rule, got ${system.slice(0, 400)}`)
+    assert.ok(/sub-item|specific/i.test(system), `expected prompt to allow specifics as sub-items, got ${system.slice(0, 400)}`)
     assert.ok(/past tense/i.test(system), `expected prompt to keep the past tense rule, got ${system.slice(0, 400)}`)
   } finally {
     await hooks.dispose()

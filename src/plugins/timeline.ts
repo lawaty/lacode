@@ -2,6 +2,7 @@ import { existsSync, writeFileSync, renameSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { tool, type Hooks, type PluginInput, type PluginOptions } from "@opencode-ai/plugin"
 import * as pool from "../lib/pool.ts"
+import * as probe from "../lib/probe.ts"
 import {
   appendTimelineEntries,
   appendTimelineEntriesAt,
@@ -45,43 +46,43 @@ const DEFAULT_MAX_ENTRIES = 8
 const MAX_ENTRIES = 10
 const PROMPT_TIMEOUT_MS = 90_000
 
-const SYSTEM = `You are the session timeline summarizer. You receive a slice of a coding session transcript and write 1-8 timeline entries about the project work in it.
+const SYSTEM = `You are the session timeline summarizer. You receive a slice of a coding session transcript and write 1-8 timeline points about the project work in it.
 
 Record only what the session decided, found, or changed for the project: features, fixes, refactors, behavior changes, architectural decisions, data/model changes, test coverage of a capability, and docs that define behavior.
 
 Rules:
-- One entry per line, starting with "- ". Each entry is 6-16 words, past tense, plain text.
-- Each entry is one meaningful stage of project work. Name the specific thing; a heading or option label that means nothing on its own ("Fix a bug or usability issue") is not an entry.
-- State the decision or finding, not the path to it. "Unified all money precision to milli", not "wants this, it is significant, let me explore the scope".
+- Each main point is one PRIMARY line: PRIMARY <3-10 word phrase saying what we were doing at this point>. Past tense, plain text.
+- Each main point is 3-10 words and declares what we were doing at this point: "Unified money precision to milli", not "wants this, it is significant, let me explore the scope".
+- Keep it to the action or finding itself. A vague heading or option label ("Fix a bug or usability issue") is not a point.
+- Specifics are optional sub-items: short bullet lines starting with "- " directly under the main point. Add a bullet only when a detail is important enough to keep (a decision, finding, constraint, or value). Few bullets: usually none, at most 2-3 per point.
+- State the decision or finding, not the path to it. "Milli units cannot fold into minor units", not "let me explore the scope".
 - Never narrate the session. No "let me spawn explorers", "waiting for results", "I need to understand", "user asked", "discussed", or "considered".
 - Options offered in a question are not events; collapse them into the one thing the user wanted.
-- Stop at the stage of work. Do not inventory components, tables, tiers, fields, or intermediate steps.
+- Do not inventory components, tables, tiers, fields, or intermediate steps. A bullet is one specific, not a list.
 - Never name mechanisms or locations: no flags, aliases, config keys, probes, endpoints, files, paths, functions, line numbers, counts, or commits. No markdown.
 - Ignore self-maintenance: the context map/cartographer, timeline rebuilding, model pool status, plugin/config updates, formatting/lint/dependency churn, and build output.
 - If the slice contains no project work, output exactly NO_PROJECT_CHANGES.
 
 Threads:
-- Group your entries by thread of work. First name the thread with a line: PRIMARY <2-6 word thread name>.
-- Put that thread's entries directly below its PRIMARY line. Every "- " line belongs to the PRIMARY line above it.
-- Use one PRIMARY line per thread in your response.
-- To continue a thread from the "Open primaries" list, repeat its label exactly as written there; do not paraphrase or reword it.
-- Start a new PRIMARY line only for work that belongs to none of the open primaries.
+- A PRIMARY label is the main point itself, 3-10 words. Put its bullet specifics directly below it. Every "- " line belongs to the PRIMARY line above it.
+- Use one PRIMARY line per main point in your response.
+- To continue a line of work from the "Open primaries" list, repeat its label exactly as written there; do not paraphrase or reword it.
+- Start a new PRIMARY line for work that belongs to none of the open primaries.
 
 Example:
-PRIMARY money precision
-- Unified all money precision to milli across the codebase.
-- Milli units cannot fold into minor units without precision loss.
-- Dropped the milli suffix where the type already carries the unit.
-PRIMARY pricing view
-- Reworked the product pricing view into a confirmed sell-price layer.
+PRIMARY Unified money precision to milli
+- Dropped the milli suffix where the type carries the unit
+- Confirmed milli units cannot fold into minor units
+PRIMARY Reworked product pricing view
+- Confirmed sell-price layer
 
 Not this:
 - Let me spawn explorers to understand the full scope.
 - Fix a bug or usability issue.
 - ProductPricingSection: per-tier markup table with an edit modal.
 - Chose Redesign the layout, or Simplify the view.
-- PRIMARY the authentication and authorization token handling flow (thread label over 6 words)
-- authentication flow (thread label missing the PRIMARY prefix)
+- PRIMARY the authentication and authorization token handling flow and its verification (over 10 words)
+- authentication flow
 
 Output only PRIMARY lines and bullet lines, or exactly NO_PROJECT_CHANGES.`
 
@@ -224,7 +225,12 @@ async function expandTaskSessions(
 
 export function timelineHooks(input: PluginInput, options?: PluginOptions): Hooks {
   const { client, directory } = input
-  const opts = (options ?? {}) as { timeline?: false | TimelineConfig }
+  const opts = (options ?? {}) as {
+    timeline?: false | TimelineConfig
+    preflightMs?: number
+    preflightBudgetMs?: number
+    preflightGraceMs?: number
+  }
   const config = typeof opts.timeline === "object" && opts.timeline !== null ? opts.timeline : undefined
   const disabled = opts.timeline === false || config?.enabled === false || process.env.LACODE_TIMELINE === "0"
 
@@ -402,7 +408,20 @@ export function timelineHooks(input: PluginInput, options?: PluginOptions): Hook
         log("warn", `timeline: pool degraded (${usable}/${total} usable), postponing summary`)
         return { ok: false, entries: [], error: "pool degraded" }
       }
-      slot = pool.pickSlot(poolState, snap)
+      const preflightMs = typeof opts.preflightMs === "number" ? opts.preflightMs : probe.PREFLIGHT_TIMEOUT_MS
+      slot =
+        preflightMs <= 0 || process.env.LACODE_POOL_PREFLIGHT === "0"
+          ? pool.pickSlot(poolState, snap)
+          : await probe.pickWorkingSlot(client as unknown as probe.ProbeClient, {
+              state: poolState,
+              directory,
+              snapshot: snap,
+              timeoutMs: preflightMs,
+              budgetMs: opts.preflightBudgetMs,
+              graceMs: opts.preflightGraceMs,
+              onSkip: (outcome) => log("info", `preflight skipped ${outcome.model} (${outcome.reason})`),
+              onProbeError: (error) => log("debug", `route preflight failed: ${String(error)}`),
+            })
       if (!slot) {
         log("warn", "timeline: no routable pool slot")
         return { ok: false, entries: [], error: "no routable pool slot" }

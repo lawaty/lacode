@@ -180,7 +180,7 @@ option is optional:
 | `watchDebounceMs` | `250` | Collapse a burst of editor writes into one reload. |
 | Image paste | — | Screenshot paste uses opencode's native Ctrl+V. On remote sessions lacode's TUI PATH shim fetches the desktop clipboard image over the notify tunnel; disable with `LACODE_IMAGE_REMOTE_CLIPBOARD=0` (see [docs/TUNNEL.md](docs/TUNNEL.md)). |
 
-The `timeline` option controls a per-session timeline sidebar (`src/tui/timeline.tsx`), mounted by default. The summarizer groups entries into named threads (`PRIMARY <thread>`) and the sidebar shows one row per thread, newest first; `<leader>j` and `<leader>k` move between threads, and `<leader>t` expands or collapses a thread's detail. `timeline: false` removes it.
+The `timeline` option controls a per-session timeline sidebar (`src/tui/timeline.tsx`), mounted by default. The summarizer writes short main points (`PRIMARY <point>`, 3-10 words) with optional bullet specifics underneath; the sidebar shows one row per point, newest first, and `<leader>j` and `<leader>k` move between points while `<leader>t` expands or collapses a point's specifics. `timeline: false` removes it.
 
 The `reviewFiles` option controls a "Files under review" sidebar section (`src/tui/review-files.tsx`), mounted by default directly above the Timeline. It lists the session's changed files from `api.state.session.diff(session_id)` — path plus additions/deletions — refreshing every second. The plugin API exposes no review-mode state, so the section shows whenever the session has changes (the same set review mode reviews), not only while a review is active. It is capped at 10 rows with a `+N more files` overflow line. `reviewFiles: false` — or `{ enabled: false }` — removes it, mirroring `timeline`.
 
@@ -267,10 +267,11 @@ provider or skip ordered slot filling.
 
 Alongside them are two non-pooled primary agents. `review` is a process-only
 agent for large changes: it groups the unapproved files into features, walks them
-one at a time, cites the map's `[binding]` rules, and stages only on explicit
-user request/approval (soft-prohibited) — you approve by staging, so a staged
-file is approved and anything else is not; there is no CLI, no log, and no
-persisted state. `ykb` is a
+one at a time, cites the map's `[binding]` rules, and stages only the current
+open feature on explicit user request/approval, one feature at a time
+(soft-prohibited), then dequeues the next feature for review — you approve by
+staging, so a staged file is approved and anything else is not; there is no CLI,
+no log, and no persisted state. `ykb` is a
 visible `build` variant that asks nothing and is meant for unattended runs — it
 cannot ask questions (`question` denied), delegates exploration to the pool
 (direct `read`, `glob`, `grep` and `list` are denied), keeps `edit`, `bash`, web
@@ -305,9 +306,9 @@ A legacy `# --- fallback ---` (or `[fallback]`) marker in `pool.txt`, or a
 `fallbackSlots` array in JSON, is still accepted: the marker is ignored and its
 entries are folded onto the tail of the same ordered list.
 
-The refresh caps a **shared provider** (Google, Groq, Cloudflare, …) at two
-slots, because its free models spend one quota window; `opencode-go` and
-`openrouter` are treated as per-model and are not capped. Set `paidReserve: true`
+The refresh caps a **shared provider** (Google, Groq, Cloudflare, openrouter, …)
+at two slots, because its free models spend one quota window; `opencode-go` is
+treated as per-model and is not capped. Set `paidReserve: true`
 in the plugin options to add one weight-2 paid opencode-go last resort: the
 cheapest eligible model is chosen from the catalogue, auto-rewired when the
 cheapest changes, and used only when no free slot is routable and after the
@@ -316,9 +317,8 @@ enable it.
 
 A model that rate-limits or runs out of quota is benched until its window ends,
 so one sick provider does not take the pool with it. A daily/quota error on a
-shared account window (Cloudflare by default; any provider that reports a daily
-quota) cools every slot on that provider; `opencode-go` and `openrouter` stay
-per-model.
+shared account window (Cloudflare and openrouter; any provider that reports a
+daily quota) cools every slot on that provider; `opencode-go` stays per-model.
 Those windows are computed backoff rather than a promise from the provider,
 and a quota-shaped one can run for hours — long enough for a provider that has
 since recovered, or whose quota you reset in its own console, to stay excluded
@@ -450,9 +450,11 @@ the directory).
 Select `review` as the primary agent for a large mixed change. It groups the
 unapproved files into features, walks them one at a time, may fix findings only
 when you ask it to, never edits the context map or `AGENTS.md`, and stages only
-on explicit user request/approval (soft-prohibited; it does not run `git add`
-unless asked) — you approve by staging, so a staged file is approved and
-anything else is not. The agent keeps the session todo list updated automatically
+on explicit user request/approval, one feature at a time — only the current
+open feature's files, never several features at once (soft-prohibited; it does
+not run `git add` unless asked) — then dequeues the next feature for review: you
+approve by staging, so a staged file is approved and anything else is not. The
+agent keeps the session todo list updated automatically
 and ends each reply with a `Next step:` line. See [docs/REVIEW.md](docs/REVIEW.md).
 
 ## Vocabulary-aware dictation rewrite

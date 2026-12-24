@@ -9,6 +9,23 @@ commit as the changelog entry it describes.
 
 ## [Unreleased]
 
+## [3.0.0-beta.6] — pool preflight fail-closed, true pause causes, and review staging (2026-12-24)
+
+### Changed
+
+- Review agent: stages one feature at a time — only the current open feature's files — on explicit user request/approval, then dequeues (pops) the next feature from the remaining features for review; the one-feature rule is in the agent description, prompt, docs and US-49 tests.
+- Timeline summarizer: writes short main points (`PRIMARY <point>`, 3-10 words) with optional bullet specifics instead of named threads; sidebar navigation and docs updated to match.
+
+### Fixed
+
+- Pool: a cancelled task's pause receipt now names the real cause (`Interrupted (rate-limit)`, `Interrupted (context-overflow)`, `Interrupted (provider-error)`, `Interrupted (reaper)`, …) instead of always `Interrupted (unknown)`; `unknown` is reserved for a genuine no-cause cancellation. A cancelled task part that arrives before its terminal error event now uses the observed error instead of emitting the "no cause was recorded" fallback, and terminal model-missing/transient/unsupported paths record the observed cause before releasing the claim.
+- Pool: `openrouter` (and its `console-openrouter` alias) are treated as shared account-wide free windows: a rate limit on one `:free` model cools the siblings, instead of routing the next spawn into the same limit and cancelling it about a second later. `opencode-go` remains per-model.
+- Pool: a completed task result that merely mentions a cancellation ("Task cancelled", "task aborted") in its answer is no longer misread as a cancelled spawn. Only a bare or error-shaped task output is a cancellation signal, so a successful answer is no longer replaced with the "no cause was recorded" message or logged as `cancelled without recorded cause` in `failures.jsonl`.
+- Pool: a route-preflight timeout now cools the slot for one flat `preflight-timeout` window without adding a strike. A slow or rate-limited free model that times out against the short preflight deadline is no longer escalated toward quarantine by repeated probes.
+- Pool: route preflight now fails closed when the probe budget or cap is exhausted and no candidate verified. It falls back only to a TTL-verified slot or the paid last-resort slot — never an unprobed candidate — so the caller gets the actionable `no slots to route to` error instead of a spawn that dies a second later. A refusal surfacing just past the deadline (opencode retries upstream) is classified from the error text during a short post-deadline grace instead of being misread as silence; recorded strikes and flat outages clear the TTL trust, background cooldown re-admission no longer grants it, and the context autoupdate/timeline borrow paths run the same preflight before acquiring a slot. While a background probe is in flight, a spawn prefers a verified slot and logs the skipped preflight.
+- Stale `.opencode/context/` instructions in the version-controlled prompt mirrors (`.lacode/prompts/{build,explore,implement,plan}.txt`) now point at the canonical `.lacode/context/` (the cartographer prompt keeps its legacy migration note), and agent permission paths in `src/agents.ts` accept `.lacode/plans/*.md` alongside the legacy `.opencode/plans/*.md`.
+- `bin/oc-sync` host config push now writes the prepared/inlined `opencode.jsonc` to the host's actual `opencode.jsonc` path instead of its `oc-sync-opencode.*.jsonc` temp basename, cleans stray temp configs on hosts, and migrates a host's legacy `.opencode/context/` to `.lacode/context/` when the new path is missing (leaving it untouched when both exist).
+
 ## [3.0.0-beta.5] — error reporter, review-files sidebar, and prompt migration (2026-12-22)
 
 ### Added
@@ -1666,7 +1683,8 @@ experimental; `latest` remains 0.4.2.
 
 - First published release: pooled subagents over a shared set of models.
 
-[Unreleased]: https://github.com/lawaty/lacode/compare/v3.0.0-beta.5...HEAD
+[Unreleased]: https://github.com/lawaty/lacode/compare/v3.0.0-beta.6...HEAD
+[3.0.0-beta.6]: https://github.com/lawaty/lacode/compare/v3.0.0-beta.5...v3.0.0-beta.6
 [3.0.0-beta.5]: https://github.com/lawaty/lacode/compare/v3.0.0-beta.4...v3.0.0-beta.5
 [2.8.0-beta.6]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.5...v2.8.0-beta.6
 [2.8.0-beta.5]: https://github.com/lawaty/lacode/compare/v2.8.0-beta.4...v2.8.0-beta.5

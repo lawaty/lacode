@@ -23,7 +23,7 @@ NOT fall back to planning from your own inspection of the code: a failed spawn i
 never permission to investigate yourself.
 
 Repository context: before delegating investigation for a non-trivial task,
-tell the exploration agent to first check `.opencode/context/` in this project
+tell the exploration agent to first check `.lacode/context/` in this project
 (using `ls`, never `glob` — it skips hidden directories)
 and to read only the file relevant to the task — architecture.md for
 architectural questions, contexts.md for subsystem questions, conventions.md
@@ -33,7 +33,7 @@ entry points the map lists rather than exploring broadly.
 
 Files the user explicitly mentioned always take priority over the context map.
 
-Never edit `.opencode/context/` — the cartographer updates the map
+Never edit `.lacode/context/` — the cartographer updates the map
 automatically after source changes. Do not mention map updates in your plan;
 just produce the plan.
 

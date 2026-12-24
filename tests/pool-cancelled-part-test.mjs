@@ -4,7 +4,7 @@
 // aborted. The event hook patches that part through the server so the expanded
 // card explains why the task died, whether the report was stored before the
 // part arrived or after it. Run with: node --test tests/pool-cancelled-part-test.mjs
-import test from "node:test"
+import test, { after } from "node:test"
 import assert from "node:assert/strict"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -12,6 +12,11 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { shippedConfig } from "./fixtures/config.mjs"
+
+// Keep the pause ledger out of the developer's real agent-pool state dir.
+const PAUSE_TMP = mkdtempSync(join(tmpdir(), "cancelled-part-pauses-"))
+process.env.LACODE_PAUSE_DIR = PAUSE_TMP
+after(() => rmSync(PAUSE_TMP, { recursive: true, force: true }))
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PRESET = join(HERE, "..", "presets", "free-tier.json")
@@ -107,6 +112,17 @@ const triggerFailover = (hooks, slot) =>
 const emitCancelledPart = (hooks) =>
   hooks.event({ event: { type: "message.part.updated", properties: { part: cancelledPart() } } })
 
+const triggerObservedError = (hooks) =>
+  hooks.event({
+    event: {
+      type: "session.error",
+      properties: {
+        sessionID: "child-1",
+        error: { name: "UnknownError", data: { message: "tool call malformed" } },
+      },
+    },
+  })
+
 const assertPatched = (calls, toasts) => {
   const patches = calls.filter((call) => call.method === "PATCH")
   assert.equal(patches.length, 1, `expected exactly one PATCH, got ${patches.length}`)
@@ -122,6 +138,7 @@ const assertPatched = (calls, toasts) => {
     `the rewritten error must name the cause, got ${body.state.error}`,
   )
   assert.match(body.state.error, /rate limited|provider error|no answer|overran/)
+  assert.match(body.state.error, /Interrupted \(rate-limit\)/, `receipt must name the rate-limit cause, got ${body.state.error}`)
   assert.equal(body.callID, "call-1")
   assert.equal(body.tool, "task")
   assert.equal(toasts.length, 0, `the rewrite must not raise a toast, got ${JSON.stringify(toasts)}`)
@@ -200,6 +217,7 @@ test("uses SDK part.update when available (primary path) and avoids fetch PATCH"
     assert.equal(args.part.callID, "call-1")
     assert.equal(args.part.tool, "task")
     assert.ok(args.part.state.error.startsWith("Task Cancelled by LaCode: "))
+    assert.match(args.part.state.error, /Interrupted \(rate-limit\)/, `receipt must name the rate-limit cause, got ${args.part.state.error}`)
     const patches = calls.filter((call) => call.method === "PATCH")
     assert.equal(patches.length, 0, `no fetch PATCH should be issued, got ${patches.length}`)
     assert.equal(toasts.length, 0)
@@ -248,6 +266,20 @@ test("after-hook replaces a bare cancelled result when no cause was recorded", a
     assert.match(out.output, /unexpected failure/)
     assert.match(out.output, /failures\.jsonl/)
     assert.ok(!out.output.split("\n").includes("Task cancelled"), `must not contain a bare Task cancelled line, got ${out.output}`)
+  } finally {
+    await cleanup()
+  }
+})
+
+test("after-hook leaves a completed result that mentions a cancellation untouched", async () => {
+  const { hooks, cleanup } = await setup()
+  try {
+    await spawn(hooks)
+    const text =
+      '<task id="child-1" state="completed">\n<task_result>\n# Report\nThe pool logged Task cancelled events.\n</task_result>\n</task>'
+    const out = { output: text }
+    await hooks["tool.execute.after"]({ tool: "task", sessionID: "parent", callID: "call-1", args: {} }, out)
+    assert.equal(out.output, text, "a completed result that mentions a cancellation must be returned untouched")
   } finally {
     await cleanup()
   }
@@ -469,5 +501,41 @@ test("a successful _client.patch marks the card patched and does not toast again
       /* best-effort teardown */
     }
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("prefers a late observed error over the no-cause fallback", async () => {
+  const { hooks, calls, cleanup } = await setup()
+  try {
+    await spawn(hooks)
+    await bindChild(hooks)
+    await emitCancelledPart(hooks)
+    await triggerObservedError(hooks)
+    await new Promise((r) => setTimeout(r, 2000))
+    const patches = calls.filter((call) => call.method === "PATCH")
+    assert.equal(patches.length, 1, `expected exactly one PATCH, got ${patches.length}`)
+    const body = JSON.parse(patches[0].body)
+    assert.ok(body.state.error.startsWith("Task Cancelled by LaCode: "), `got ${body.state.error}`)
+    assert.match(body.state.error, /provider error/)
+    assert.match(body.state.error, /Interrupted \(provider-error\)/, `receipt must name the observed cause, got ${body.state.error}`)
+    assert.doesNotMatch(body.state.error, /unexpected failure|no cause was recorded/)
+  } finally {
+    await cleanup()
+  }
+})
+
+test("after-hook uses a recorded observed error instead of the no-cause fallback", async () => {
+  const { hooks, cleanup } = await setup()
+  try {
+    await spawn(hooks)
+    await bindChild(hooks)
+    await triggerObservedError(hooks)
+    const out = { output: "Task cancelled" }
+    await hooks["tool.execute.after"]({ tool: "task", sessionID: "parent", callID: "call-1", args: {} }, out)
+    assert.ok(out.output.startsWith("Task Cancelled by LaCode: "), `got ${out.output}`)
+    assert.match(out.output, /provider error/)
+    assert.doesNotMatch(out.output, /unexpected failure|no cause was recorded/)
+  } finally {
+    await cleanup()
   }
 })

@@ -39,12 +39,12 @@ that is exactly `# --- fallback ---` (or `[fallback]`) in `pool.txt`, is still
 accepted for compatibility: the marker is ignored and its entries are folded
 onto the tail of the same ordered list, with a deprecation warning.
 
-The refresh tool caps a **shared provider** (Google, Groq, Cloudflare, …) at two
-slots. Its free models spend one account-level quota window, so when one is
-limited they all are; extra slots on it are not extra capacity. `opencode-go`
-publishes a per-model window, and `openrouter` is treated as per-model too (the
-user's asserted assumption — flip `PER_MODEL_PROVIDERS` if that turns out to be
-shared), so neither is capped.
+The refresh tool caps a **shared provider** (Google, Groq, Cloudflare, openrouter, …)
+at two slots. Its free models spend one account-level quota window, so when one
+is limited they all are; extra slots on it are not extra capacity. `opencode-go`
+publishes a per-model window and is not capped; `openrouter`'s `:free` models
+share one account-level request window and are therefore treated as shared
+(`PER_MODEL_PROVIDERS` in `scripts/pool-selection.mjs`).
 
 ### Paid last resort (cash budget)
 

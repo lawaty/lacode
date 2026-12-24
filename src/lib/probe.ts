@@ -2,6 +2,9 @@ import {
   AUTH_FAILURE_COOLDOWN_MS,
   AUTH_FAILURE_REASON,
   clearCooldowns,
+  coolUnavailable,
+  FALLBACK_SLOTS,
+  isAbortText,
   isAuthFailureText,
   isDailyQuotaReason,
   isLimitText,
@@ -11,13 +14,46 @@ import {
   markProbe,
   MODEL_MISSING_COOLDOWN_MS,
   MODEL_MISSING_REASON,
+  pickSlot,
+  pickSlots,
+  PREFLIGHT_TIMEOUT_REASON,
+  providerOf,
   readLimits,
   recordStrike,
+  snapshot,
   splitModel,
   statedCooldown,
   unmarkProbe,
+  UNAVAILABLE_COOLDOWN_MS,
+  type Slot,
+  type Snapshot,
   type State,
 } from "./pool.ts"
+
+/**
+ * Route preflight: ask a candidate one word under a short deadline before
+ * committing a spawn to it. A slot that refuses would have refused the spawn
+ * too, and it refuses in under a second without creating a child session,
+ * aborting it, or returning an error to the caller.
+ *
+ * The budget is deliberately bounded so a slow provider cannot hold a spawn:
+ * two 6s timeouts exhaust the 12s budget, and a third candidate is never asked.
+ */
+export const PREFLIGHT_TIMEOUT_MS = 6_000
+export const PREFLIGHT_BUDGET_MS = 12_000
+export const PREFLIGHT_MAX_PROBES = 3
+/**
+ * How long a successful answer is trusted without asking again. A failed task
+ * or a recorded strike deletes the entry immediately, so the TTL only ever
+ * suppresses probes for models that genuinely answered.
+ */
+export const PREFLIGHT_TTL_MS = 2 * 60 * 1000
+/**
+ * How long a timed-out prompt may still surface a provider refusal after the
+ * deadline. opencode retries upstream before returning a rate-limit error, so
+ * the refusal can arrive just past a short preflight deadline.
+ */
+export const PROBE_POST_DEADLINE_GRACE_MS = 2_000
 
 // Probes a cooled model by actually USING it.
 //
@@ -144,6 +180,12 @@ export type ProbeOptions = {
    * slot take a spawn right now?" — so a refusal of any kind must bench it.
    */
   benchFailures?: boolean
+  /**
+   * How long to wait after a route-preflight deadline for the aborted prompt to
+   * surface a late provider refusal. Defaults to PROBE_POST_DEADLINE_GRACE_MS;
+   * 0 disables the grace.
+   */
+  graceMs?: number
   /** Injected clock, so a test can age a cooldown without waiting for it. */
   now?: () => number
 }
@@ -245,7 +287,31 @@ const probeOne = async (client: ProbeClient, opts: ProbeOptions, model: string, 
         (error) => ({ error }),
       )
 
-    const result = await Promise.race([answer, deadline])
+    let result = await Promise.race([answer, deadline])
+
+    // opencode retries a rate-limited prompt upstream before surfacing the
+    // error, so a provider that has already refused can still land just past
+    // the short preflight deadline. Give the aborted prompt a brief grace: a
+    // late refusal with real error text is classified from that text (quota,
+    // overload, ...), not misread as silence. A late abort/cancel text or an
+    // empty grace keeps the silent-timeout path.
+    if (timedOut && opts.benchFailures && result === undefined) {
+      const budgetLeft =
+        typeof opts.budgetMs === "number" && Number.isFinite(opts.budgetMs) ? opts.budgetMs - timeoutMs : PROBE_POST_DEADLINE_GRACE_MS
+      const graceMs = Math.min(opts.graceMs ?? PROBE_POST_DEADLINE_GRACE_MS, Math.max(0, budgetLeft))
+      if (graceMs > 0) {
+        const late = await Promise.race([
+          answer,
+          new Promise<undefined>((resolve) => {
+            setTimeout(() => resolve(undefined), graceMs)
+          }),
+        ])
+        if (late !== undefined) {
+          const lateText = failureText(late?.error ?? late?.data?.info?.error)
+          if (lateText.trim() !== "" && !isAbortText(lateText)) result = late
+        }
+      }
+    }
 
     // prompt() resolves when the turn ends, including when it ends in an abort or an
     // error, so a resolved promise is NOT a working model. Both shapes are checked,
@@ -254,7 +320,10 @@ const probeOne = async (client: ProbeClient, opts: ProbeOptions, model: string, 
     if (!timedOut && failure === undefined && result?.data?.info !== undefined) {
       // It answered. This is the fact the whole module exists to obtain.
       clearCooldowns(s, [model])
-      s.verifiedAt.set(model, clock())
+      // Only route preflight (benchFailures) proves the slot is usable for a
+      // spawn right now. A background cooldown re-check clears the cooldown but
+      // must not grant the TTL trust that skips route preflight.
+      if (opts.benchFailures) s.verifiedAt.set(model, clock())
       return settle(true, "answered", 0, "answered")
     }
 
@@ -280,16 +349,28 @@ const probeOne = async (client: ProbeClient, opts: ProbeOptions, model: string, 
         strikes = recorded?.strikes
         kind = "benched"
       }
-    } else if (timedOut || text === "") {
+    } else if (text === "") {
       // No answer at all: there is no stated window to read and nothing that
       // expires on its own, so bench it with the generic backoff (60s, doubling,
       // 15min cap). Without this write an unresponsive model is never in the
       // cooling map, and the router re-selects it on every spawn forever.
       // A daily-exhausted model keeps its daily cooldown: do not overwrite it.
       if (!wasQuota) {
-        const recorded = recordStrike(s, model, REASON_UNRESPONSIVE, 0)
-        strikes = recorded?.strikes
-        kind = "benched"
+        if (timedOut && opts.benchFailures) {
+          // Route preflight runs under a seconds-long deadline, not the cooling
+          // probe's 45s: a slow free model may still be answering, and a
+          // rate-limited provider hangs inside opencode's upstream retries
+          // instead of refusing. That timeout says nothing about the model's
+          // health, so cool it flat and leave the strike memory alone — one
+          // preflight must not push a slow slot toward quarantine.
+          const recorded = coolUnavailable(s, model, UNAVAILABLE_COOLDOWN_MS, PREFLIGHT_TIMEOUT_REASON)
+          strikes = recorded?.strikes
+          kind = "benched"
+        } else {
+          const recorded = recordStrike(s, model, REASON_UNRESPONSIVE, 0)
+          strikes = recorded?.strikes
+          kind = "benched"
+        }
       }
     } else {
       // A window the provider STATED is the provider correcting a guess, so it is
@@ -318,7 +399,7 @@ const probeOne = async (client: ProbeClient, opts: ProbeOptions, model: string, 
     const still = readLimits(s).get(model)
     return settle(
       false,
-      timedOut ? `no answer in ${Math.round(timeoutMs / 1000)}s` : shortReason(text),
+      text.trim() !== "" ? shortReason(text) : timedOut ? `no answer in ${Math.round(timeoutMs / 1000)}s` : shortReason(text),
       still && still.until > clock() ? Math.ceil((still.until - clock()) / 1000) : 0,
       kind,
       strikes,
@@ -504,4 +585,127 @@ export async function probeCooling(client: ProbeClient, opts: ProbeOptions): Pro
     // different length than it did, and the user is the one who set that.
     changed: reAdmitted.length > 0 || missing.length > 0 || stillLimited.some((o) => o.leftSeconds !== o.hadSeconds),
   }
+}
+/**
+ * Pick the first slot in routing order that is either TTL-verified or the paid
+ * reserve (which is never probed before approval). Used when route preflight
+ * cannot run or when every probed candidate refused and the fallback must not
+ * hand back an unverified slot.
+ */
+export function pickTrustedSlot(
+  s: State,
+  snap: Snapshot,
+  neededContext?: number,
+  preferProvider?: string,
+  exclude?: ReadonlySet<string>,
+  ttlMs = PREFLIGHT_TTL_MS,
+): Slot | undefined {
+  const fresh = (model: string) => Date.now() - (s.verifiedAt.get(model) ?? 0) < ttlMs
+  const ordered = pickSlots(s, snap, neededContext)
+  const filtered = exclude && exclude.size > 0 ? ordered.filter((slot) => !exclude.has(slot.model)) : ordered
+  const preferred = preferProvider ? filtered.filter((slot) => providerOf(slot.model) === preferProvider) : filtered
+  for (const slot of preferred.length > 0 ? preferred : filtered) {
+    if (slot.lastResort || fresh(slot.model)) return slot
+  }
+  return undefined
+}
+
+export type PreflightPickOptions = {
+  state: State
+  directory: string
+  snapshot?: Snapshot
+  neededContext?: number
+  preferProvider?: string
+  exclude?: ReadonlySet<string>
+  timeoutMs?: number
+  budgetMs?: number
+  maxProbes?: number
+  ttlMs?: number
+  graceMs?: number
+  /** True when a configured paid last-resort slot may be offered. */
+  paidReserveEnabled?: boolean
+  onSkip?: (outcome: ProbeOutcome) => void | Promise<void>
+  onProbeError?: (error: unknown) => void | Promise<void>
+}
+
+/**
+ * Pick a slot and verify it with the bounded route preflight before returning it.
+ *
+ * The loop re-picks from a fresh snapshot after every refusal; a verified slot
+ * or the paid reserve returns immediately. When probes ran and none verified,
+ * the fallback only accepts a TTL-fresh slot or the reserve — never an
+ * unverified slot. When no probe could run at all (state busy, probe error),
+ * the ordinary state-based pick is returned, because a probe failure must not
+ * cost a spawn.
+ */
+export async function pickWorkingSlot(client: ProbeClient, opts: PreflightPickOptions): Promise<Slot | undefined> {
+  const s = opts.state
+  const ttlMs = opts.ttlMs ?? PREFLIGHT_TTL_MS
+  const fresh = (model: string) => Date.now() - (s.verifiedAt.get(model) ?? 0) < ttlMs
+  const deadline = Date.now() + (opts.budgetMs ?? PREFLIGHT_BUDGET_MS)
+  const maxProbes = opts.maxProbes ?? PREFLIGHT_MAX_PROBES
+  const timeoutMs = opts.timeoutMs ?? PREFLIGHT_TIMEOUT_MS
+  const probed = new Set<string>()
+  let snapNow = opts.snapshot ?? snapshot(s)
+  let probes = 0
+  let failedProbe = false
+  const pick = (snap: Snapshot) => pickSlot(s, snap, opts.neededContext, opts.preferProvider, opts.exclude)
+
+  while (probes < maxProbes) {
+    // Re-pick from current state every pass: a refusal benches its slot via
+    // recordStrike, so the next pass sees it cooling and routes elsewhere.
+    const slot = pick(snapNow)
+    if (!slot) return undefined
+    // Never probe the paid reserve before approval: a preflight request would
+    // spend money on a spawn the user has not agreed to.
+    if (slot.lastResort) return slot
+    if (fresh(slot.model)) return slot
+    // Defensive: a refusal that did not bench would otherwise loop on the same model.
+    if (probed.has(slot.model)) break
+
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) break
+    probes++
+    probed.add(slot.model)
+
+    let outcomes: ProbeOutcome[] = []
+    try {
+      outcomes = await probeFirst(client, {
+        state: s,
+        directory: opts.directory,
+        models: [slot.model],
+        timeoutMs,
+        budgetMs: remaining,
+        benchFailures: true,
+        graceMs: opts.graceMs,
+      })
+    } catch (error) {
+      await opts.onProbeError?.(error)
+      break
+    }
+    const outcome = outcomes[0]
+    if (outcome?.ok) return slot
+    if (!outcome) break // probe could not run (e.g. state busy): do not add delay
+    failedProbe = true
+    await opts.onSkip?.(outcome)
+    snapNow = snapshot(s)
+  }
+
+  // If a paid reserve exists and the probe budget was spent on failing
+  // standbys, exclude the standby tier so the reserve is offered in THIS spawn
+  // instead of leaving the task to fail and retry later (US-54 tuning).
+  const slots = s.slots.length > 0 ? s.slots : FALLBACK_SLOTS
+  const reserveConfigured = opts.paidReserveEnabled === true && slots.some((slot) => slot.lastResort)
+  const fallThrough = reserveConfigured
+    ? new Set([...(opts.exclude ?? []), ...slots.filter((slot) => slot.standby).map((slot) => slot.model)])
+    : opts.exclude
+  const picked = pickSlot(s, snapNow, opts.neededContext, opts.preferProvider, fallThrough)
+  if (!failedProbe) return picked
+  if (picked && (picked.lastResort || fresh(picked.model))) return picked
+  // Every candidate that was asked refused or timed out. Do not hand the spawn
+  // an unverified slot: only a slot verified inside the TTL, or the paid reserve
+  // (which is never probed), may still be used; otherwise fail closed so the
+  // caller gets the actionable pool error instead of a spawn that dies a second
+  // later.
+  return pickTrustedSlot(s, snapNow, opts.neededContext, opts.preferProvider, opts.exclude, ttlMs)
 }
