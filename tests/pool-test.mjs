@@ -356,36 +356,22 @@ assert((await a.spawn("x2", "build")) === "build", "non-pool spawn must not be r
 await a.hooks["tool.execute.before"]({ tool: "task", sessionID: "s1", callID: "x5" }, {})
 await a.finish("nonexistent")
 
-// 9b. a slot variant named by hand is COERCED to its base, routed through the
-//     pool, and acquires a claim -- not refused. Naming one is how a caller
-//     would try to pick a provider and skip the ordered fill; the pool rewrites
-//     it to the bare base so routing and the absolute cap still own slot choice.
+// 9b. A slot variant named by hand is REJECTED, never coerced: the spawner may
+//     only use a bare base name, and rejected input must not take a claim or
+//     echo the internal variant name back into the spawner's context.
 const state9b = pool.state({ id: "solo", dir: dir1, modelsFile: PRESET })
-const before9b = logs.length
-let thrown9b = null
+let rejected9b = null
 const out9b = { args: { subagent_type: "explore-2", prompt: "x" } }
 try {
   await a.hooks["tool.execute.before"]({ tool: "task", sessionID: "s1", callID: "x3" }, out9b)
 } catch (error) {
-  thrown9b = error
+  rejected9b = error
 }
-assert(thrown9b === null, "naming a slot variant must not throw")
-assert(
-  /^explore-[1-4]$/.test(out9b.args.subagent_type),
-  `naming a slot variant must be coerced and routed to a real pool variant, got: ${out9b.args.subagent_type}`,
-)
-const claim9b = state9b.own.get(pool.claimKey("s1", "x3"))
-assert(claim9b, "a coerced spawn must acquire a claim")
-assert(claim9b.v === "explore", `the claim must be for the base "explore", got: ${claim9b.v}`)
-assert(
-  Number.isInteger(claim9b.k) && claim9b.k >= 1 && claim9b.k <= SLOT_MODELS.length,
-  `the claim must carry a valid slot, got: ${claim9b.k}`,
-)
-const rewriteLogs9b = logs.slice(before9b).filter((l) => l.startsWith("warn") && l.includes("rewrote a hand-named pool slot"))
-assert(rewriteLogs9b.length > 0, "the coercion must be logged as a warning")
-for (const l of rewriteLogs9b) {
-  assert(!l.includes("explore-2"), `the rewrite warning must not contain the coerced variant name, got: ${l}`)
-}
+assert(rejected9b instanceof Error, "naming a slot variant must be rejected")
+assert(/bare base name "explore"/.test(rejected9b.message), `the rejection must name the bare base: ${rejected9b.message}`)
+assert(!rejected9b.message.includes("explore-2"), `the rejection must not echo the variant name: ${rejected9b.message}`)
+assert(out9b.args.subagent_type === "explore-2", "a rejected spawn must be left untouched")
+assert(!state9b.own.has(pool.claimKey("s1", "x3")), "a rejected variant spawn must not acquire a claim")
 
 // 10. config invariants: every pooled base has one hidden variant per slot in
 //     presets/free-tier.json, each running that slot's model -- and none of them

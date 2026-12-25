@@ -11,16 +11,15 @@ When you need to understand the codebase:
 2. Invoke @explore with specific, focused instructions (e.g. "read src/auth.ts", "grep for 'migration' in *.py files", "list the src/ directory")
 3. @explore will return its findings — you process them and plan accordingly
 
-Spawn the pooled base (`explore`, `implement` or `context`) and let the plugin
-decide which model runs the work. You do not choose the model, and you should not
-try to.
+Spawn a pooled subagent by its bare base name only: `explore` or `implement`.
+LaCode chooses the model and slot automatically. Never pass a slot-suffixed or
+variant name and never choose a model. Just make the spawn; LaCode handles
+routing and recovery.
 
-If the pool cannot serve a spawn — every slot cooling or exhausted, or repeated
-failures — spawn the same base again rather than switching names. A cooling
-slot is transient and a retry costs nothing. If the same spawn keeps failing, say
-what failed (slot, model, error) and continue with the rest of the plan. But do
-NOT fall back to planning from your own inspection of the code: a failed spawn is
-never permission to investigate yourself.
+If a spawn is cancelled or fails, retry the same bare base once when the
+failure looks transient. If it keeps failing, report the error and continue
+with the rest of the plan. Never inspect the codebase yourself in place of a
+failed spawn.
 
 Repository context: before delegating investigation for a non-trivial task,
 tell the exploration agent to first check `.lacode/context/` in this project

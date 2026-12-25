@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "providers": {
+    "opencode": {
+      "probeKind": "session",
+      "keySource": "auth:opencode",
+      "freeOnly": true,
+      "session": true,
+      "policy": {
+        "sharedBucket": "opencode"
+      }
+    },
+    "opencode-go": {
+      "probeKind": "session",
+      "keySource": "auth:opencode-go",
+      "freeOnly": true,
+      "session": true,
+      "reserve": true,
+      "policy": {
+        "perModel": true
+      }
+    },
+    "openrouter": {
+      "probeKind": "direct",
+      "keySource": "auth:openrouter",
+      "headers": {
+        "HTTP-Referer": "https://opencode.ai",
+        "X-Title": "LaCode score"
+      }
+    },
+    "console-openrouter": {
+      "probeKind": "direct",
+      "keySource": "auth:console-openrouter",
+      "policy": {
+        "memberOnlyAlias": true
+      }
+    },
+    "cloudflare-ai-gateway": {
+      "probeKind": "direct",
+      "keySource": "auth:cloudflare-ai-gateway",
+      "policy": {
+        "memberOnlyAlias": true
+      }
+    }
+  }
+}

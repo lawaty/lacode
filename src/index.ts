@@ -132,6 +132,10 @@ const inertHooks: Hooks = {
   dispose: async () => {},
 }
 
+// Test/diagnostics handle for the factory-internal pool tools; never registered
+// with opencode as tools, so no agent/model can see or call them.
+const POOL_INTERNAL_TOOLS = Symbol.for("lacode.pool.internalTools")
+
 let promptDriftWarned = false
 
 const LaCode = (async (input: PluginInput, options?: PluginOptions) => {
@@ -258,16 +262,17 @@ const LaCode = (async (input: PluginInput, options?: PluginOptions) => {
     ])
   }
 
-  return {
+  const exposed = {
     config,
     event,
-    // Both tool hooks and the tool registry come from the pool alone: it is the
-    // only thing that routes task calls, so there is nothing to merge them with.
+    // Pool routing hooks stay private to the plugin. The spawner only gets the
+    // bare `explore` / `implement` agents; no pool status or recheck tool is
+    // registered in opencode's public tool registry.
     "tool.execute.before": pool["tool.execute.before"],
     "experimental.chat.messages.transform": pool["experimental.chat.messages.transform"],
     "chat.params": pool["chat.params"],
     "tool.execute.after": pool["tool.execute.after"],
-    tool: { ...(pool.tool ?? {}), ...(timeline.tool ?? {}) },
+    tool: { ...(timeline.tool ?? {}) },
     "permission.ask": modes["permission.ask"],
     // image-paste is inert when disabled; only forward the key when it has a handler.
     ...(imagepaste["command.execute.before"]
@@ -306,6 +311,10 @@ const LaCode = (async (input: PluginInput, options?: PluginOptions) => {
       }
     },
   } satisfies Hooks
+  // Internal-only reference for the test harness and host diagnostics; not a
+  // tool registration, so no agent/model can see or call pool_status/pool_recheck.
+  Object.defineProperty(exposed, POOL_INTERNAL_TOOLS, { value: pool.tool ?? {}, enumerable: false })
+  return exposed
 }) satisfies Plugin
 
 export default LaCode

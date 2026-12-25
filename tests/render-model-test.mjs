@@ -80,11 +80,11 @@ test("commands names", () => {
   assert.deepEqual(model.commands.map(c => c.name), expectedNames)
 })
 
-test("notPortable has exactly 5 names", () => {
+test("notPortable has exactly 4 names", () => {
   const model = buildInstructionModel()
-  const expected = ["agent-instructions", "lacode-doctor", "pool", "pool-recheck", "reprocess-timeline"]
+  const expected = ["agent-instructions", "lacode-doctor", "pool", "reprocess-timeline"]
   assert.deepEqual(model.notPortable.map(n => n.name), expected)
-  assert.strictEqual(model.notPortable.length, 5)
+  assert.strictEqual(model.notPortable.length, 4)
 })
 
 test("default contextDir and option override", () => {

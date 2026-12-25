@@ -7,6 +7,8 @@ import { adjustWindowStart, buildTree, clampCursor, clickActionFromSlot, cursorR
 
 let registered = false
 
+export type SidebarSectionMountOptions = { order: number; open: boolean }
+
 /** The panel shows the most recent entries, newest first. */
 const ENTRY_LINES = 14
 
@@ -84,12 +86,10 @@ function timelineDir(): string {
   return rawDir ? resolve(rawDir) : join(homedir(), ".local/share/opencode/lacode/timeline")
 }
 
-const tui: TuiPlugin = async (api) => {
-  if (registered) return
-  registered = true
+export function registerTimelineSection(api: Parameters<TuiPlugin>[0], opts: SidebarSectionMountOptions): void {
   // built-in sidebar panels are context 100, MCP 200, LSP 300, todo 400, files 500, so 150 places the timeline right after context and above MCP
   api.slots.register({
-    order: 150,
+    order: opts.order,
     slots: {
       // The rows are static and their text is written through the renderable's
       // `content` setter. Solid signals are deliberately NOT used here: the
@@ -108,6 +108,9 @@ const tui: TuiPlugin = async (api) => {
         }
         if (!uiStates.has(sessionId)) uiStates.set(sessionId, state)
         let paintedSlots: PaintedSlot[] = []
+        let open = opts.open
+        let header: TimelineLine | undefined
+        let body: { visible?: boolean; requestRender?: () => void } | undefined
 
         const ensureExpandedLoaded = () => {
           if (!state.expandedLoaded && api.kv.ready) {
@@ -118,6 +121,14 @@ const tui: TuiPlugin = async (api) => {
 
         const paint = () => {
           ensureExpandedLoaded()
+          if (header) {
+            header.content = `${open ? "▾" : "▸"} Timeline`
+            header.requestRender?.()
+          }
+          if (body) {
+            body.visible = open
+            body.requestRender?.()
+          }
           const tree = buildTree(readEntries(sessionId, cache))
           state.cursor = clampCursor(state.cursor, tree.length)
           const visible = visibleRows(tree, state.expanded)
@@ -185,7 +196,37 @@ const tui: TuiPlugin = async (api) => {
 
         return (
           <box flexDirection="column">
-            <text fg={muted}>Timeline</text>
+            <box
+              ref={(node: any) => {
+                if (!node) return
+                node.onMouseDown = (e: any) => {
+                  if (e && typeof e.button === "number" && e.button !== 0) return
+                  if (e?.isDragging === true) return
+                  open = !open
+                  paint()
+                }
+              }}
+            >
+              <text
+                fg={muted}
+                ref={(node: TimelineLine | undefined) => {
+                  header = node
+                  if (header) {
+                    header.content = `${open ? "▾" : "▸"} Timeline`
+                    header.requestRender?.()
+                  }
+                }}
+              >
+                {`${open ? "▾" : "▸"} Timeline`}
+              </text>
+            </box>
+            <box
+              flexDirection="column"
+              ref={(node: any) => {
+                body = node
+                if (body) body.visible = open
+              }}
+            >
             {Array.from({ length: ENTRY_LINES }, (_, index) => (
               <box
                 width={"100%"}
@@ -219,6 +260,7 @@ const tui: TuiPlugin = async (api) => {
                 </text>
               </box>
             ))}
+            </box>
           </box>
         )
       },
@@ -259,6 +301,12 @@ const tui: TuiPlugin = async (api) => {
     { key: "<leader>t", cmd: "lacode.timeline.toggle", desc: "Timeline: toggle primary" },
   ]
   api.keymap.registerLayer({ mode: "base", commands, bindings } as any)
+}
+
+const tui: TuiPlugin = async (api) => {
+  if (registered) return
+  registered = true
+  registerTimelineSection(api as any, { order: 150, open: true })
 }
 
 const plugin: TuiPluginModule & { id: string } = {

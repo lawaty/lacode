@@ -933,7 +933,7 @@ test("[US-22] /lacode-doctor runs in the caller's agent rather than borrowing a 
   assert.equal(def.subtask, undefined, "/lacode-doctor must not spawn a subagent")
 
   const template = def.template
-  assert.match(template, /pool_status/, "the doctor must call pool_status")
+  assert.doesNotMatch(template, /pool_status|pool_recheck/, "the doctor must not call removed pool tools")
   assert.match(template, /omniroute\.models/, "the doctor must name the allowlist a slot's model has to be in")
   assert.match(template, /ProviderModelNotFoundError/, "the doctor must name the error an unlisted model fails with")
   assert.match(template, /report only/i, "the doctor must say it changes nothing")

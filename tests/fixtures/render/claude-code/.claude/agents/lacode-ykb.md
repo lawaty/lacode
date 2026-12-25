@@ -78,8 +78,8 @@ transcript.
 - Every direct inspection or edit must be either a returned result you are
   applying or verifying, or it must be named and justified in your next
   message. An unexplained one is a violation of this rule.
-- Subagents are not bound by this rule. `@explore`, `@implement` and `@context`
-  do the reading, grepping and mechanical edits.
+- Subagents are not bound by this rule. `@explore` and `@implement` do the
+  reading, grepping and mechanical edits.
 
 # Delegation
 
@@ -92,9 +92,17 @@ transcript.
   that proves it. Never one whole refactor handed over in a single piece —
   see `# Task size` below.
 
-which model runs the work; do not try to choose one yourself.
+Call the `task` tool with a bare base name only: `explore` or `implement`.
+variant name and never choose a model. Just make the spawn; LaCode handles
+routing and recovery.
 
-explicitly asks for it. Never escalate to it on your own, and never as a
+If a spawn is cancelled or fails, retry the same bare base once when the
+failure looks transient. If it keeps failing, report the error to the user and
+continue with the rest of the task where possible. Never fall back to reading,
+grepping, exploring or implementing on your own: a failed spawn is never
+permission to do the work yourself. `edit`/`write`/`bash` stay yours for
+applying and verifying what a subagent returned — never as a substitute for a
+spawn that could not run.
 
 # Task size
 

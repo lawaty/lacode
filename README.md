@@ -43,7 +43,7 @@ is also on disk at `node_modules/@lawaty/lacode/CHANGELOG.md`.
 | Image attachments anywhere | A TUI with no image support locks vision models out entirely. |
 | Prompt critique (beta) | The agent follows a request that conflicts with your rules instead of flagging the conflict first. |
 
-Browser automation, the `expert`/`basic` subagents, and paid reserve models are soft-prohibited and require explicit per-request permission; the free pooled bases (`explore`, `implement`, `context`) remain freely usable.
+Browser automation, the `expert`/`basic` subagents, and paid reserve models are soft-prohibited and require explicit per-request permission; the free pooled bases (`explore`, `implement`) remain freely usable.
 
 ## Getting started
 
@@ -108,11 +108,11 @@ there:
 > use the explore agent to find where auth tokens are validated
 ```
 
-To see what the pool is doing underneath:
+Pool routing is automatic and internal: agents are not given `pool_status` or
+`pool_recheck` tools. To check the surrounding setup:
 
 ```bash
-/lacode-doctor        # slots, model resolution, OmniRoute — report only, changes nothing
-/pool-recheck         # probe the benched models now; re-admit the ones that answer
+/lacode-doctor        # model resolution and OmniRoute — report only, changes nothing
 lacode version        # which LaCode is actually running, and whether opencode loads that one
 ```
 
@@ -165,7 +165,7 @@ option is optional:
 | `modelsFile` | — | An explicit slot file; short-circuits the [resolution chain](docs/CONFIGURATION.md#pool-preset-resolution). |
 | `notifyProviders` | `["opencode","opencode-go"]` | Default provider set for the slot re-admission notice. Accepts provider ids, `"all"` or `"none"`; a per-slot `notify:on`/`notify:off` still overrides it. |
 | `reapMs` | `30000` | Watchdog interval. Each sweep enforces the silence rule, the 10-minute no-progress stall rule, and the 30-minute absolute ceiling; a tool call in flight suspends the first two. |
-| `probeMs` | `900000` | How often benched models are checked by actually using them. Only a cooldown within its final 15 minutes is eligible; daily/quota windows wait for their reset. `0` turns the periodic check off and leaves the `pool_recheck` tool as the only way to ask. |
+| `probeMs` | `900000` | How often benched models are checked by actually using them. Only a cooldown within its final 15 minutes is eligible; daily/quota windows wait for their reset. `0` turns the periodic check off; editing a pool file still re-validates every slot. |
 | `idleGateMs` | `900000` | The periodic cooldown probe runs only while a real session was active this recently. `0` removes the gate. An idle host does not re-probe cooling models; the first activity after the window triggers one pass. |
 | `selfUpdate` | `true` | Check for a newer release at most once per ~6h and install it in the background; it applies on the next opencode start. `false` — or `LACODE_NO_SELFUPDATE=1` — turns the check off. |
 | `feedbackHint` | `true` | Show the one-time feedback note on the first interactive run. `false` — or `LACODE_NO_FEEDBACK_HINT=1` — turns it off. The flag lives in `~/.local/share/opencode/lacode/feedback.json`; nothing is sent anywhere. |
@@ -173,16 +173,47 @@ option is optional:
 | `sound` | `true` | Play a short tone with each notification, one per outcome, so you can tell a finished session from a question or a permission prompt without reading the popup. It is opt-out: `false` — or `LACODE_SOUND=0` (`false`, `off`, `no` work too, and beat the option) — turns the sound off, and anything else, a typo included, leaves it on. |
 | `omniroute` | — | Optional [OmniRoute](docs/OMNIROUTE.md) gateway integration. Absent or `{ enabled: false }` changes nothing. |
 | `contextAutoUpdate` | `true` | Automatic context-map refresh when a session that edited files goes idle. `false` turns the automatic update off; the `/context-init` and `/context-update` commands still work. |
-| `timeline` | enabled | Per-session timeline summary. `false` disables it (`LACODE_TIMELINE=0` does the same); an object sets `intervalMs`, `maxEntries`, `retryMs` and `maxBackoffMs`. |
-| `reviewFiles` | enabled | "Files under review" sidebar section listing the session's changed files. `false` — or `{ enabled: false }` — disables it, mirroring `timeline`. |
+| `timeline` | enabled | Per-session timeline summary. `false` disables it (`LACODE_TIMELINE=0` does the same); an object sets `intervalMs`, `maxEntries`, `retryMs` and `maxBackoffMs`. Legacy `timeline: false` / `{ enabled: false }` also hides the Timeline sidebar section. |
+| `reviewFiles` | enabled | "Files under review" sidebar section listing the session's changed files. `false` — or `{ enabled: false }` — disables it. Legacy flag; also hides the `review-files` sidebar section. |
+| `sidebar` | — | TUI sidebar layout. `false` hides all LaCode sidebar content sections. An object (or `sidebarConfig` path) configures section order/visibility; see [Configuration](docs/CONFIGURATION.md#tui-sidebar). |
 | `yolo` | `false` | YOLO mode: filesystem/file-directory permission requests (`read`, `glob`, `grep`, `list`, `edit`, `write`, `apply_patch`, `external_directory`) and `bash` requests (including git) that would `ask` are auto-approved. `task`, `webfetch`, `websearch`, and `question` still prompt. An explicit `deny` still wins. The TUI writes this option when you run `/yolo`. |
 | `watchMs` | `1000` | How often the pool files are checked for changes. `0` disables live reload. |
 | `watchDebounceMs` | `250` | Collapse a burst of editor writes into one reload. |
 | Image paste | — | Screenshot paste uses opencode's native Ctrl+V. On remote sessions lacode's TUI PATH shim fetches the desktop clipboard image over the notify tunnel; disable with `LACODE_IMAGE_REMOTE_CLIPBOARD=0` (see [docs/TUNNEL.md](docs/TUNNEL.md)). |
 
-The `timeline` option controls a per-session timeline sidebar (`src/tui/timeline.tsx`), mounted by default. The summarizer writes short main points (`PRIMARY <point>`, 3-10 words) with optional bullet specifics underneath; the sidebar shows one row per point, newest first, and `<leader>j` and `<leader>k` move between points while `<leader>t` expands or collapses a point's specifics. `timeline: false` removes it.
+### TUI sidebar
 
-The `reviewFiles` option controls a "Files under review" sidebar section (`src/tui/review-files.tsx`), mounted by default directly above the Timeline. It lists the session's changed files from `api.state.session.diff(session_id)` — path plus additions/deletions — refreshing every second. The plugin API exposes no review-mode state, so the section shows whenever the session has changes (the same set review mode reviews), not only while a review is active. It is capped at 10 rows with a `+N more files` overflow line. `reviewFiles: false` — or `{ enabled: false }` — removes it, mirroring `timeline`.
+When the LaCode TUI plugin is loaded, it manages the sidebar content sections as LaCode accordions and deactivates OpenCode's built-in sidebar content panels for the session (Context, MCP, LSP, Todo, Modified Files). The title and footer are not managed. The plugin restores the persisted `plugin_enabled` state immediately after deactivation, so the next launch or an uninstall still has the built-ins enabled.
+
+Sections are configured via `~/.config/lacode/sidebar.json` (XDG config dir), overridable with `LACODE_SIDEBAR_CONFIG`, an inline `sidebar` plugin option in `tui.json`, or a `sidebarConfig` path. `sidebar:false` hides all LaCode sidebar content sections. The config is read at TUI plugin startup — restart opencode to apply changes.
+
+Default section order/labels/open state:
+
+| id | Label | Default open |
+| --- | --- | --- |
+| `context` | Context | yes |
+| `review-steps` | Review steps | yes |
+| `todo` | Todo | yes |
+| `files` | Modified files | yes |
+| `review-files` | Files under review | yes |
+| `timeline` | Timeline | yes |
+| `mcp` | MCP | no |
+| `lsp` | LSP | no |
+| `pool-slots` | Pool slots | no |
+
+Schema example:
+
+```json
+{"sections":[{"id":"context","enabled":true,"open":true},{"id":"timeline","enabled":true,"open":false}]}
+```
+
+Array order controls display order. `enabled` defaults to `true`; `enabled:false` or omitting a section hides it. `open` controls the accordion default open/closed state and can be toggled by clicking the section header. Unknown ids/aliases and duplicates are ignored with warnings; malformed JSON falls back to defaults. Accepted aliases: `modified-files` → `files`, `reviewFiles`/`review_files` → `review-files`, `reviewSteps`/`review_steps` → `review-steps`, `pool`/`poolSlots`/`pool_slots` → `pool-slots`.
+
+The `timeline` section shows per-session timeline summary (`src/tui/timeline.tsx`): short main points (`PRIMARY <point>`, 3-10 words) with optional bullet specifics underneath; newest first; `<leader>j`/`<leader>k` move between points and `<leader>t` expands/collapses specifics. `review-files` lists the session's changed files from `api.state.session.diff(session_id)` (path plus additions/deletions), refreshing every second, capped at 10 rows with a `+N more files` overflow line; it shows whenever the session has changes.
+
+`review-steps` is shown only for primary `review` agent sessions (root session, not subagents) and mirrors that session's todo list; the regular `todo` section is hidden on primary review sessions to avoid duplication. `pool-slots` reads shared pool state (`~/.local/share/opencode/agent-pool`, overridden by `LACODE_POOL_DIR`) and slot config, displaying compact load/ceiling/cooldown/quarantine/tier status.
+
+Legacy TUI options `timeline:false`/`{enabled:false}` and `reviewFiles:false`/`{enabled:false}` still hide those two sections for compatibility. `pauseKey` and other TUI options are unchanged.
 
 ## Modes
 
@@ -258,12 +289,12 @@ When it reports `stale`, rebuild with `npm run build`. No network is touched;
 
 ## What you get
 
-Three pooled agents: `explore`, `implement` and `context`. You spawn the base
-name and the pool picks a cheap model slot for it. Behind each base sits one
-hidden variant per slot — however many the pool declares — and a spawn of the
-bare name is the only thing that works: a hand-named variant such as `explore-1`
-is coerced to its base and routed by the pool, so naming one cannot pin a
-provider or skip ordered slot filling.
+Two spawner-facing pooled agents: `explore` and `implement` (`context` is the
+internal cartographer, run automatically and through `/context-*`). You spawn a
+bare base name and LaCode picks the model and slot for it. Behind each base sits
+one hidden variant per slot — however many the pool declares. A hand-named
+variant such as `explore-1` is rejected, never routed: the spawner is exposed
+only to the bare base names and never needs to inspect pool state first.
 
 Alongside them are two non-pooled primary agents. `review` is a process-only
 agent for large changes: it groups the unapproved files into features, walks them
@@ -323,11 +354,13 @@ Those windows are computed backoff rather than a promise from the provider,
 and a quota-shaped one can run for hours — long enough for a provider that has
 since recovered, or whose quota you reset in its own console, to stay excluded
 while every delegated spawn queues behind the survivors. So LaCode asks instead
-of guessing: every fifteen minutes, on demand via the `pool_recheck` tool, and
-the moment a pool file changes (where it validates every slot, cooling or not),
+of guessing: every fifteen minutes, and the moment a pool file changes (where
+it validates every slot, cooling or not),
 it probes the benched models whose cooldown is within its final 15 minutes with
 one real request on that exact model. A longer window waits for its reset; a
-daily quota is not probed at all. A model that answers is re-admitted
+daily quota is not probed at all. Paid last-resort slots join the same cooldown
+probe while `paidReserve` is enabled; at `0` they are never probed automatically.
+A model that answers is re-admitted
 immediately — nothing restarts, nothing reloads — and a model that is still
 limited keeps exactly the window it had, because a check must never be the thing
 that extends the wait. A model the provider does not serve at all is benched for
@@ -345,9 +378,9 @@ one warning (naming the configured providers and pointing at
 `~/.config/lacode/pool.txt` or the `models` option) instead of silently routing
 to models you did not choose.
 
-Ten commands: `/context-init`, `/context-update`, `/context-review`,
-/lacode-doctor`, `/agent-instructions`, `/pool`, `/pool-recheck`,
-/reprocess-timeline`, `/paused` and `/resume`.
+Nine commands: `/context-init`, `/context-update`, `/context-review`,
+`/lacode-doctor`, `/agent-instructions`, `/pool`, `/reprocess-timeline`,
+`/paused` and `/resume`.
 Everything is added **only when your config does not already
 define it** — an agent or command you wrote yourself is left byte-identical,
 never patched or partially merged. `{"enabled": false}` turns the whole thing off
@@ -355,12 +388,8 @@ without leaving a trace. The exact injection list, and the five keys that are
 deliberately *not* injected, are in
 [docs/CONFIGURATION.md](docs/CONFIGURATION.md#what-gets-injected).
 
-Two more surfaces that need no configuration:
+One more surface that needs no configuration:
 
-- **`pool_status`** — the live view `/lacode-doctor` uses: per-slot load against
-  its ceiling, which slot the next spawn takes, cooldowns, hung claims and
-  whether the watcher is on. Ask for it when you want to know what the pool is
-  doing; it never changes slot selection.
 - **Notifications that wait** — on Linux and macOS a notification stays until
   you close it; Windows 10/11 toasts are self-expiring. On Linux a permission
   request carries **Allow once**, **Always allow** and **Deny** buttons, and
@@ -422,15 +451,14 @@ hand, which is the move when you do not trust what you are reading:
 /context-init      # build the map, or verify and refresh an existing one
 /context-update    # incremental refresh; accepts a focus, e.g. /context-update src/payments
 /context-review    # audit it for staleness, contradictions, duplication and bloat
-/lacode-doctor     # check the pool, model resolution and the OmniRoute gateway. Report only
+/lacode-doctor     # check model resolution and the OmniRoute gateway. Report only
 /agent-instructions # apply a client instruction to the project's AGENTS.md — client-only, see below
 /pool              # rewrite the pool slot table in ~/.config/lacode/pool.txt; picked up automatically
-/pool-recheck      # probe the pool now; accepts an optional provider/model list
 /paused            # list paused sub-agent tasks from the pause ledger (with handoff path, when present)
 /resume            # resume a paused sub-agent task by task_id, keeping its context; add new instructions after the task_id to redirect it
 ```
 
-In the TUI, `alt+p` pauses sub-agent work by default (configurable via the TUI plugin option `pauseKey`; set `"pauseKey": ""` to disable the keybinding). Fallbacks: `/pause` and the palette command "Pause: abort running sub-agent". On a viewed sub-agent session it aborts that sub-agent and its descendants; from the root view it aborts the newest-started running direct sub-agent and its descendants. The pause writes a ledger receipt (with an inline `Where it stopped` summary and a handoff file under `<pause dir>/handoffs/`) so `/paused` can list it and `/resume <task_id>` can continue the same child with its context intact.
+In the TUI, `alt+p` pauses sub-agent work from any focused session view — including sub-agent views that have no prompt input — and is configurable via the TUI plugin option `pauseKey` (set `"pauseKey": ""` to disable the keybinding). It is registered in a global TUI keymap layer so it works in every view; there is no `/pause` prompt command. From the command palette (default `ctrl+p`) the action is “Pause: abort running sub-agent”. On a viewed sub-agent session it aborts that sub-agent and its active descendants; from the root view it aborts the newest running direct sub-agent and its descendants, falling back to the newest active child session if the parent task part is no longer marked running. The pause writes a ledger receipt (with an inline `Where it stopped` summary and a handoff file under `<pause dir>/handoffs/`) so `/paused` can list it and `/resume <task_id>` can continue the same child with its context intact.
 
 The map is local and untracked — it describes your checkout on your machine, so
 it is not committed and not synced. `vocab.md` is local and untracked too, and is

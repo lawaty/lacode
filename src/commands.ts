@@ -7,8 +7,8 @@
 //
 // The context commands delegate to `context`, a pooled agent: spawning it
 // borrows a slot and the pool's own load balancing applies. `/lacode-doctor`
-// deliberately does not — it diagnoses the pool and the gateway, so it runs in
-// the caller's own agent instead of spending one of the slots under test.
+// deliberately does not — it diagnoses model resolution and the gateway, so it
+// runs in the caller's own agent instead of spending one of the slots under test.
 //
 // ---------------------------------------------------------------------------
 // MERGE-WITHOUT-CLOBBER (US-16)
@@ -145,28 +145,24 @@ Follow the rules for the file in your system prompt, then report what you change
 
   "lacode-doctor": {
     description:
-      "Check the LaCode setup — pool slots, model resolution, and the OmniRoute gateway. Report only; changes nothing.",
+      "Check the LaCode setup — OmniRoute gateway and model resolution. Report only; changes nothing.",
     template: `Diagnose this machine's LaCode setup. Report only; change nothing.
 
 Print one PASS/FAIL line per check below, with the exact fix for any FAIL.
 
-1. Pool status — call the \`pool_status\` tool. Report the slot list, each
-   slot's load against its ceiling, and which models
-   are cooling.
-
-2. OmniRoute configured — inspect the \`@lawaty/lacode\` plugin options in the
+1. OmniRoute configured — inspect the \`@lawaty/lacode\` plugin options in the
    user's opencode config for an \`omniroute\` block with \`enabled: true\`. If it
    is absent or disabled, print the two OmniRoute checks below as "not
-   configured" and stop after the pool section.
+   configured" and stop.
 
-3. Gateway reachable — when omniroute is configured, request its model list
+2. Gateway reachable — when omniroute is configured, request its model list
    (\`GET <baseURL>/v1/models\`, default baseURL \`http://localhost:20128/v1\`)
    and report reachable or not. On failure, say plainly: start OmniRoute BEFORE
    opencode, then restart opencode — provider registration is per-run. To make
    that durable, run \`omniroute autostart enable\` (OmniRoute's own autostart;
    LaCode never starts the gateway itself).
 
-4. Slots resolve — for every pool slot whose provider is \`omniroute\`, confirm
+3. Slots resolve — for every pool slot whose provider is \`omniroute\`, confirm
    the model id is one the gateway advertises AND is registered. The known
    trap: an id that is a valid gateway route but is NOT in the plugin's
    \`omniroute.models\` allowlist fails with
@@ -186,7 +182,7 @@ $ARGUMENTS
 
 The pool is ONE global slot table shared by every pooled base (explore, implement, context) — there are no per-base model lists, so "put X on explore" means "give X a slot", not a per-base override.
 
-1. Establish the baseline. Read \`${USER_MODELS_TXT}\`. If it is absent, the pool is resolving from the bundled preset \`presets/free-tier.json\`; read that file to learn what is in effect. Call the \`pool_status\` tool only if you need live load or cooldown state.
+1. Establish the baseline. Read \`${USER_MODELS_TXT}\`. If it is absent, the pool is resolving from the bundled preset \`presets/free-tier.json\`; read that file to learn what is in effect.
 
 2. Resolve the instruction above into a target slot table. These are the rules the loader enforces — never write a file that breaks one:
    - one slot per line: \`<provider>/<model-id>  [weight]  [ceil:<max-parallel>]  [c:<context>]  [b:<bucket>]\`
@@ -210,19 +206,6 @@ If the instruction is to RESET or REVERT rather than to change models, delete \`
 
 Change nothing else. In particular do not touch \`presets/free-tier.json\`, \`~/.config/lacode/pool.json\`, \`FALLBACK_SLOTS\` in \`src/lib/pool.ts\`, or \`tests/models-snapshot.json\`: this command owns the per-machine override and nothing else.`,
   },
-  "pool-recheck": {
-    description:
-      "Probe the pool now — re-admit benched models that answer, keep the ones still limited, and bench a model the provider no longer serves.",
-    template: `Probe the LaCode pool now and report the result. Run inline; do not spawn a subagent and do not edit the pool.
-
-$ARGUMENTS
-
-- If the text above names one or more models, call the \`pool_recheck\` tool with those ids in \`models\` (provider/model-id).
-- Otherwise call \`pool_recheck\` with no arguments; it probes every model that is currently cooling.
-
-Report the tool's output as it came back, then add one short line naming what changed: re-admitted, still limited, or benched because the provider does not serve the model. If a model was benched as \`model-missing\`, say so and name the replacement in \`~/.config/lacode/pool.txt\` — but change nothing yourself.`,
-  },
-
   // `agent: "implement"` is a subagent, so without `subtask: false` this command
   // would run in a child session and `timeline_reprocess` would rebuild the
   // child's timeline instead of the caller's.

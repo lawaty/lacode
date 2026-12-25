@@ -119,9 +119,8 @@ export function buildInstructionModel(opts?: { contextDir?: string }): Instructi
     commands,
     notPortable: [
       { name: "agent-instructions", reason: "hidden OpenCode-only writer" },
-      { name: "lacode-doctor", reason: "diagnoses pool/gateway, runs in caller agent" },
+      { name: "lacode-doctor", reason: "diagnoses model resolution/gateway, runs in caller agent" },
       { name: "pool", reason: "modifies per-machine pool config, not portable" },
-      { name: "pool-recheck", reason: "probes pool now, not portable across runs" },
       { name: "reprocess-timeline", reason: "rebuilds session timeline, not portable" },
     ],
     mapMaintenanceAuto,

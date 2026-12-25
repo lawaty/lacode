@@ -106,13 +106,20 @@ test("[US-49] edit is allowed for ordinary files but denied for the map and AGEN
   }
 })
 
-test("[US-49] task allows subagents; basic/expert require explicit approval (ask)", () => {
+test("[US-49] review may spawn only the bare pooled bases, never arbitrary agents", () => {
   const perm = buildAgentSet().review.permission
-  assert.deepEqual(perm.task, { "*": "allow", basic: "ask", expert: "ask" })
+  assert.deepEqual(perm.task, { "*": "deny", "explore*": "allow", "implement*": "allow" })
 
-  for (const name of ["explore", "implement", "context", "instructions"]) {
+  for (const name of ["explore", "implement"]) {
     assert.equal(verdict(perm.task, name), "allow", `${name} must be allowed`)
   }
+  for (const name of ["context", "instructions", "expert", "basic"]) {
+    assert.notEqual(verdict(perm.task, name), "allow", `${name} must not be allowed`)
+  }
+  // The wildcard patterns also let the plugin's own internal slot rewrite pass
+  // the later permission check; direct variant names are rejected by the task
+  // hook and are hidden from the agent list by mode:primary.
+  assert.equal(verdict(perm.task, "explore-4"), "allow")
 })
 
 test("[US-49] the shipped agent set with the review agent still has no second writer", () => {

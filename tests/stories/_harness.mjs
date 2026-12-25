@@ -199,6 +199,13 @@ export const bootLaCode = async (stub, options = {}) => {
     preflightMs: 0,
     ...options,
   })
+  // The production plugin no longer registers pool_status/pool_recheck as
+  // model tools. Existing pool story tests inspect that diagnostic path; expose
+  // the factory-internal handles on the test copy of the hook object only.
+  const internal = hooks[Symbol.for("lacode.pool.internalTools")]
+  if (internal && typeof internal === "object") {
+    hooks.tool = { ...(hooks.tool ?? {}), ...internal }
+  }
   return hooks
 }
 

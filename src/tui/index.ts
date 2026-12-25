@@ -17,8 +17,7 @@ import { decodeWavPcm, hasSpeech, isSilenceHallucination } from "../voice/audio.
 import type { ParsedQuestion } from "../voice/parse.ts"
 import { createVoiceClient } from "../voice/transport.ts"
 import { VOICE_PROTOCOL_VERSION } from "../voice/protocol.ts"
-import timelineMod from "./timeline.tsx"
-import reviewFilesMod from "./review-files.tsx"
+import { mountSidebar } from "./sidebar.tsx"
 import { runPauseSubagent } from "./pause.ts"
 import { readModes, toggleMode, type ModeName } from "../lib/modes.ts"
 import { isYoloPermission } from "../lib/permission-kinds.ts"
@@ -505,39 +504,17 @@ const tui: TuiPlugin = async (api, options) => {
     reportDebug("clipboard.shim", `clipboard shim not installed (${shim.reason ?? "unknown"})`)
   }
 
-  // The timeline sidebar is a separate feature from voice. Register it FIRST:
-  // a voice option that turns the rest off, or a throw anywhere in the voice
-  // setup below, must never cost the sidebar. This is also why it sits above
-  // the `enabled` gate -- "voice off" is not "timeline off".
-  const timelineOpts = (options ?? {}) as { timeline?: boolean | { enabled?: boolean } }
-  const timelineOff =
-    timelineOpts.timeline === false ||
-    (typeof timelineOpts.timeline === "object" && timelineOpts.timeline !== null && timelineOpts.timeline.enabled === false)
-  if (!timelineOff) {
-    try {
-      await timelineMod.tui(api, options)
-    } catch (error) {
-      // A broken sidebar must never cost dictation, but it must not be silent:
-      // this line is how a registration failure is diagnosed after the fact.
-      void api.client?.app?.log?.({ body: { service: "timeline", level: "warn", message: `timeline sidebar registration failed: ${String(error)}` } })?.catch?.(() => {})
-    }
-  }
-
-  const reviewFilesOpts = (options ?? {}) as { reviewFiles?: boolean | { enabled?: boolean } }
-  const reviewFilesOff =
-    reviewFilesOpts.reviewFiles === false ||
-    (typeof reviewFilesOpts.reviewFiles === "object" && reviewFilesOpts.reviewFiles !== null && reviewFilesOpts.reviewFiles.enabled === false)
-  if (!reviewFilesOff) {
-    try {
-      await reviewFilesMod.tui(api, options)
-    } catch (error) {
-      // A broken sidebar must never cost dictation, but it must not be silent:
-      // this line is how a registration failure is diagnosed after the fact.
-      report("tui.review-files", `review-files sidebar registration failed: ${String(error)}`, {
-        level: "warn",
-        error,
-      })
-    }
+  // LaCode sidebar is separate from voice. Mount it before the voice option
+  // gate and before voice setup so "voice off" or a voice setup throw never
+  // costs the sidebar.
+  try {
+    await mountSidebar(api, options)
+  } catch (error) {
+    // A broken sidebar must never cost dictation, but it must not be silent.
+    void api.client?.app?.log?.({
+      body: { service: "sidebar", level: "warn", message: `LaCode sidebar registration failed: ${String(error)}` },
+    })?.catch?.(() => {})
+    report("tui.sidebar", "LaCode sidebar registration failed", { level: "warn", error })
   }
 
   const opts = resolveOptions(options)
@@ -812,7 +789,6 @@ const tui: TuiPlugin = async (api, options) => {
     },
     { name: "lacode.mode.yolo", title: "Mode: toggle YOLO (auto-approve file/directory access)", category: "Modes", namespace: "palette", slashName: "yolo", run: async () => runToggleMode("yolo") },
     { name: "lacode.mode.status", title: "Mode: show YOLO status", category: "Modes", namespace: "palette", slashName: "modes", run: async () => runModeStatus() },
-    { name: "lacode.pause.subagent", title: "Pause: abort running sub-agent", category: "Pause", namespace: "palette", slashName: "pause", run: async () => runPauseSubagent(api, opts.pauseKey) },
   ]
 
   const bindings: Array<{ key: string; cmd: string; desc: string }> = []
@@ -822,11 +798,23 @@ const tui: TuiPlugin = async (api, options) => {
   if (opts.answers) {
     bindings.push({ key: opts.answerKey, cmd: "lacode.voice.answer", desc: "Voice answer" })
   }
-  if (opts.pauseKey) {
-    bindings.push({ key: opts.pauseKey, cmd: "lacode.pause.subagent", desc: "Pause: abort running sub-agent" })
-  }
-
   api.keymap.registerLayer({ mode: "base", commands, bindings } as any)
+
+  // Pause is a session-wide shortcut and must fire even when the view has no
+  // prompt input (viewing a sub-agent session). Register it in an unmoded layer
+  // so it is active in every TUI mode, not only the base prompt layer.
+  const pauseCommand: VoiceCommand = {
+    name: "lacode.pause.subagent",
+    title: "Pause: abort running sub-agent",
+    category: "Pause",
+    namespace: "palette",
+    run: async () => runPauseSubagent(api, opts.pauseKey),
+  }
+  const pauseBindings: Array<{ key: string; cmd: string; desc: string }> = opts.pauseKey
+    ? [{ key: opts.pauseKey, cmd: pauseCommand.name, desc: "Pause: abort running sub-agent" }]
+    : []
+  api.keymap.registerLayer({ commands: [pauseCommand], bindings: pauseBindings } as any)
+
 }
 
 const mod: TuiPluginModule = {

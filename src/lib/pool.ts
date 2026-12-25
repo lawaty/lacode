@@ -2190,7 +2190,7 @@ export type PoolPass = number | "overflow" | "none"
  * short collapse does not idle them ahead of the paid tier. Capacity is measured
  * in `ceiling ?? weight`, matching the pool-wide concurrency contract.
  */
-function routingSlots(s: State, snap: Snapshot, now = Date.now()): { usable: Slot[]; fallback: Slot[] } {
+export function routingSlots(s: State, snap: Snapshot, now = Date.now()): { usable: Slot[]; fallback: Slot[] } {
   const slots = s.slots.length > 0 ? s.slots : FALLBACK_SLOTS
   const normal = slots.filter((slot) => !slot.lastResort)
   const reserve = slots.filter((slot) => slot.lastResort)
@@ -2318,12 +2318,25 @@ export function agentFor(base: string, slot: number) {
 // `implement-4`, and so on -- otherwise undefined.
 //
 // A variant is only ever the OUTPUT of routing: a caller spawns the bare base and
-// the pool picks the slot. The task hook coerces a hand-named variant back to its
-// base precisely so routing still owns slot choice and no provider can be pinned.
-export function manualVariant(name: string): string | undefined {
+// the pool picks the slot. Task spawns reject hand-named variants; this helper
+// remains for identifying pooled child sessions created by an older build.
+// Legacy session identity only (older builds could create children under a hand-named
+// variant). Task-spawn enforcement/rejection is handled separately via pooledVariantBase().
+export function legacySessionVariantBase(name: string): string | undefined {
   const direct = /^(.*)-([1-9][0-9]*)$/.exec(name)
   if (!direct) return undefined
   return BASES.includes(direct[1]) ? direct[1] : undefined
+}
+
+// Back-compat alias; prefer legacySessionVariantBase() for session identity.
+export const manualVariant = legacySessionVariantBase
+
+// Return the base of a real pool variant name (`explore-3`, `implement-paid2`,
+// `context-1`), or undefined for bare bases and lookalikes such as
+// `explorex`, `explore-0`, `task-3` or `context-manager`.
+export function pooledVariantBase(name: string): string | undefined {
+  const m = /^(explore|implement|context)-(?:[1-9][0-9]*(?:-[1-9][0-9]*)*|paid[0-9]*)$/.exec(name)
+  return m ? m[1] : undefined
 }
 
 // Records an in-flight claim. `target` is the session that actually runs the

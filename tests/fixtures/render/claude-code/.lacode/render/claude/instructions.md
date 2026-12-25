@@ -56,9 +56,8 @@ They are in .claude/commands/lacode/:
 - context-review — Audit .lacode/context/ for staleness, contradictions, excess size, duplication, and missing entry points.
 ## OpenCode-only features (not rendered)
 - **agent-instructions** — hidden OpenCode-only writer
-- **lacode-doctor** — diagnoses pool/gateway, runs in caller agent
+- **lacode-doctor** — diagnoses model resolution/gateway, runs in caller agent
 - **pool** — modifies per-machine pool config, not portable
-- **pool-recheck** — probes pool now, not portable across runs
 - **reprocess-timeline** — rebuilds session timeline, not portable
 ## Adapter Note
 

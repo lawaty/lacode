@@ -235,6 +235,8 @@ export function selectStandbys(
   return out
 }
 
+import { MEMBER_ONLY_ALIAS_PROVIDERS, PER_MODEL_PROVIDERS, SHARED_PROVIDER_BUCKETS } from "./provider-manifest.mjs"
+
 // Which providers spend ONE shared quota window across their free models.
 // `opencode` (Zen) is the known case: every free model draws from the same free
 // bucket, which is why the primary selector tags it `b:opencode`. `opencode-go`
@@ -243,8 +245,7 @@ export function selectStandbys(
 // openrouter slots were rate-limited in ~1s after one sibling hit the limit.
 // For any other provider the scorer cannot claim two models are independent, so
 // it treats the provider as one shared window (the safe direction).
-export const SHARED_PROVIDER_BUCKETS = { opencode: "opencode" }
-export const PER_MODEL_PROVIDERS = new Set(["opencode-go"])
+export { MEMBER_ONLY_ALIAS_PROVIDERS, SHARED_PROVIDER_BUCKETS, PER_MODEL_PROVIDERS }
 
 /** The quota group a candidate actually spends: declared, known-shared, or its own model. */
 export function effectiveBucketFor(model, declared) {
@@ -718,12 +719,11 @@ export function selectPool({
  * only their current pool members are probed; a provider with no member is dropped
  * from the scan. `openrouter` itself keeps the full catalogue scan.
  */
-export const MEMBER_ONLY_ALIAS_PROVIDERS = new Set(["console-openrouter", "cloudflare-ai-gateway"])
-
 export function restrictAliasCatalogues(scanned, currentSlotModels, aliases = MEMBER_ONLY_ALIAS_PROVIDERS) {
   const members = currentSlotModels instanceof Set ? currentSlotModels : new Set(currentSlotModels ?? [])
+  const aliasSet = aliases instanceof Set ? aliases : new Set(Object.keys(aliases ?? {}))
   return (Array.isArray(scanned) ? scanned : []).flatMap((entry) => {
-    if (!entry || !aliases.has(entry.provider)) return [entry]
+    if (!entry || !aliasSet.has(entry.provider)) return [entry]
     const models = (entry.models ?? []).filter((candidate) => members.has(candidate.model))
     if (models.length === 0) return []
     return [{ ...entry, models }]

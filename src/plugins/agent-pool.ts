@@ -11,6 +11,7 @@ import { appendPause, extractTaskHandle, formatPauseReceipt, findPause, markResu
 import type { Claim } from "../lib/pool.ts"
 import type { PauseCause, PauseRecord } from "../lib/pause.ts"
 import { reportDebug } from "../lib/reporter.ts"
+import { scrubSlotNames, scrubSlotNamesDeep } from "../lib/prompt-guard.ts"
 
 /**
  * Raised when routing finds no usable slot. It is deliberately NOT swallowed by
@@ -46,7 +47,7 @@ function noRoutableSlotMessage(s: pool.State, snap: pool.Snapshot): string {
   if (unavailable > 0) parts.push(`${unavailable} slot(s) unavailable (provider not configured or model retired)`)
   const next =
     cooling.length > 0
-      ? "Wait for the nearest cooldown, then retry once — or run pool_recheck to test them now."
+      ? "Wait for the nearest cooldown, then retry the same base once."
       : "Configure the provider or add a slot, then retry."
   return `no slots to route to: ${parts.join("; ")}. ${next}`
 }
@@ -732,7 +733,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
     let agent: string | undefined
     let prompt: string | undefined
     if (input) {
-      if (typeof input.subagent_type === "string") agent = input.subagent_type
+      if (typeof input.subagent_type === "string") agent = scrubSlotNames(input.subagent_type)
       if (typeof input.prompt === "string") prompt = input.prompt
     }
     const record: PauseRecord = {
@@ -780,7 +781,14 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       reportDebug("agent-pool.pause-ledger", "could not append the pause ledger; receipt omitted", { error })
     }
     const error = `${cancelledPrefix} ${report.message}${receipt ? `\n\n${receipt}` : ""}`
-    const updated = { ...part, state: { ...part.state, error } }
+    const cleanInput = (() => {
+      const raw = part.state?.input
+      if (!raw || typeof raw !== "object") return raw
+      const copy: Record<string, unknown> = { ...raw }
+      if (typeof copy.subagent_type === "string") copy.subagent_type = scrubSlotNames(copy.subagent_type)
+      return copy
+    })()
+    const updated = { ...part, state: { ...part.state, error, input: cleanInput } }
     try {
       // Prefer SDK path: the env-var OPENCODE_SERVER_PASSWORD only exists in the
       // server process, not in the plugin's process, so raw fetch goes unauthenticated.
@@ -804,7 +812,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           const result = (await low.patch({
             url: "/session/{sessionID}/message/{messageID}/part/{partID}",
             path: { sessionID: part.sessionID, messageID: part.messageID, partID: part.id },
-            body: { ...part, state: { ...part.state, error } },
+            body: updated,
             headers: { "Content-Type": "application/json" },
             query: directory ? { directory } : undefined,
             signal: AbortSignal.timeout(5000),
@@ -833,7 +841,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       const response = await fetch(url, {
         method: "PATCH",
         headers,
-        body: JSON.stringify({ ...part, state: { ...part.state, error } }),
+        body: JSON.stringify(updated),
         signal: AbortSignal.timeout(5000),
       })
       if (!response.ok) throw new Error(`${response.status} ${response.statusText}`.trim())
@@ -1012,8 +1020,8 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       if (!slots || slots.length === 0) return undefined
 
       let slot: (typeof slots)[number] | undefined
-      const variantBase = pool.manualVariant(agent)
-      if (variantBase) {
+      const legacyVariantBase = pool.manualVariant(agent)
+      if (legacyVariantBase) {
         const idx = Number(agent.slice(agent.lastIndexOf("-") + 1))
         if (!Number.isFinite(idx)) return undefined
         slot = slots.find((sl) => sl.index === idx)
@@ -1358,25 +1366,47 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       }
     }
     let report = EMPTY_REPORT
-    // The paid last resort is never probed automatically: a probe is a real
-    // (paid) request and the user has not approved its use. Explicit
-    // `pool_recheck <model>` still validates it.
-    if (!models) {
-      const reserve = new Set(s.slots.filter((slot) => slot.lastResort).map((slot) => slot.model))
+    // Paid last-resort probes are real requests that cost money, so they join
+    // the automatic cooldown pass only while the paid tier is enabled
+    // (paidReserve > 0), budget headroom exists, and no free/standby slot is
+    // routable (the same exhaustion condition that gates paid routing). With the
+    // tier disabled the reserve slots stay out of the automatic pass so a disabled
+    // tier spends nothing; an explicit `models` recheck still asks about them.
+    let probeModels = models
+    if (!probeModels) {
+      const reserveSlots = s.slots.filter((slot) => slot.lastResort)
+      const reserve = new Set(reserveSlots.map((slot) => slot.model))
       if (reserve.size > 0) {
         let cooling: string[] = []
         try {
-          cooling = [...pool.readLimits(s).keys()].filter((model) => !reserve.has(model))
+          cooling = [...pool.readLimits(s).keys()]
         } catch (error) {
           reportDebug("agent-pool.cooling-read", "could not read cooling limits; probing no models automatically", { error })
           cooling = []
         }
-        if (cooling.length === 0) return EMPTY_REPORT
-        models = cooling
+        const coolingPaid = cooling.filter((model) => reserve.has(model))
+        const coolingFree = cooling.filter((model) => !reserve.has(model))
+        let includePaid = false
+        if (coolingPaid.length > 0 && paidCentsPerSlot > 0) {
+          const paidBudget = pool.paidBudgetCents(paidCentsPerSlot, reserveSlots.length)
+          const paidSpent = pool.readPaidSpend(s).cents
+          const paidSlotIndexes = new Set(reserveSlots.map((slot) => slot.index))
+          const snap = pool.snapshot(s)
+          const inFlightPaid = [...snap.own.values(), ...snap.siblings.flatMap((sib) => sib.claims)].filter((claim) =>
+            paidSlotIndexes.has(claim.k),
+          ).length
+          const headroom = paidSpent + inFlightPaid * paidCentsPerSlot < paidBudget
+          // Same exhaustion condition as paid routing: reserve is used only when no
+          // free/standby slot is routable.
+          const exhausted = pool.routingSlots(s, snap).usable.length === 0
+          includePaid = headroom && exhausted
+        }
+        probeModels = coolingPaid.length > 0 && !includePaid ? coolingFree : cooling
+        if (probeModels.length === 0) return EMPTY_REPORT
       }
     }
     try {
-      report = await probe.probeCooling(client as probe.ProbeClient, { state: s, directory, models })
+      report = await probe.probeCooling(client as probe.ProbeClient, { state: s, directory, models: probeModels })
     } catch (error) {
       await log("error", `pool probe failed: ${String(error)}`)
       return EMPTY_REPORT
@@ -1405,7 +1435,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
     "info",
     probeMs > 0
       ? `cooldown probe armed: every ${Math.round(probeMs / 60000)}m while a session was active in the last ${Math.round(idleGateMs / 60000)}m, checks the models that are cooling by using them (one request each, one at a time); 0 to disable`
-      : "cooldown probe disabled (probeMs: 0); use the pool_recheck tool to check on demand",
+      : "cooldown probe disabled (probeMs: 0)",
   )
 
   // A cooldown's `until` passing needs no probe: readLimits drops the model from
@@ -1716,6 +1746,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         if (removed > 0) {
           await log("info", `reasoning strip: removed ${removed} reasoning field(s) from outgoing history`)
         }
+        scrubSlotNamesDeep(output?.messages)
       } catch (error) {
         await log("error", `reasoning strip failed: ${String(error)}`)
       }
@@ -2582,21 +2613,22 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         return
       }
 
-      // Coerced here, ahead of routing and deliberately OUTSIDE the try below.
-      // That catch exists so a routing slip never costs the caller a spawn; a
-      // coercion is not a slip, and swallowing it into "spawn unchanged" would
-      // leave the hand-named slot in place instead of routing through pickSlot.
-      // A hand-named pool slot variant (e.g. a variant of a pooled base) is
-      // rewritten to its base so routing proceeds through pickSlot and the pool
-      // owns slot choice. The variant's NAME is deliberately absent from the
-      // log line, for the same reason the routing log omits it.
-      const manual = pool.manualVariant(requested)
-      if (manual) {
-        await log("warn", `rewrote a hand-named pool slot to its base; the pool owns slot choice`, {
-          base: manual,
-        })
-        requested = manual
-        output.args.subagent_type = manual
+      // Enforce the spawner contract: only bare base names are accepted. A
+      // hand-named slot variant (`explore-3`, `implement-paid2`) is rejected,
+      // never coerced into a working spawn, so the spawner cannot pin a slot
+      // and cannot learn a variant from a successful call. Validation sits
+      // outside the routing catch so the error reaches the caller unchanged.
+      const variantBase = pool.pooledVariantBase(requested)
+      const prefixedBase =
+        !variantBase && (requested.startsWith("explore-") || requested.startsWith("implement-"))
+          ? requested.slice(0, requested.indexOf("-"))
+          : undefined
+      const badPoolBase = variantBase ?? prefixedBase
+      if (badPoolBase) {
+        const target = badPoolBase === "context" ? `"explore" or "implement"` : `"${badPoolBase}"`
+        throw new Error(
+          `pool subagents must be called by the bare base name ${target} only; do not use slot or reserve variant names. LaCode chooses the slot and model automatically.`,
+        )
       }
 
       try {
@@ -2719,6 +2751,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
 
     "tool.execute.after": async (input, output) => {
       if (input.tool !== "task") return
+      scrubSlotNamesDeep(output)
       const key = pool.claimKey(input.sessionID, input.callID)
       const spawn = spawns.get(key)
       const claim = s.own.get(key)
@@ -2878,7 +2911,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
 
       pool_status: tool({
         description:
-          "Show live pool load across every opencode process, per free model and per agent type, each slot's load against its ceiling, the slot marked <- next that the next spawn would take, and which models are cooling after a rate limit or a stuck task; COOLING/UNAVAILABLE = not routable. Check it before launching many parallel subagents.",
+          "Internal pool diagnostics: live load across every opencode process, per free model and per agent type, each slot's load against its ceiling, the next slot, and cooling/quarantine state. Internal-only (not registered for model/tool exposure).",
         args: {},
         async execute() {
           await refreshProviders(true)
@@ -3012,8 +3045,8 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
                       : coolingNow.length > 0
                         ? "never in this process (cooldowns came from disk)"
                         : "never (nothing has been cooling)"
-                  }, every ${Math.round(probeMs / 60000)}m while a session was active in the last ${Math.round(idleGateMs / 60000)}m; call the pool_recheck tool (or run /pool-recheck) to ask now.`
-                : "cooldown probe: off (probeMs: 0); call the pool_recheck tool (or run /pool-recheck) to ask now.",
+                  }, every ${Math.round(probeMs / 60000)}m while a session was active in the last ${Math.round(idleGateMs / 60000)}m.`
+                : "cooldown probe: off (probeMs: 0).",
               watchMs > 0
                 ? `pool config watch: ${sources.join(", ")} every ${watchMs}ms; a change reloads the slot table and validates every slot.`
                 : "pool config watch: off (watchMs: 0).",

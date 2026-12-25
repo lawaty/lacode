@@ -59,11 +59,15 @@ cheapest models change. The tier is consulted only when **no free primary or
 standby is routable** — never for capacity overflow. Paid variants are
 auto-allowed; the cash budget is the gate, not a permission dialog. The lines stay
 warm even at `0`; a budget change takes effect on the next opencode restart.
+While `paidReserve` is enabled, cooling paid last-resort slots join the same
+proactive cooldown probe as free slots, so a recovered provider can re-admit
+them before the recorded cooldown ends; at `0` the automatic probe skips them, so
+a disabled tier spends nothing.
 
 A slot may also declare a shared quota bucket with `b:<name>` on the line (or a
 `bucket` field in JSON). A limit on any member benches the whole bucket, because
 the sibling would spend the same exhausted window; without one, the model is its
-own bucket. `pool_status` shows each shared bucket's effective capacity.
+own bucket. The internal pool status view shows each shared bucket's effective capacity.
 
 `c:<context>` is the model's context window in tokens; the router uses it to prefer the smallest model that fits the task, and it is optional for hand-written lines.
 
@@ -104,7 +108,7 @@ naming the configured providers and pointing at `~/.config/lacode/pool.txt` or
 the `models` option. It deliberately does not auto-select or route to models the
 user did not choose.
 
-`pool_status` reports a provider-neutral structure line when opencode-go is not
+The internal pool status view reports a provider-neutral structure line when opencode-go is not
 available in the running opencode (`pool structure: N slot(s) across M
 provider(s); head=..., tail=...`, with no intact/BROKEN verdict). When
 opencode-go is available, the existing Go contract verdict (`intact`/`BROKEN`,
@@ -128,6 +132,55 @@ One runtime mode lives on the lacode plugin entry and can be toggled from the TU
 ```
 
 The toggle edits the `yolo` option on the lacode plugin entry in your global opencode config (`~/.config/opencode/opencode.jsonc`, or `$XDG_CONFIG_HOME/opencode/opencode.jsonc`), preserving comments. The server reads that file on the next decision — no restart. Turning the mode on also answers requests that are already pending. The lacode plugin entry must already exist in the global config; a project-only entry cannot be toggled.
+
+## TUI sidebar
+
+When the LaCode TUI plugin loads, it replaces OpenCode's built-in sidebar content panels (Context, MCP, LSP, Todo, Modified Files) with LaCode-managed accordion sections for the session. The built-ins are deactivated for the session and the persisted `plugin_enabled` KV is restored immediately, so the next launch or an uninstall still has them enabled. The title and footer are not managed.
+
+Config is read at TUI plugin startup (restart opencode to apply changes). Resolution order:
+
+1. inline `sidebar` plugin option in `tui.json` (`false` or object)
+2. `sidebar` string path in plugin options
+3. `sidebarConfig` path in plugin options
+4. `LACODE_SIDEBAR_CONFIG`
+5. `~/.config/lacode/sidebar.json` (or `$XDG_CONFIG_HOME/lacode/sidebar.json`)
+
+`sidebar:false` hides all LaCode sidebar content sections. Missing files fall back to defaults; malformed JSON falls back to defaults with a warning.
+
+Schema:
+
+```json
+{
+  "sections": [
+    { "id": "context", "enabled": true, "open": true }
+  ]
+}
+```
+
+- Array order controls display order.
+- `enabled` defaults to `true`. `enabled:false` or omitting a section hides it.
+- `sections: []` hides all sidebar content sections.
+- `open` controls the accordion default open/closed state; click a section header to toggle.
+- All displayed sections render as accordions.
+- Unknown ids and duplicates are ignored with warnings.
+
+Supported sections (default order):
+
+| id | Label | Default open | Notes |
+| --- | --- | --- | --- |
+| `context` | Context | yes | Token/context usage. |
+| `review-steps` | Review steps | yes | Visible only for primary `review` agent sessions (root, not subagents); mirrors that session's todo list. |
+| `todo` | Todo | yes | Hidden on primary review sessions to avoid duplication with Review steps. |
+| `files` | Modified files | yes | Session diff summary. |
+| `review-files` | Files under review | yes | Changed files from `session.diff`; refreshes every second; capped at 10 rows with overflow. |
+| `timeline` | Timeline | yes | Per-session timeline points; `<leader>j`/`<leader>k` move, `<leader>t` toggles specifics. |
+| `mcp` | MCP | no | MCP connection status. |
+| `lsp` | LSP | no | LSP status. |
+| `pool-slots` | Pool slots | no | Reads shared pool state (`~/.local/share/opencode/agent-pool`, overridden by `LACODE_POOL_DIR`) and slot config; shows compact load/ceiling/cooldown/quarantine/tier status. |
+
+Accepted aliases: `modified-files` → `files`, `reviewFiles`/`review_files` → `review-files`, `reviewSteps`/`review_steps` → `review-steps`, `pool`/`poolSlots`/`pool_slots` → `pool-slots`.
+
+Legacy compatibility: `timeline:false` or `timeline:{enabled:false}` hides `timeline`, and `reviewFiles:false` or `reviewFiles:{enabled:false}` hides `review-files`. `pauseKey` and other TUI options are unchanged.
 
 ## Plugin options
 
@@ -253,13 +306,16 @@ variant agents re-bind and every slot is validated. A change to `opencode.jsonc`
 itself, or to the plugin's code, still needs a restart.
 
 **The delegation path matters.** The pool routes `task` tool calls whose
-`subagent_type` is `explore`, `implement` or `context`. A spawn with no
-`subagent_type`, an `@explore`/`@implement` mention, or a direct session prompt
-naming a base agent does not pass through that hook: it runs opencode's
-default/subagent path and inherits the caller's model. Spawn the bare base
-through the task tool (`subagent_type: "explore"`), not by mention or variant
-name. The plugin logs a warning for the no-`subagent_type` case; the
-mention/direct-session case cannot be detected before it runs.
+`subagent_type` is a bare base name: `explore` or `implement` for a spawner
+(`context` is reached through the `/context-*` commands, not by the spawner). A
+spawn with no `subagent_type`, an `@explore`/`@implement` mention, or a direct
+session prompt naming a base agent does not pass through that hook: it runs
+opencode's default/subagent path and inherits the caller's model. Spawn the bare
+base through the task tool (`subagent_type: "explore"` or `"implement"`). A
+hand-named slot or paid variant is rejected before routing, never coerced. The
+plugin logs a warning for the no-`subagent_type` case; the mention/direct-session
+case cannot be detected before it runs. Pool status and recheck tools are not
+exposed to the spawner; routing and recovery are internal to the plugin.
 
 
 ## What gets injected

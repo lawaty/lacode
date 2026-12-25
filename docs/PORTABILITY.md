@@ -5,7 +5,7 @@
 ## Scope
 
 - **In scope:** the portable instruction model, rendered role/command documents, pointer files, marker/check behavior, and the `lacode render` CLI.
-- **Out of scope:** OpenCode-only runtime features (pool routing/failover, cooldowns, `pool-recheck`, timeline reprocess, image tools, doctor/pool commands), MCP portability, and host-specific tool wiring.
+- **Out of scope:** OpenCode-only runtime features (pool routing/failover, cooldowns, timeline reprocess, image tools, doctor/pool commands), MCP portability, and host-specific tool wiring.
 
 The generated files are static artifacts. They do not make another agent behave like OpenCode's runtime; they give that agent LaCode's repository-context instructions, role prompts, and command templates in a format it can read.
 
@@ -205,7 +205,6 @@ The rendered instruction documents include an `## OpenCode-only features (not re
 - `agent-instructions` — hidden OpenCode-only writer.
 - `lacode-doctor` — diagnoses pool/gateway, runs in caller agent.
 - `pool` — modifies per-machine pool config, not portable.
-- `pool-recheck` — probes pool now, not portable across runs.
 - `reprocess-timeline` — rebuilds session timeline, not portable.
 
 ## Gitignore guidance

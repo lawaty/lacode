@@ -56,13 +56,17 @@ import {
 } from "./pool-selection.mjs"
 import { hasDirectAnswer, hasSessionAnswer } from "./probe-result.mjs"
 import { c, symbols, createProgress, humanMs, formatTable } from "./cli-display.mjs"
+import {
+  FREE_ONLY_PROVIDERS,
+  PROVIDER_HEADERS,
+  RESERVE_PROVIDER as MANIFEST_RESERVE_PROVIDER,
+  SESSION_PROVIDERS,
+} from "./provider-manifest.mjs"
 
 const AUTH = join(homedir(), ".local", "share", "opencode", "auth.json")
 const DEFAULT_OUT = join(homedir(), ".config", "lacode", "model-scores.json")
 // No default provider list: `opencode models --verbose` with no argument returns
 // every provider opencode knows about, and that is what we scan by default.
-const SESSION_PROVIDERS = new Set(["opencode", "opencode-go"])
-const FREE_ONLY_PROVIDERS = new Set(["opencode", "opencode-go"])
 
 // ── scoring weights ─────────────────────────────────────────────────────────
 // Mechanical work prizes speed and availability over raw capability. Context is
@@ -267,7 +271,7 @@ function freeModels(provider) {
 // The pool's ordinary rows stay free-only. This separate block records the
 // cheapest PAID opencode-go model so the writer can offer it as an explicit,
 // approval-gated last resort. Metric: blended input+output per 1M.
-export const RESERVE_PROVIDER = "opencode-go"
+export const RESERVE_PROVIDER = MANIFEST_RESERVE_PROVIDER
 export const MIN_RESERVE_CONTEXT = 100_000
 export function paidReserveCandidate(provider = RESERVE_PROVIDER, now = Date.now()) {
   let text
@@ -343,8 +347,7 @@ const keyFor = (provider) => auth[provider]?.key ?? auth.opencode?.key ?? null
 // The Zen gateways reject a request that does not name a session; the value does
 // not need to be a real opencode session, it only has to be present.
 const runSession = `score-${Date.now().toString(36)}`
-const sessionHeader = (provider) =>
-  provider === "opencode" || provider === "opencode-go" ? { "x-opencode-session": runSession } : {}
+const sessionHeader = (provider) => (SESSION_PROVIDERS.has(provider) ? { "x-opencode-session": runSession } : {})
 
 // ── probing ─────────────────────────────────────────────────────────────────
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -459,7 +462,7 @@ async function probeDirect(candidate, provider) {
         "Content-Type": "application/json",
         Authorization: `Bearer ${key}`,
         ...sessionHeader(provider),
-        ...(provider === "openrouter" ? { "HTTP-Referer": "https://opencode.ai", "X-Title": "LaCode score" } : {}),
+        ...(PROVIDER_HEADERS[provider] || {}),
       },
       body: JSON.stringify({
         model: candidate.apiId,

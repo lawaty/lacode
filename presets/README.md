@@ -175,5 +175,6 @@ nothing — but it cannot invent a provider, and it never writes a whitelist you
 did not already have: an absent one already allows every model the provider
 offers.
 
-Check what it did with the `pool_status` tool: it prints the resolved source,
-each slot with its weight and live load, and which slot the next spawn takes.
+Check what it did in the opencode log: the pool logs the resolved source,
+each bound slot with its model and weight, and each routed spawn. Pool inspection
+tools are not exposed to agents.

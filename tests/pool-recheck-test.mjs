@@ -879,6 +879,153 @@ const cooling = (id, dir, models, ms, reason = "quota") => {
   else process.env.LACODE_NOTIFY_DIR = prevNotifyDir
 }
 
+// --- a paid last-resort slot joins the proactive cooldown probe ---------------
+{
+  const dir = scratch()
+  const model = "opencode-go/paid-cooldown"
+  const models = { slots: [{ model, weight: 2, lastResort: true }] }
+  const s = pool.state({ id: "probe-paid-cooldown", dir, models })
+  pool.init(s, () => {})
+  pool.ensureSlots(s, () => {})
+  assert(s.slots.some((slot) => slot.lastResort && slot.model === model), "the probe fixture must contain a paid last-resort slot")
+  pool.recordStrike(s, model, "rate-limited", 10 * 60 * 1000)
+  assert(pool.readLimits(s).has(model), "the paid slot must be cooling before its cooldown probe")
+  const { provider, id: modelID } = pool.splitModel(model)
+  const stub = stubClient({ [model]: async () => ({ role: "assistant", providerID: provider, modelID }) })
+  const report = await probe.probeCooling(stub, { state: s, directory: "/tmp" })
+  assert(report.cleared.includes(model), `a cooling paid last-resort slot must be probed and re-admitted on an answer, got ${JSON.stringify(report)}`)
+  assert(limitFiles(dir).length === 0, "the paid cooldown file must be gone after an answering probe")
+}
+
+// --- automatic recheck probes paid last-resort only when enabled, budget headroom exists, and free/standby exhausted -
+{
+  const dir = scratch()
+  const free = "opencode-go/free-exhausted"
+  const paid = "opencode-go/paid-recheck"
+  const models = {
+    slots: [
+      { model: free, weight: 1 },
+      { model: paid, weight: 2, lastResort: true },
+    ],
+  }
+  const { provider, id: modelID } = pool.splitModel(paid)
+  const stub = stubClient({ [paid]: async () => ({ role: "assistant", providerID: provider, modelID }) })
+  const hooks = await AgentPool(
+    { client: { ...client, ...stub }, serverUrl: new URL("http://127.0.0.1:59999"), directory: "/tmp" },
+    { id: "recheck-paid-enabled", dir, models, probeMs: 0, watchMs: 0, paidReserve: 5 },
+  )
+  await hooks.config(shippedConfig())
+  const s = pool.state({ id: "recheck-paid-enabled", dir, models })
+  pool.init(s, () => {})
+  pool.ensureSlots(s, () => {})
+  // Exhaust free capacity so paid reserve would actually be eligible.
+  pool.recordStrike(s, free, "rate-limited", 10 * 60 * 1000)
+  pool.recordStrike(s, paid, "rate-limited", 10 * 60 * 1000)
+
+  const result = await hooks.tool.pool_recheck.execute({}, {})
+  assert(stub.calls.prompts.some((p) => p.model === paid), `automatic recheck should probe paid when enabled+headroom+free exhausted, got ${JSON.stringify(stub.calls.prompts)}`)
+  assert(stub.calls.prompts.some((p) => p.model === free), `automatic recheck should still probe cooling free slots, got ${JSON.stringify(stub.calls.prompts)}`)
+  assert(/cooldown cleared/.test(result.output), `result must report cleared cooldown, got: ${result.output}`)
+  assert(!pool.readLimits(s).has(paid), "an answering paid recheck must clear the paid cooldown")
+  await hooks.dispose?.()
+}
+
+// --- paidReserve: 0 keeps the automatic cooldown probe off paid slots (free unaffected) ---------
+{
+  const dir = scratch()
+  const free = "opencode-go/free-still-probed"
+  const paid = "opencode-go/paid-disabled-recheck"
+  const models = {
+    slots: [
+      { model: free, weight: 1 },
+      { model: paid, weight: 2, lastResort: true },
+    ],
+  }
+  const freeP = pool.splitModel(free)
+  const stub = stubClient({ [free]: async () => ({ role: "assistant", providerID: freeP.provider, modelID: freeP.id }) })
+  const hooks = await AgentPool(
+    { client: { ...client, ...stub }, serverUrl: new URL("http://127.0.0.1:59999"), directory: "/tmp" },
+    { id: "recheck-paid-disabled", dir, models, probeMs: 0, watchMs: 0, paidReserve: 0 },
+  )
+  await hooks.config(shippedConfig())
+  const s = pool.state({ id: "recheck-paid-disabled", dir, models })
+  pool.init(s, () => {})
+  pool.ensureSlots(s, () => {})
+  pool.recordStrike(s, free, "rate-limited", 10 * 60 * 1000)
+  pool.recordStrike(s, paid, "rate-limited", 10 * 60 * 1000)
+
+  const result = await hooks.tool.pool_recheck.execute({}, {})
+  assert(stub.calls.prompts.some((p) => p.model === free), `free cooling slot must still be probed when paid is disabled, got ${JSON.stringify(stub.calls.prompts)}`)
+  assert(!stub.calls.prompts.some((p) => p.model === paid), `disabled paid tier must not be probed, got ${JSON.stringify(stub.calls.prompts)}`)
+  assert(pool.readLimits(s).has(paid), "the paid cooldown must remain untouched while the paid tier is disabled")
+  assert(!pool.readLimits(s).has(free), "free cooldown should clear on answer")
+  assert(/cooldown cleared/.test(result.output), `free result should be reported, got: ${result.output}`)
+  await hooks.dispose?.()
+}
+
+// --- paidReserve enabled but budget exhausted keeps automatic probe off paid slots ---------
+{
+  const dir = scratch()
+  const free = "opencode-go/free-exhausted-budget"
+  const paid = "opencode-go/paid-budget-exhausted"
+  const models = {
+    slots: [
+      { model: free, weight: 1 },
+      { model: paid, weight: 2, lastResort: true },
+    ],
+  }
+  const freeP = pool.splitModel(free)
+  const stub = stubClient({ [free]: async () => ({ role: "assistant", providerID: freeP.provider, modelID: freeP.id }) })
+  // paidReserve 1¢ per slot, 1 paid slot => 1¢ budget; record 1¢ spent.
+  const hooks = await AgentPool(
+    { client: { ...client, ...stub }, serverUrl: new URL("http://127.0.0.1:59999"), directory: "/tmp" },
+    { id: "recheck-paid-budget", dir, models, probeMs: 0, watchMs: 0, paidReserve: 1 },
+  )
+  await hooks.config(shippedConfig())
+  const s = pool.state({ id: "recheck-paid-budget", dir, models })
+  pool.init(s, () => {})
+  pool.ensureSlots(s, () => {})
+  pool.recordPaidSpend(s, 1)
+  pool.recordStrike(s, free, "rate-limited", 10 * 60 * 1000)
+  pool.recordStrike(s, paid, "rate-limited", 10 * 60 * 1000)
+
+  const result = await hooks.tool.pool_recheck.execute({}, {})
+  assert(stub.calls.prompts.some((p) => p.model === free), `free cooling slot must still be probed when paid budget exhausted, got ${JSON.stringify(stub.calls.prompts)}`)
+  assert(!stub.calls.prompts.some((p) => p.model === paid), `paid slot must not be probed when budget exhausted, got ${JSON.stringify(stub.calls.prompts)}`)
+  assert(pool.readLimits(s).has(paid), "paid cooldown must remain when budget exhausted")
+  await hooks.dispose?.()
+}
+
+// --- paidReserve enabled with budget headroom but free slot routable: do not probe paid ---------
+{
+  const dir = scratch()
+  const free = "opencode-go/free-healthy"
+  const paid = "opencode-go/paid-not-needed"
+  const models = {
+    slots: [
+      { model: free, weight: 1 },
+      { model: paid, weight: 2, lastResort: true },
+    ],
+  }
+  const stub = stubClient({})
+  const hooks = await AgentPool(
+    { client: { ...client, ...stub }, serverUrl: new URL("http://127.0.0.1:59999"), directory: "/tmp" },
+    { id: "recheck-paid-not-exhausted", dir, models, probeMs: 0, watchMs: 0, paidReserve: 5 },
+  )
+  await hooks.config(shippedConfig())
+  const s = pool.state({ id: "recheck-paid-not-exhausted", dir, models })
+  pool.init(s, () => {})
+  pool.ensureSlots(s, () => {})
+  // Only paid is cooling; free is routable so reserve is not exhausted.
+  pool.recordStrike(s, paid, "rate-limited", 10 * 60 * 1000)
+
+  const result = await hooks.tool.pool_recheck.execute({}, {})
+  assert(/nothing cooling to probe/.test(result.title), `paid should not be auto-probed when free slot is routable, got ${result.title}`)
+  assert(stub.calls.prompts.length === 0, `no probe should be spent when only non-exhausted paid is cooling, got ${JSON.stringify(stub.calls.prompts)}`)
+  assert(pool.readLimits(s).has(paid), "paid cooldown must remain when reserve is not eligible")
+  await hooks.dispose?.()
+}
+
 for (const dir of made) rmSync(dir, { recursive: true, force: true })
 globalThis.fetch = realFetch
 if (failures === 0) console.log("\nALL POOL RECHECK CHECKS PASSED")

@@ -14,13 +14,13 @@ When you need to understand the codebase:
 2. Invoke @explore with specific, focused instructions (e.g. "read src/auth.ts", "grep for 'migration' in *.py files", "list the src/ directory")
 3. @explore will return its findings — you process them and plan accordingly
 
-which model runs the work. Do not try to choose one yourself.
+variant name and never choose a model. Just make the spawn; LaCode handles
+routing and recovery.
 
-explicitly asks for it.
-
-failures — do NOT fall back to reading or planning from your own inspection.
-Stop and ASK the user how to proceed; a failed spawn is not permission to
-investigate yourself.
+If a spawn is cancelled or fails, retry the same bare base once when the
+failure looks transient. If it keeps failing, report the error and continue
+with the rest of the plan. Never inspect the codebase yourself in place of a
+failed spawn.
 
 Repository context: before delegating investigation for a non-trivial task,
 tell the exploration agent to first check `.lacode/context/` in this project

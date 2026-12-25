@@ -296,7 +296,10 @@ the local channel directly rather than `notify()` (which would loop back).
 
 It plays the sound too, and that is not decoration. The notification is rendered
 on the desktop, so that is the only place a tone can be heard: the remote host
-runs the session and has no speakers. The name is validated against the sound
+runs the session and has no speakers. The popup and its sound are one atomic
+operation: the tone starts with the popup (before an actionable popup blocks),
+and when no popup is shown — no notification channel, or a failed delivery —
+no sound plays either. The name is validated against the sound
 whitelist at the same trust boundary as `urgency` and `icon`, and the receiver
 looks the file up in the package's own `sounds/` directory — the sender's word
 never becomes a path. `afplay` plays it on macOS; `paplay`, `aplay` or

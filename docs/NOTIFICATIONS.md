@@ -26,15 +26,19 @@ platform rendering can change independently:
   (`close()`), action buttons (returned as an action from `notify()`), and the
   declared `capabilities()`. The shared primitives live here too — `exec.ts`
   (the one process seam), `probe.ts`, `ids.ts`, `text.ts`, `sound.ts`,
-  `registry.ts` (selection), `doctor.ts` (reporting) and `types.ts` — with the
-  concrete adapters under `adapters/`: `freedesktop.ts`, `macos.ts`,
-  `windows-toast.ts` and `none.ts`.
+  `registry.ts` (selection), `deliver.ts` (the atomic notification interface),
+  `doctor.ts` (reporting) and `types.ts` — with the concrete adapters under
+  `adapters/`: `freedesktop.ts`, `macos.ts`, `windows-toast.ts` and `none.ts`.
 
-`sendLocal()` now dispatches through `selectAdapter()`: it handles a close
-request first, then asks the registry for the adapter, plays the sound (which
-runs even when the chosen adapter is `none`), and calls `adapter.notify()`.
-`localChannel()` uses the same registry, so `lacode doctor` reports the channel
-that would actually run rather than a second opinion.
+`deliverNotification()` in `deliver.ts` is the ONE interface that fires a
+notification: it selects the adapter, shows the popup, and plays its sound as
+one atomic operation. The sound only accompanies a popup that was actually
+shown — a `none` adapter (no channel) raises neither, and a failed popup stays
+silent. An actionable popup blocks until the user answers, so its chime starts
+with the popup rather than after the click. `sendLocal()` handles a close
+request first and then delegates to this interface. `localChannel()` uses the
+same registry, so `lacode doctor` reports the channel that would actually run
+rather than a second opinion.
 
 ## Platform matrix
 
@@ -43,7 +47,7 @@ that would actually run rather than a second opinion.
 | **Linux — freedesktop** (`notify-send`) | Yes — `Allow once`, `Always allow`, `Deny` | By correlation key (the recorded id is closed over D-Bus) | `--expire-time=0` asks the daemon not to auto-dismiss; actual persistence is daemon-dependent | `paplay` → `aplay` → `pw-play` | App name is `LaCode` (`--app-name=LaCode`). Capability caveats: GNOME banners may auto-dismiss regardless of the expiry flag, and Do Not Disturb behaviour is daemon-specific. `lacode doctor` reports capabilities; it never suppresses policy. |
 | **macOS — `osascript`** (preferred), `terminal-notifier` (fallback) | No | No close-by-key in v1 | Plain notice | `afplay` | Text is passed as `argv` to an `on run argv` handler, never spliced into AppleScript source. No action buttons; a permission answer is still given in the terminal. |
 | **Windows 10/11 — `powershell-toast`** | No | No — self-expiring, cannot be closed from this side | Self-expiring toast | `powershell-sound` (`System.Media.SoundPlayer`, `SystemSounds` fallback) | PowerShell 5.1 + WinRT toast. Non-actionable. The AUMID is PowerShell's own, so the sender shows **Windows PowerShell**. Title and body are written to a temp XML file and never appear in argv. `duration="long"` only for critical urgency. Focus Assist is respected automatically, but there is no read-back of whether the toast was shown. No new runtime dependencies. |
-| **`none`** | No | No | No channel | Sound may still play | A real, reachable state (headless machine, or `LACODE_NOTIFY_ADAPTER=none`); a send returns a non-throwing failure with an explanation. |
+| **`none`** | No | No | No channel | None — popup and sound are one operation | A real, reachable state (headless machine, or `LACODE_NOTIFY_ADAPTER=none`); both the popup and its sound are skipped, and a send returns a non-throwing failure with an explanation. |
 
 ## Selection and fallback
 
@@ -61,8 +65,8 @@ Probes check whether the binary is on `PATH`: `where <command>` on Windows,
 selection always returns something.
 
 `LACODE_NOTIFY_ADAPTER` overrides selection. Set it to an adapter id in the
-chain to force that adapter — including `none` to mute notifications while
-leaving sound and policy untouched. An unknown id warns on stderr and falls
+chain to force that adapter — including `none` to mute both the popup and its
+sound while leaving policy untouched. An unknown id warns on stderr and falls
 back to automatic selection.
 
 ## Doctor

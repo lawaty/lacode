@@ -273,13 +273,15 @@ test("[US-38] the ykb agent is a visible non-pooled primary build variant", () =
   assert.notEqual(ykb.temperature, undefined)
 })
 
-test("[US-38] the ykb agent cannot ask questions, but its basic/expert spawns are ask", () => {
+test("[US-38] the ykb agent cannot ask questions and may spawn only the pooled bases", () => {
   const ykb = buildAgentSet().ykb
   assert.ok(ykb)
   assert.equal(ykb.permission.question, "deny")
   assert.equal(hasAsk(ykb.permission.question), false)
-  assert.equal(ykb.permission.task.basic, "ask")
-  assert.equal(ykb.permission.task.expert, "ask")
+  assert.equal(ykb.permission.task["*"], "deny")
+  assert.equal(ykb.permission.task.explore, undefined, "explore* allows the bare base; no separate ask entry is needed")
+  assert.equal(ykb.permission.task.basic, undefined)
+  assert.equal(ykb.permission.task.expert, undefined)
 })
 
 test("[US-38] the ykb prompt tells it to decide and continue unattended", () => {

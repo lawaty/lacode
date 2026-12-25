@@ -40,7 +40,7 @@ import { closeCorrelationKey } from "../lib/notify-adapter/ids.ts"
 import { ACTION_WAIT_MS, NOTIFICATION_ACTIONS } from "../lib/notify-adapter/adapters/freedesktop.ts"
 import { selectAdapter } from "../lib/notify-adapter/registry.ts"
 import { describeNotify } from "../lib/notify-adapter/doctor.ts"
-import { playSound } from "../lib/notify-adapter/sound.ts"
+import { deliverNotification } from "../lib/notify-adapter/deliver.ts"
 import {
   normalizeIcon,
   normalizeSound,
@@ -291,7 +291,10 @@ export { NOTIFICATION_ACTIONS } from "../lib/notify-adapter/adapters/freedesktop
  * Deliver straight to the local desktop session. Never throws, never blocks
  * longer than the notifier timeout.
  *
- * Sound playback is fire-and-forget: it is detached and unref'd to outlive
+ * The popup and its sound are one operation, owned by the adapter layer's
+ * `deliverNotification()`: the sound fires with the popup that was actually
+ * shown, so a machine with no notification channel raises neither. Sound
+ * playback itself is fire-and-forget: it is detached and unref'd to outlive
  * the parent process, and failures (missing player, missing asset) are
  * silent and never affect the Result of the notification itself.
  *
@@ -310,11 +313,7 @@ export function sendLocal(request: NotifyRequest, platform: string = process.pla
     const closed = closeCorrelationKey(closing)
     return { ok: closed, detail: closed ? undefined : "a popup could not be closed", transport: "local" }
   }
-  const ctx = { platform: platform as NodeJS.Platform, env }
-  const { adapter } = selectAdapter(ctx)
-  // Sound stays before the notifier and plays even when the adapter is none.
-  playSound(normalizeSound(request.sound), platform)
-  const result = adapter.notify(request, ctx)
+  const result = deliverNotification(request, { platform: platform as NodeJS.Platform, env })
   return {
     ok: result.ok,
     detail: result.detail,

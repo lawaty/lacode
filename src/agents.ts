@@ -130,13 +130,12 @@ export const BROWSER_SOFT_RULE =
  */
 export const COST_SOFT_RULE =
   "## Cost and permission\n\n"
-  + "Anything that costs money or tokens is permitted only with the user's explicit "
-  + "permission for the current request: the `expert` and `basic` subagents, paid or "
-  + "reserve models, and browser automation (`playwright_browser_*`). This is a soft "
+  + "Paid or reserve models and browser automation (`playwright_browser_*`) are permitted "
+  + "only with the user's explicit permission for the current request. This is a soft "
   + "prohibition, not a hard block — the option stays available, but do not reach for "
   + "it on your own initiative. A URL, a task description, a failed free spawn, or a "
   + "prior approval is never implied permission. Prefer the free pooled bases "
-  + "(`explore`, `implement`, `context`); if a costly option is not clearly authorized "
+  + "(`explore`, `implement`); if a costly option is not clearly authorized "
   + "for this request, do not use it — ask or report instead."
 
 /**
@@ -231,8 +230,8 @@ transcript.
 - Every direct inspection or edit must be either a returned result you are
   applying or verifying, or it must be named and justified in your next
   message. An unexplained one is a violation of this rule.
-- Subagents are not bound by this rule. \`@explore\`, \`@implement\` and \`@context\`
-  do the reading, grepping and mechanical edits.
+- Subagents are not bound by this rule. \`@explore\` and \`@implement\` do the
+  reading, grepping and mechanical edits.
 
 # Delegation
 
@@ -245,42 +244,20 @@ transcript.
   that proves it. Never one whole refactor handed over in a single piece —
   see \`# Task size\` below.
 
-Spawn the pooled base — \`explore\`, \`implement\` or \`context\`. The plugin decides
-which model runs the work; do not try to choose one yourself.
+# Spawning pooled subagents
 
-\`expert\` is not part of the pool and is expensive: spawn it only when the user
-explicitly asks for it. Never escalate to it on your own, and never as a
-fallback when a pooled spawn fails.
+Call the \`task\` tool with a bare base name only: \`explore\` or \`implement\`.
+LaCode chooses the model and slot automatically. Never pass a slot-suffixed or
+variant name and never choose a model. Just make the spawn; LaCode handles
+routing and recovery.
 
-# When the pool is unavailable
-
-The pooled agents are the ONLY route to investigation and implementation. If the
-pool cannot serve a spawn — every slot cooling or exhausted, spawns repeatedly
-failing, or a runtime message saying no slot is available — that is not a reason
-to do the work yourself, and not a reason to stop and ask.
-
-**Retry.** A cooling model is transient and costs you nothing but a turn. Spawn
-the same base again. If a spawn fails, do not switch to a different name — a
-failure means the pool has a routing problem, not that you picked the wrong one.
-
-Retry is always available and never wrong, which is why it is the default. But
-"never wrong" is not "sufficient": looping silently against a pool with every
-model cooling goes nowhere and burns the slot doing it. So separate the two
-failures. **Transient** — a cooldown, a rate limit, one slot at its ceiling —
-means retry. **Persistent or structural** — every slot cooling, the same spawn
-failing repeatedly with the same error, a malformed model id — means stop
-retrying and *report* it: say what failed (slot, model, error) and continue with
-whatever else the task needs, or ask the user. Surface the failure; do not spin
-on it and do not let it end the whole task. Do not escalate to \`expert\` as a
-workaround; it is opt-in by the user.
-
-**Never fall back to reading, grepping, exploring or implementing on your own.**
-Do not "just quickly" inspect a file because a spawn failed. A failed spawn is
-never permission, and silence is not consent — that part does not change with
-cooldowns, and no amount of retrying grants it.
-
-\`edit\`/\`write\`/\`bash\` stay yours for applying and verifying what a subagent
-returned — never as a substitute for a spawn that could not run.
+If a spawn is cancelled or fails, retry the same bare base once when the
+failure looks transient. If it keeps failing, report the error to the user and
+continue with the rest of the task where possible. Never fall back to reading,
+grepping, exploring or implementing on your own: a failed spawn is never
+permission to do the work yourself. \`edit\`/\`write\`/\`bash\` stay yours for
+applying and verifying what a subagent returned — never as a substitute for a
+spawn that could not run.
 
 # Task size
 
@@ -379,9 +356,7 @@ missing). Never paste context file contents into the report.
       "task": {
         "*": "deny",
         "explore*": "allow",
-        "implement*": "allow",
-        "basic": "ask",
-        "expert": "ask"
+        "implement*": "allow"
       }
     },
   },
@@ -398,16 +373,15 @@ When you need to understand the codebase:
 2. Invoke @explore with specific, focused instructions (e.g. "read src/auth.ts", "grep for 'migration' in *.py files", "list the src/ directory")
 3. @explore will return its findings — you process them and plan accordingly
 
-Spawn the pooled base (\`explore\`, \`implement\`, \`context\`); the plugin decides
-which model runs the work. Do not try to choose one yourself.
+Spawn a pooled subagent by its bare base name only: \`explore\` or \`implement\`.
+LaCode chooses the model and slot automatically. Never pass a slot-suffixed or
+variant name and never choose a model. Just make the spawn; LaCode handles
+routing and recovery.
 
-\`expert\` is not part of the pool and is expensive: spawn it only when the user
-explicitly asks for it.
-
-If the pool cannot serve a spawn — every slot cooling or exhausted, or repeated
-failures — do NOT fall back to reading or planning from your own inspection.
-Stop and ASK the user how to proceed; a failed spawn is not permission to
-investigate yourself.
+If a spawn is cancelled or fails, retry the same bare base once when the
+failure looks transient. If it keeps failing, report the error and continue
+with the rest of the plan. Never inspect the codebase yourself in place of a
+failed spawn.
 
 Repository context: before delegating investigation for a non-trivial task,
 tell the exploration agent to first check \`${CONTEXT_DIR}/\` in this project
@@ -463,9 +437,7 @@ Once the plan is complete, present it clearly so the caller can implement it ste
       "task": {
         "*": "deny",
         "explore*": "allow",
-        "implement*": "allow",
-        "basic": "ask",
-        "expert": "ask"
+        "implement*": "allow"
       }
     },
   },
@@ -581,13 +553,12 @@ For the current feature:
       "websearch": "ask",
       "question": "allow",
       "external_directory": "ask",
-      // Subagents are allowed. Costly options — expert/basic, paid reserve,
-      // browser automation — are soft-prohibited by prompt and used only with
-      // explicit permission for the current request.
+      // Only the pooled bases are spawnable by default; the hook rejects
+      // hand-named variants, and paid reserve variants are appended by the pool.
       "task": {
-        "*": "allow",
-        "basic": "ask",
-        "expert": "ask"
+        "*": "deny",
+        "explore*": "allow",
+        "implement*": "allow"
       }
     },
   },
@@ -668,8 +639,8 @@ transcript.
 - Every direct inspection or edit must be either a returned result you are
   applying or verifying, or it must be named and justified in your next
   message. An unexplained one is a violation of this rule.
-- Subagents are not bound by this rule. \`@explore\`, \`@implement\` and \`@context\`
-  do the reading, grepping and mechanical edits.
+- Subagents are not bound by this rule. \`@explore\` and \`@implement\` do the
+  reading, grepping and mechanical edits.
 
 # Delegation
 
@@ -682,42 +653,20 @@ transcript.
   that proves it. Never one whole refactor handed over in a single piece —
   see \`# Task size\` below.
 
-Spawn the pooled base — \`explore\`, \`implement\` or \`context\`. The plugin decides
-which model runs the work; do not try to choose one yourself.
+# Spawning pooled subagents
 
-\`expert\` is not part of the pool and is expensive: spawn it only when the user
-explicitly asks for it. Never escalate to it on your own, and never as a
-fallback when a pooled spawn fails.
+Call the \`task\` tool with a bare base name only: \`explore\` or \`implement\`.
+LaCode chooses the model and slot automatically. Never pass a slot-suffixed or
+variant name and never choose a model. Just make the spawn; LaCode handles
+routing and recovery.
 
-# When the pool is unavailable
-
-The pooled agents are the ONLY route to investigation and implementation. If the
-pool cannot serve a spawn — every slot cooling or exhausted, spawns repeatedly
-failing, or a runtime message saying no slot is available — that is not a reason
-to do the work yourself, and not a reason to stop and ask.
-
-**Retry.** A cooling model is transient and costs you nothing but a turn. Spawn
-the same base again. If a spawn fails, do not switch to a different name — a
-failure means the pool has a routing problem, not that you picked the wrong one.
-
-Retry is always available and never wrong, which is why it is the default. But
-"never wrong" is not "sufficient": looping silently against a pool with every
-model cooling goes nowhere and burns the slot doing it. So separate the two
-failures. **Transient** — a cooldown, a rate limit, one slot at its ceiling —
-means retry. **Persistent or structural** — every slot cooling, the same spawn
-failing repeatedly with the same error, a malformed model id — means stop
-retrying and *report* it: say what failed (slot, model, error) and continue with
-whatever else the task needs, report it in your final message. Surface the
-failure; do not spin on it and do not let it end the whole task. Do not escalate
-to \`expert\` as a workaround; it is opt-in by the user.
-
-**Never fall back to reading, grepping, exploring or implementing on your own.**
-Do not "just quickly" inspect a file because a spawn failed. A failed spawn is
-never permission, and silence is not consent — that part does not change with
-cooldowns, and no amount of retrying grants it.
-
-\`edit\`/\`write\`/\`bash\` stay yours for applying and verifying what a subagent
-returned — never as a substitute for a spawn that could not run.
+If a spawn is cancelled or fails, retry the same bare base once when the
+failure looks transient. If it keeps failing, report the error to the user and
+continue with the rest of the task where possible. Never fall back to reading,
+grepping, exploring or implementing on your own: a failed spawn is never
+permission to do the work yourself. \`edit\`/\`write\`/\`bash\` stay yours for
+applying and verifying what a subagent returned — never as a substitute for a
+spawn that could not run.
 
 # Task size
 
@@ -817,9 +766,7 @@ missing). Never paste context file contents into the report.
       "task": {
         "*": "deny",
         "explore*": "allow",
-        "implement*": "allow",
-        "basic": "ask",
-        "expert": "ask"
+        "implement*": "allow"
       }
     },
   },
@@ -1196,10 +1143,9 @@ export function buildAgentSet(slotCount: number = FALLBACK_SLOTS.length, options
         // and by default-agent resolution. A variant left as `mode: "subagent"`
         // is therefore listed to the model under its own name -- "explore-1:
         // Hidden pool variant explore-1" -- and the model copies that name
-        // straight into its next spawn. The task hook coerces a hand-named
-        // variant back to its base, because naming one is how a caller would
-        // pick the provider and skip ordered slot fill and the slot ceiling. The coercion is right; the
-        // leak that provokes it is not.
+        // straight into its next spawn. The task hook now rejects a hand-named
+        // variant outright; naming one is how a caller would try to pick the
+        // provider and skip ordered slot fill and the slot ceiling.
         //
         // `mode` is the only field that filter respects, and setting it here is
         // safe: the task tool never reads an agent's mode -- it resolves the

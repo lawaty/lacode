@@ -64,20 +64,12 @@ const assert = (cond, msg) => {
   assert(template.includes("omniroute"), "template must include omniroute allowlist trap")
 }
 
-// --- /pool-recheck: the manual trigger for the probe tool ---
+// --- /pool-recheck is gone: pool checks are not spawner commands ---
 {
-  assert(COMMANDS["pool-recheck"], "COMMANDS['pool-recheck'] must exist")
+  assert(!COMMANDS["pool-recheck"], "the removed /pool-recheck command must not be injected")
   const cfg = { agent: {}, command: {} }
   applyCommands(cfg)
-  const def = cfg.command["pool-recheck"]
-  assert(def, "the recheck command must be injected")
-  assert(def.agent === undefined, `it must run inline, not borrow a pool slot, got agent: ${def.agent}`)
-  assert(def.subtask === undefined, `it must not spawn a subagent, got subtask: ${def.subtask}`)
-  assert(/\$ARGUMENTS/.test(def.template), "it must accept an optional model list")
-  assert(/pool_recheck/.test(def.template), "it must name the tool it calls")
-  assert(/models/.test(def.template), "it must say the arguments become the tool's models filter")
-  assert(/change nothing/i.test(def.template), "it must report, not edit the pool")
-  assert(/currently cooling/i.test(def.template), "it must state the no-argument meaning")
+  assert(!cfg.command["pool-recheck"], "the removed /pool-recheck command must not be added to config")
 }
 
 // --- refusal to clobber ---

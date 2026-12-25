@@ -1190,7 +1190,7 @@ const withStubsAwaited = async (names, fn) => {
   const previous = process.env.PATH
   process.env.PATH = bin
   try {
-    await fn({ argv: argvOf, waitFor })
+    await fn({ bin, argv: argvOf, waitFor })
   } finally {
     if (previous === undefined) delete process.env.PATH
     else process.env.PATH = previous
@@ -1230,22 +1230,40 @@ test("[US-29] a sound name off the whitelist plays nothing and is never a path",
   })
 })
 
-test("[US-29] the sound still plays on a desktop with no notification channel at all", async () => {
-  // No notifier stub is installed, so localChannel reports "none" and sendLocal
-  // takes its early return. That desktop is precisely where the tone is the only
-  // alert there is, so the sound must not be skipped along with the popup.
-  await withStubsAwaited(PLAYERS, async ({ argv, waitFor }) => {
+test("[US-29] a desktop with no notification channel raises neither a popup nor a sound", async () => {
+  // No notifier stub is installed, so localChannel reports "none" and the
+  // adapter layer raises nothing at all. Showing the popup and playing the sound
+  // are ONE operation: a tone without a popup is the decoupling this design
+  // removes.
+  await withStubsAwaited(PLAYERS, async ({ argv }) => {
     assert.equal(localChannel(), "none", "this case is only meaningful with no notifier installed")
 
     const channel = soundChannel()
     assert.notEqual(channel, "none")
 
     const result = sendLocal({ title: "opencode", message: "Task finished", sound: "error" })
-    const played = await waitFor(channel)
+    await settle(100)
 
-    assert.equal(result.ok, false, "the popup is still reported as undelivered -- the sound does not fake a success")
-    assert.equal(played.length, 1, `the sound must still play: ${JSON.stringify(played)}`)
-    assert.match(played[0], /sounds[/\\]error\.wav$/)
+    assert.equal(result.ok, false, "the popup is still reported as undelivered")
+    assert.deepEqual(argv(channel), [], `no popup means no sound: ${JSON.stringify(argv(channel))}`)
+  })
+})
+
+test("[US-29] a popup that fails to show does not play the sound either", async () => {
+  // The notifier is installed but returns non-zero: the popup was not shown, so
+  // the atomic operation raises no tone.
+  await withStubsAwaited([...PLAYERS, "notify-send"], async ({ bin, argv }) => {
+    writeFileSync(join(bin, "notify-send"), "#!/bin/sh\nexit 1\n")
+    chmodSync(join(bin, "notify-send"), 0o755)
+
+    const channel = soundChannel()
+    assert.notEqual(channel, "none")
+
+    const result = sendLocal({ title: "opencode", message: "Task finished", sound: "done" })
+    await settle(100)
+
+    assert.equal(result.ok, false, "the failed popup stays a failed delivery")
+    assert.deepEqual(argv(channel), [], `a popup that never showed must not play a sound: ${JSON.stringify(argv(channel))}`)
   })
 })
 

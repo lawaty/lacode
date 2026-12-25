@@ -9,6 +9,16 @@ commit as the changelog entry it describes.
 
 ## [Unreleased]
 
+### Added
+
+- TUI: configurable accordion sidebar managed by the LaCode TUI plugin (`~/.config/lacode/sidebar.json`, overridable via `LACODE_SIDEBAR_CONFIG` / `sidebar` / `sidebarConfig`; `sidebar:false` hides content). Sections (context, review-steps, todo, files, review-files, timeline, mcp, lsp, pool-slots) support order/`enabled`/`open`, aliases, and legacy `timeline`/`reviewFiles` hide flags; built-in OpenCode sidebar content panels are deactivated for the session while `plugin_enabled` is restored. Adds Review steps (primary `review` sessions only) and Pool slots (shared pool state) sections.
+
+### Changed
+
+- Pool: paid last-resort slots now join the proactive cooldown probe when `paidReserve` is enabled, so a provider-stated multi-day cooldown can clear early instead of blocking the paid tier until its recorded reset; with `paidReserve: 0`, the automatic probe still skips paid slots and spends nothing.
+- Pool spawner interface: agents are no longer given `pool_status` or `pool_recheck` tools (and `/pool-recheck` is removed); only bare `explore` and `implement` spawns are exposed, default spawner permissions no longer allow `basic`/`expert`, and hand-named slot/paid variants are rejected rather than coerced. Slot variant names are scrubbed from system prompts, outgoing message history, task results, and pause records. Spawner prompts now simply say to call the bare base and let LaCode route/recover; `/lacode-doctor` no longer calls `pool_status`.
+- Pause shortcut: `alt+p` is now registered in an unmoded global TUI keymap layer so it works from every focused view, including subagent views with no prompt input (there is no `/pause` prompt command). Root/subagent pause now also discovers busy descendants via live session status/children, so an orphaned child whose parent task part is no longer marked running is stopped too; added `tests/tui-pause-test.mjs`.
+
 ## [3.0.0-beta.6] — pool preflight fail-closed, true pause causes, and review staging (2026-12-24)
 
 ### Changed

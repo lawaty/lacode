@@ -83,56 +83,44 @@ const listedTo = (cfg, callerName) =>
     .filter(([name]) => taskAction(cfg.agent?.[callerName], name) !== "deny")
     .map(([name]) => name)
 
-test("[US-5] a hand-named slot variant is coerced to its base and routed by the pool", async () => {
+test("[US-5] a hand-named slot variant is rejected, never routed or claimed", async () => {
   const t = await boot("gate-coerce")
   const cases = [
     ["explore-1", "explore"],
     ["explore-2", "explore"],
     ["implement-1", "implement"],
-    ["context-2", "context"],
+    ["explore-paid", "explore"],
+    ["implement-paid2", "implement"],
+    ["explore-0", "explore"],
+    ["context-2", '"explore" or "implement"'],
   ]
   for (const [variant, base] of cases) {
     const callID = `c-${variant}`
     const r = await t.trySpawn(variant, callID)
-    assert.equal(r.ok, true, `${variant} must be coerced, not thrown: ${r.message ?? ""}`)
-    assert.match(
-      r.agent,
-      new RegExp(`^${base}-[1-${POOL.slots.length}]$`),
-      `${variant} must be routed to a real ${base} slot, got ${r.agent}`,
-    )
-    assert.ok(t.cfg.agent?.[r.agent], `${r.agent} must exist in the config, so it is a real pool slot`)
-    // The routed slot is bound to a declared pool model, not left as the
-    // hand-named variant.
-    assert.ok(
-      ["gate/a", "gate/b"].includes(t.cfg.agent[r.agent].model),
-      `${r.agent} must be bound to a declared pool model, got ${t.cfg.agent[r.agent].model}`,
-    )
-    // Exactly one claim, for the base, on a real slot.
-    const claim = t.claim(callID)
-    assert.ok(claim, `${variant}: the routed spawn must take a claim`)
-    assert.equal(claim.v, base, `${variant}: the claim must be for the base "${base}", not "${claim.v}"`)
-    assert.ok(
-      Number.isInteger(claim.k) && claim.k >= 1 && claim.k <= POOL.slots.length,
-      `${variant}: claim slot ${claim.k} is not a valid pool slot`,
-    )
+    assert.equal(r.ok, false, `${variant} must be rejected, not routed: ${r.agent ?? ""}`)
+    assert.match(r.message, /bare base name/, `${variant}: rejection must state the bare-name rule: ${r.message}`)
+    assert.ok(r.message.includes(base), `${variant}: rejection must point at ${base}: ${r.message}`)
+    assert.ok(!r.message.includes(variant), `${variant}: rejection must not echo the variant: ${r.message}`)
+    assert.equal(t.claim(callID), undefined, `${variant}: a rejected spawn must not take a claim`)
   }
-  assert.equal(t.state.own.size, cases.length, `one claim per routed spawn, got ${t.state.own.size}`)
+  assert.equal(t.state.own.size, 0, `rejected variants must leave no claims, got ${t.state.own.size}`)
   await t.hooks.dispose()
 })
 
-test("[US-5] repeating a hand-named variant fills slots in order", async () => {
+test("[US-5] rejecting hand-named variants does not disturb bare-base ordered fill", async () => {
   const t = await boot("gate-order")
+  for (let i = 1; i <= 3; i++) {
+    const rejected = await t.trySpawn("explore-1", `rej${i}`)
+    assert.equal(rejected.ok, false, "a hand-named variant must be rejected")
+  }
   const routed = []
   for (let i = 1; i <= 5; i++) {
-    const r = await t.trySpawn("explore-1", `rr${i}`)
-    assert.equal(r.ok, true, `a coerced spawn must route: ${r.message ?? ""}`)
+    const r = await t.trySpawn("explore", `rr${i}`)
+    assert.equal(r.ok, true, `a bare-base spawn must route: ${r.message ?? ""}`)
     routed.push(r.agent)
   }
-  // Weights 3 and 2 make pass 1 fill slot 1 to 3 and slot 2 to 2. Naming the
-  // same variant five times must still follow that ordered fill instead of
-  // pinning one provider.
+  // Weights 3 and 2 make pass 1 fill slot 1 to 3 and slot 2 to 2.
   assert.deepEqual(routed, ["explore-1", "explore-1", "explore-1", "explore-2", "explore-2"], `got ${routed}`)
-  assert.equal(new Set(routed).size, 2, `a hand-named variant must not pin one slot: ${routed}`)
   const claims = routed.map((_, i) => t.claim(`rr${i + 1}`))
   assert.deepEqual(claims.map((claim) => claim.v), Array(5).fill("explore"), "every claim must be for the bare base")
   assert.deepEqual(claims.map((claim) => claim.k), [1, 1, 1, 2, 2], "the claims must follow the ordered fill's slots")
@@ -159,7 +147,7 @@ test("[US-5] an agent that merely looks like a variant is left alone", async () 
   const t = await boot("gate-lookalikes")
   // The coercion must match the pool's OWN variant naming, not any name with a
   // trailing number. `explorex`, `task-3` and `context-manager` are not variants.
-  for (const name of ["explorex", "task-3", "context-manager", "explore-0", "expert-1"]) {
+  for (const name of ["explorex", "task-3", "context-manager", "expert-1"]) {
     const r = await t.trySpawn(name, `l-${name}`)
     assert.equal(r.ok, true, `${name} is not a slot variant and must pass through, got: ${r.message ?? ""}`)
     assert.equal(r.agent, name, `${name} must be left exactly as asked`)
@@ -167,23 +155,20 @@ test("[US-5] an agent that merely looks like a variant is left alone", async () 
   await t.hooks.dispose()
 })
 
-test("[US-5] the coercion is logged with the base, and never with the variant", async () => {
+test("[US-5] rejecting variants never logs or repeats the slot-numbered name", async () => {
   const t = await boot("gate-logged")
   const cases = [
     ["explore-1", "explore"],
     ["implement-3", "implement"],
-    ["context-2", "context"],
+    ["context-2", '"explore" or "implement"'],
   ]
-  for (const [variant] of cases) await t.trySpawn(variant, `log-${variant}`)
-  const rewrites = t.lines.filter(
-    (line) => line.level === "warn" && /rewrote a hand-named pool slot/.test(line.message),
-  )
-  assert.equal(rewrites.length, cases.length, `one coercion warning per spawn, got:\n${t.text()}`)
+  for (const [variant] of cases) {
+    const r = await t.trySpawn(variant, `log-${variant}`)
+    assert.equal(r.ok, false, `${variant} must be rejected`)
+    assert.ok(!r.message.includes(variant), `${variant}: error must not repeat the variant: ${r.message}`)
+  }
   const log = JSON.stringify(t.lines)
-  for (const [variant, base] of cases) {
-    const line = rewrites.find((entry) => entry.extra?.base === base)
-    assert.ok(line, `the coercion must name the base "${base}", got:\n${t.text()}`)
-    assert.ok(!line.message.includes(variant), `the warning message must not repeat "${variant}": ${line.message}`)
+  for (const [variant] of cases) {
     assert.ok(!log.includes(variant), `the captured log must not carry "${variant}", got:\n${log}`)
   }
   await t.hooks.dispose()
@@ -212,6 +197,11 @@ test("[US-5] a slot variant is not in the agent list the model is shown, and the
   for (const base of ["explore", "implement"]) {
     assert.ok(listed.includes(base), `${base} must stay in the agent list the model is shown`)
   }
+  assert.deepEqual(
+    listed.filter((name) => !/^(instructions|basic|expert)$/.test(name)),
+    ["explore", "implement"],
+    `the spawner must be shown only the two bare pooled bases, got ${listed.join(", ")}`,
+  )
   // And the variant must stay hidden as well: `mode` alone would put it in the
   // TUI's primary picker and the @-mention list.
   for (const variant of variants) {

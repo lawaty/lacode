@@ -218,6 +218,7 @@ The paid tier sits after the standby block in the one ordered list; it is consul
 - [ ] Given a budget of 5¢ per slot and two paid slots (10¢/h), When the accumulated spend reaches 10¢ in the rolling hour, Then the next paid spawn is refused until the window rolls over.
 - [ ] Given a paid session's token usage and the model's per-1M price, When it completes, Then its cost in cents is added to the rolling spend.
 - [ ] Given the rolling hour elapses, When the spend is read again, Then the budget is reset.
+- [ ] Given `paidReserve` is enabled and a paid last-resort slot is cooling within its final 15 minutes, When the proactive cooldown probe runs, Then the paid slot is probed and re-admitted if it answers; given `paidReserve` is `0`, Then the automatic probe skips paid slots.
 
 ### US-39: The pool refresh completes, retries what failed, and never starves
 **As a** user relying on the scored pool, **I want** the refresh to finish even when the machine reboots, **so that** the pool is never stranded on stale scores and a transient provider failure does not erase a model I was using.
@@ -255,7 +256,7 @@ A refresh once replaced a healthy ten-slot pool with a two-slot scan because not
 ### US-41: The pool keeps its structure through any outage and shows its state
 **As a** user relying on the pool, **I want** members to be benched in place instead of deleted, recovery to be cheap, and the slot states visible, **so that** no outage can shrink the pool, no recovery takes longer than minutes, and I can see what each slot is doing.
 
-Selection retains current members unless the run proved them hard-dead (gone, credential, agreement, credit); a healthy-but-capped model is still decided by the caps. The refresh writes a flat `scan-kept` cooling record for every kept-but-transiently-failed member — the runtime already honours it and re-admits the model on the first answering probe — and clears stale benches for members that answered. The status page is a hint only: sick providers probe last, nothing is ever skipped or benched because of it. Degraded retries run a canary over the current members first and scan fully only when one stops answering. `pool_status` shows each cooling slot's absolute expiry, the structural verdict, the last refresh age, and the status hint.
+Selection retains current members unless the run proved them hard-dead (gone, credential, agreement, credit); a healthy-but-capped model is still decided by the caps. The refresh writes a flat `scan-kept` cooling record for every kept-but-transiently-failed member — the runtime already honours it and re-admits the model on the first answering probe — and clears stale benches for members that answered. The status page is a hint only: sick providers probe last, nothing is ever skipped or benched because of it. Degraded retries run a canary over the current members first and scan fully only when one stops answering. The internal pool status view shows each cooling slot's absolute expiry, the structural verdict, the last refresh age, and the status hint.
 
 **Story ID(s) for tests:** US-41
 **Acceptance criteria:**
@@ -266,7 +267,7 @@ Selection retains current members unless the run proved them hard-dead (gone, cr
 - [ ] Given a scan-kept bench, When any probe watches the model answer, Then it is re-admitted without waiting out the window.
 - [ ] Given a degraded page, When the refresh runs, Then sick providers only probe last; nothing is skipped or benched because of the page.
 - [ ] Given a degraded retry, When it runs, Then it probes only the current members first and scans fully only when one stops answering.
-- [ ] Given cooling slots, When `pool_status` renders, Then each shows its absolute expiry, plus the structural verdict, last refresh age, and status hint.
+- [ ] Given cooling slots, When the internal pool status view renders, Then each shows its absolute expiry, plus the structural verdict, last refresh age, and status hint.
 
 ### US-53: Reactive refreshes reuse recent scores instead of re-scanning
 **As a** user whose pool is mostly cooling, **I want** reactive refreshes to reuse a recent scan rather than re-probe the whole catalogue, **so that** recovery does not burn minutes and requests on an expensive scan that cannot find anything new.
@@ -315,7 +316,7 @@ The full catalogue scan is the expensive part of a refresh. Recovery speed comes
 
 **Story ID(s) for tests:** US-10
 **Acceptance criteria:**
-- [ ] Given a claim is reaped, When the reaper reports, Then the log names the reaped session and the reason (`hung` on silence, `stalled` on no meaningful progress, or `overran` at the ceiling), and `pool_status` counts each tier using the same rule.
+- [ ] Given a claim is reaped, When the reaper reports, Then the log names the reaped session and the reason (`hung` on silence, `stalled` on no meaningful progress, or `overran` at the ceiling), and the internal pool status view counts each tier using the same rule.
 - [ ] Given the reaper is armed, When it starts, Then a single greppable line records that it is armed and on what interval.
 - [ ] Given a reaper sweep fails internally, When the sweep is reported, Then the failure is reported through the app log and never thrown out of the hook.
 
@@ -382,7 +383,7 @@ The full catalogue scan is the expensive part of a refresh. Recovery speed comes
 - [ ] Given any of the four outcomes, When its notification is delivered, Then it carries that outcome's own sound name — `done`, `question`, `permission` or `error` — and no two share one, so the four are distinguishable by ear alone.
 - [ ] Given a notification raised on a remote host, When it reaches the desktop, Then the sound plays where the notification is delivered and never on the opencode host, because a headless host has no speakers for you to hear.
 - [ ] Given no sound player is installed, or the player cannot start, When the notification is delivered, Then the notification is delivered unchanged and only the sound is skipped, because a missing audio tool must never cost you the alert itself.
-- [ ] Given a machine with no notification channel at all, When a notification is raised, Then its sound still plays, because on such a desktop the tone is the only alert there is.
+- [ ] Given a notification is raised, When its popup is shown, Then its sound starts as part of the same operation — with the popup, not after the user answers an actionable prompt — and when no popup is shown (no channel, or the popup fails) no sound plays, because the popup and its sound are one atomic operation.
 - [ ] Given the plugin option `sound` is `false`, or `LACODE_SOUND` is `0`, `false`, `off` or `no`, When a notification is delivered, Then its sound is `none`; when both are set the environment wins over the option, and any other value — a typo included — leaves sound on, because a misspelt variable must not be how you get silence.
 - [ ] Given a sound name that is not one of `none`, `done`, `question`, `permission` or `error`, When it arrives, Then it is treated as `none` and never becomes a path or a command, because the hop carries data only (see US-18).
 
@@ -713,12 +714,12 @@ Permission prompts are the main thing that breaks a long autonomous run, but not
 ### US-38: The ykb agent runs unattended without asking
 **As a** user who wants a task to run while I am away, **I want** a `ykb` primary agent that never asks questions and proceeds with its own judgement, **so that** unattended work completes or reports blockers instead of waiting for me.
 
-YKB is now a per-session primary agent rather than a global mode. It is a visible, non-pooled `build` variant with `question: "deny"`, so it never asks the user questions; its `basic`/`expert` spawns are `ask` on all primaries, so those costly subagents still require explicit approval. Its prompt tells it to decide, keep going to completion, and report judgement calls and unverified work.
+YKB is now a per-session primary agent rather than a global mode. It is a visible, non-pooled `build` variant with `question: "deny"`, so it never asks the user questions; like every spawner it may spawn only the bare pooled bases (`explore`/`implement`). Its prompt tells it to decide, keep going to completion, and report judgement calls and unverified work.
 
 **Story ID(s) for tests:** US-38
 **Acceptance criteria:**
 - [ ] Given the injected agent set, Then a visible non-pooled primary `ykb` exists, a `build` variant with `mode: "primary"`, description, prompt, permission and temperature.
-- [ ] Given the `ykb` permission block, Then `question` is `deny` (so it cannot ask the user questions), while `task.basic` and `task.expert` are `"ask"` (the new task gates on all primaries).
+- [ ] Given the `ykb` permission block, Then `question` is `deny` (so it cannot ask the user questions), and `task` allows only the pooled bases (`"*": "deny"`, `explore*`/`implement*` allowed).
 - [ ] Given the `ykb` prompt, Then it tells the agent to never ask/wait, to make the call it judges best, to keep going to completion, and to report judgement calls and unverified work; the description mentions unattended runs.
 - [ ] Given the old global mode, Then the `ykb` plugin option, `/ykb` command, question auto-answer handler and YKB instruction injection are gone, and docs no longer advertise `/ykb` as a command.
 
@@ -802,7 +803,7 @@ The time box is advisory guidance, not enforcement: the hard bounds are the stal
 - [ ] Given staged and unstaged files, When the agent reports approval, Then it reads the index and reports staged files as approved and everything else as not approved, it does not ask whether pre-staged files count as approved, and it does not stage without explicit user request/approval.
 - [ ] Given an active review, When the agent responds, Then it automatically updates the session todo list with the current plan and ends the response with a single `Next step:` line.
 - [ ] Given the `review` agent's `bash` permission, When it is inspected, Then the table allows only the listed read-only commands and asks for `git add` (soft-prohibited; staging happens only with explicit user approval); it asks for other commands including commit/push/reset/checkout/stash/clean and unlisted commands (including `git diff > f`, `git diff --output=f`, `sort -o f`, `uniq a b`); the prompt's `comm`/`printf` coverage check is allowed (neither denied nor asked).
-- [ ] Given the `review` agent's `task` permission, When it is inspected, Then it allows spawning subagents but gates `basic` and `expert` with `ask` (`{ "*": "allow", basic: "ask", expert: "ask" }`, kept as an object so the paid-reserve variants can be appended); the paid reserve appends `<base>-paid`/`<base>-paid2` with `allow` (it is cash-budget-gated, not dialog-gated), while costly subagents (`expert`/`basic`) require explicit approval (`ask`).
+- [ ] Given the `review` agent's `task` permission, When it is inspected, Then it allows only pooled bases (`"*": "deny"`, `explore*`/`implement*` allowed; internal paid variants are appended as `allow` by the pool because they are cash-budget-gated).
 - [ ] Given the full shipped agent set including `review`, When `verifyWriterRule` runs for any project root, Then no agent is a second writer.
 - [ ] Given the user tells the agent to stage, When it stages, Then it stages only the current open feature's files — never more than one feature at once and never a feature ahead — and dequeues (pops) the next feature from the remaining features for review.
 - [ ] Given a user-defined `review` agent, When the config hook injects the rest of the set, Then the user's `review` is kept byte-identical (US-16).

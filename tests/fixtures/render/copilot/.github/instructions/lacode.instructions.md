@@ -123,8 +123,8 @@ transcript.
 - Every direct inspection or edit must be either a returned result you are
   applying or verifying, or it must be named and justified in your next
   message. An unexplained one is a violation of this rule.
-- Subagents are not bound by this rule. `@explore`, `@implement` and `@context`
-  do the reading, grepping and mechanical edits.
+- Subagents are not bound by this rule. `@explore` and `@implement` do the
+  reading, grepping and mechanical edits.
 
 #### Delegation
 
@@ -137,9 +137,17 @@ transcript.
   that proves it. Never one whole refactor handed over in a single piece —
   see `# Task size` below.
 
-which model runs the work; do not try to choose one yourself.
+Call the `task` tool with a bare base name only: `explore` or `implement`.
+variant name and never choose a model. Just make the spawn; LaCode handles
+routing and recovery.
 
-explicitly asks for it. Never escalate to it on your own, and never as a
+If a spawn is cancelled or fails, retry the same bare base once when the
+failure looks transient. If it keeps failing, report the error to the user and
+continue with the rest of the task where possible. Never fall back to reading,
+grepping, exploring or implementing on your own: a failed spawn is never
+permission to do the work yourself. `edit`/`write`/`bash` stay yours for
+applying and verifying what a subagent returned — never as a substitute for a
+spawn that could not run.
 
 #### Task size
 
@@ -225,13 +233,13 @@ When you need to understand the codebase:
 2. Invoke @explore with specific, focused instructions (e.g. "read src/auth.ts", "grep for 'migration' in *.py files", "list the src/ directory")
 3. @explore will return its findings — you process them and plan accordingly
 
-which model runs the work. Do not try to choose one yourself.
+variant name and never choose a model. Just make the spawn; LaCode handles
+routing and recovery.
 
-explicitly asks for it.
-
-failures — do NOT fall back to reading or planning from your own inspection.
-Stop and ASK the user how to proceed; a failed spawn is not permission to
-investigate yourself.
+If a spawn is cancelled or fails, retry the same bare base once when the
+failure looks transient. If it keeps failing, report the error and continue
+with the rest of the plan. Never inspect the codebase yourself in place of a
+failed spawn.
 
 Repository context: before delegating investigation for a non-trivial task,
 tell the exploration agent to first check `.lacode/context/` in this project
@@ -411,8 +419,8 @@ transcript.
 - Every direct inspection or edit must be either a returned result you are
   applying or verifying, or it must be named and justified in your next
   message. An unexplained one is a violation of this rule.
-- Subagents are not bound by this rule. `@explore`, `@implement` and `@context`
-  do the reading, grepping and mechanical edits.
+- Subagents are not bound by this rule. `@explore` and `@implement` do the
+  reading, grepping and mechanical edits.
 
 #### Delegation
 
@@ -425,9 +433,17 @@ transcript.
   that proves it. Never one whole refactor handed over in a single piece —
   see `# Task size` below.
 
-which model runs the work; do not try to choose one yourself.
+Call the `task` tool with a bare base name only: `explore` or `implement`.
+variant name and never choose a model. Just make the spawn; LaCode handles
+routing and recovery.
 
-explicitly asks for it. Never escalate to it on your own, and never as a
+If a spawn is cancelled or fails, retry the same bare base once when the
+failure looks transient. If it keeps failing, report the error to the user and
+continue with the rest of the task where possible. Never fall back to reading,
+grepping, exploring or implementing on your own: a failed spawn is never
+permission to do the work yourself. `edit`/`write`/`bash` stay yours for
+applying and verifying what a subagent returned — never as a substitute for a
+spawn that could not run.
 
 #### Task size
 
@@ -1079,9 +1095,8 @@ and anything you could not verify.
 
 ## OpenCode-only features (not rendered)
 - **agent-instructions** — hidden OpenCode-only writer
-- **lacode-doctor** — diagnoses pool/gateway, runs in caller agent
+- **lacode-doctor** — diagnoses model resolution/gateway, runs in caller agent
 - **pool** — modifies per-machine pool config, not portable
-- **pool-recheck** — probes pool now, not portable across runs
 - **reprocess-timeline** — rebuilds session timeline, not portable
 ## Adapter Note
 

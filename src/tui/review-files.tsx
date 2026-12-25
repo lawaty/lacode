@@ -5,17 +5,17 @@ import { REVIEW_FILES_MAX_ROWS, reviewFilesRows, rowsSignature, type ReviewFileI
 
 let registered = false
 
+export type SidebarSectionMountOptions = { order: number; open: boolean }
+
 /** One row per file under review, plus one overflow row. */
 const ROW_COUNT = REVIEW_FILES_MAX_ROWS + 1
 
-type ReviewFileLine = { content: string; requestRender?: () => void }
+type ReviewFileLine = { content: string; requestRender?: () => void; visible?: boolean; onMouseDown?: (event?: { button?: number; isDragging?: boolean }) => void }
 
-const tui: TuiPlugin = async (api) => {
-  if (registered) return
-  registered = true
+export function registerReviewFilesSection(api: Parameters<TuiPlugin>[0], opts: SidebarSectionMountOptions): void {
   // built-in sidebar panels are context 100, MCP 200, LSP 300, todo 400, files 500, so 140 places files under review right after context and above the timeline at 150
   api.slots.register({
-    order: 140,
+    order: opts.order,
     slots: {
       // The rows are static and their text is written through the renderable's
       // `content` setter. Solid signals are deliberately NOT used here: the
@@ -23,16 +23,20 @@ const tui: TuiPlugin = async (api) => {
       // signal updates never reach the screen. Plain renderables always do.
       sidebar_content(ctx, props) {
         const rows: (ReviewFileLine | undefined)[] = []
+        const rowBoxes: (ReviewFileLine | undefined)[] = []
+        let root: ReviewFileLine | undefined
         let header: ReviewFileLine | undefined
+        let body: ReviewFileLine | undefined
+        let open = opts.open
         const muted = ctx.theme.current.textMuted
         const sessionId = props.session_id
         let lastSignature: string | undefined
 
         const paint = () => {
           let items: ReadonlyArray<ReviewFileItem> = []
-          if (typeof api.state?.session?.diff === "function") {
+          if (typeof (api as any).state?.session?.diff === "function") {
             try {
-              const result = api.state.session.diff(sessionId) as ReadonlyArray<ReviewFileItem>
+              const result = (api as any).state.session.diff(sessionId) as ReadonlyArray<ReviewFileItem>
               if (Array.isArray(result)) items = result
             } catch (error) {
               // A state fetch must never throw out of the interval callback;
@@ -40,18 +44,28 @@ const tui: TuiPlugin = async (api) => {
               reportDebug("tui.review-files", "session.diff failed; degrading to empty sidebar", { error })
             }
           }
-          const signature = rowsSignature(items)
+          const signature = rowsSignature(items) + "|" + (open ? "1" : "0")
           if (signature === lastSignature) return
           lastSignature = signature
           const next = reviewFilesRows(items)
+          const visible = items.length > 0
+          if (root) root.visible = visible
           if (header) {
-            header.content = items.length === 0 ? "" : "Files under review"
+            header.content = `${open ? "▾" : "▸"} Files under review`
             header.requestRender?.()
+          }
+          if (body) {
+            body.visible = visible && open
+            body.requestRender?.()
           }
           for (let i = 0; i < ROW_COUNT; i++) {
             const row = rows[i]
+            const rowBox = rowBoxes[i]
+            const content = next[i] ?? ""
+            const show = visible && open && content.length > 0
+            if (rowBox) rowBox.visible = show
             if (!row) continue
-            row.content = next[i] ?? ""
+            row.content = show ? content : ""
             row.requestRender?.()
           }
         }
@@ -61,35 +75,76 @@ const tui: TuiPlugin = async (api) => {
         api.lifecycle.onDispose(() => clearInterval(timer))
 
         return (
-          <box flexDirection="column">
-            <text
-              fg={muted}
+          <box
+            flexDirection="column"
+            ref={(node: ReviewFileLine | undefined) => {
+              root = node
+              if (root) root.visible = false
+            }}
+          >
+            <box
               ref={(node: ReviewFileLine | undefined) => {
-                header = node
+                if (!node) return
+                node.onMouseDown = (e?: { button?: number; isDragging?: boolean }) => {
+                  if (e && typeof e.button === "number" && e.button !== 0) return
+                  if (e?.isDragging === true) return
+                  open = !open
+                  lastSignature = undefined
+                  paint()
+                }
               }}
             >
-              Files under review
-            </text>
-            {Array.from({ length: ROW_COUNT }, (_, index) => (
               <text
-                wrapMode="word"
-                width={"100%"}
-                flexShrink={0}
+                fg={muted}
                 ref={(node: ReviewFileLine | undefined) => {
-                  rows[index] = node
-                  // The last row mounts after every earlier one, so paint once
-                  // the whole column exists rather than showing a blank frame.
-                  if (index === ROW_COUNT - 1) paint()
+                  header = node
+                  if (header) header.content = `${open ? "▾" : "▸"} Files under review`
                 }}
               >
-                {""}
+                {`${open ? "▾" : "▸"} Files under review`}
               </text>
-            ))}
+            </box>
+            <box
+              flexDirection="column"
+              ref={(node: ReviewFileLine | undefined) => {
+                body = node
+                if (body) body.visible = open
+              }}
+            >
+              {Array.from({ length: ROW_COUNT }, (_, index) => (
+                <box
+                  ref={(node: ReviewFileLine | undefined) => {
+                    rowBoxes[index] = node
+                    if (node) node.visible = false
+                  }}
+                >
+                  <text
+                    wrapMode="word"
+                    width={"100%"}
+                    flexShrink={0}
+                    ref={(node: ReviewFileLine | undefined) => {
+                      rows[index] = node
+                      // The last row mounts after every earlier one, so paint once
+                      // the whole column exists rather than showing a blank frame.
+                      if (index === ROW_COUNT - 1) paint()
+                    }}
+                  >
+                    {""}
+                  </text>
+                </box>
+              ))}
+            </box>
           </box>
         )
       },
     },
   })
+}
+
+const tui: TuiPlugin = async (api) => {
+  if (registered) return
+  registered = true
+  registerReviewFilesSection(api as any, { order: 140, open: true })
 }
 
 const plugin: TuiPluginModule & { id: string } = {
