@@ -33,40 +33,53 @@ export function registerReviewFilesSection(api: Parameters<TuiPlugin>[0], opts: 
         let lastSignature: string | undefined
 
         const paint = () => {
-          let items: ReadonlyArray<ReviewFileItem> = []
-          if (typeof (api as any).state?.session?.diff === "function") {
-            try {
-              const result = (api as any).state.session.diff(sessionId) as ReadonlyArray<ReviewFileItem>
-              if (Array.isArray(result)) items = result
-            } catch (error) {
-              // A state fetch must never throw out of the interval callback;
-              // degrade to "no files" the way timeline's readEntries does.
-              reportDebug("tui.review-files", "session.diff failed; degrading to empty sidebar", { error })
+          try {
+            let items: ReadonlyArray<ReviewFileItem> = []
+            if (typeof (api as any).state?.session?.diff === "function") {
+              try {
+                const result = (api as any).state.session.diff(sessionId) as ReadonlyArray<ReviewFileItem>
+                if (Array.isArray(result)) items = result
+              } catch (error) {
+                // A state fetch must never throw out of the interval callback;
+                // degrade to "no files" the way timeline's readEntries does.
+                reportDebug("tui.review-files", "session.diff failed; degrading to empty sidebar", { error })
+              }
             }
-          }
-          const signature = rowsSignature(items) + "|" + (open ? "1" : "0")
-          if (signature === lastSignature) return
-          lastSignature = signature
-          const next = reviewFilesRows(items)
-          const visible = items.length > 0
-          if (root) root.visible = visible
-          if (header) {
-            header.content = `${open ? "▾" : "▸"} Files under review`
-            header.requestRender?.()
-          }
-          if (body) {
-            body.visible = visible && open
-            body.requestRender?.()
-          }
-          for (let i = 0; i < ROW_COUNT; i++) {
-            const row = rows[i]
-            const rowBox = rowBoxes[i]
-            const content = next[i] ?? ""
-            const show = visible && open && content.length > 0
-            if (rowBox) rowBox.visible = show
-            if (!row) continue
-            row.content = show ? content : ""
-            row.requestRender?.()
+            const safe = items
+              .filter((item): item is ReviewFileItem => !!item && typeof (item as any).file === "string" && Number.isFinite(Number((item as any).additions)) && Number.isFinite(Number((item as any).deletions)))
+              .map((item) => ({
+                file: String(item.file),
+                additions: Number(item.additions),
+                deletions: Number(item.deletions),
+                status: (item as any).status,
+              }))
+            const signature = rowsSignature(safe) + "|" + (open ? "1" : "0")
+            if (signature === lastSignature) return
+            lastSignature = signature
+            const next = reviewFilesRows(safe)
+            const visible = safe.length > 0
+            if (root) root.visible = visible
+            if (header) {
+              header.content = `${open ? "▾" : "▸"} Files under review`
+              header.requestRender?.()
+            }
+            if (body) {
+              body.visible = visible && open
+              body.requestRender?.()
+            }
+            for (let i = 0; i < ROW_COUNT; i++) {
+              const row = rows[i]
+              const rowBox = rowBoxes[i]
+              const content = next[i] ?? ""
+              const show = visible && open && content.length > 0
+              if (rowBox) rowBox.visible = show
+              if (!row) continue
+              row.content = show ? content : ""
+              row.requestRender?.()
+            }
+          } catch (error) {
+            reportDebug("tui.review-files", "paint failed; degrading to empty sidebar", { error })
+            if (root) root.visible = false
           }
         }
 

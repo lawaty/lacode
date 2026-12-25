@@ -7,7 +7,7 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { runPauseSubagent } from "../src/tui/pause.ts"
 
-const makeApi = ({ route = "root", sessions = {}, statuses = {}, children = {}, messages = {} }) => {
+const makeApi = ({ route = "root", sessions = {}, statuses = {}, children = {}, messages = {}, abortErrors = {} }) => {
   const aborts = []
   const toasts = []
   const active = statuses && typeof statuses === "object" ? statuses : {}
@@ -30,6 +30,8 @@ const makeApi = ({ route = "root", sessions = {}, statuses = {}, children = {}, 
         },
         abort: async ({ sessionID }) => {
           aborts.push(sessionID)
+          const err = abortErrors[sessionID]
+          if (err) return { error: err }
           return { data: true }
         },
       },
@@ -138,4 +140,36 @@ test("pause is registered in an unmoded global TUI keymap layer", () => {
     src.includes("api.keymap.registerLayer({ commands: [pauseCommand], bindings: pauseBindings } as any)"),
     "pause must be registered without a mode so it works without prompt input",
   )
+})
+
+test("subagent view surfaces descendant abort failure instead of clean success", async () => {
+  const t = makeApi({
+    route: "expert",
+    sessions: treeSessions,
+    statuses: { root: { type: "busy" }, expert: { type: "busy" }, explore: { type: "busy" } },
+    children: { expert: ["explore"] },
+    abortErrors: { explore: new Error("descendant boom") },
+  })
+  await runPauseSubagent(t.api, "alt+p")
+  assert.deepEqual(t.aborts, ["explore", "expert"])
+  const last = t.toasts.at(-1)
+  assert.notEqual(last?.variant, "success")
+  assert.match(last?.title ?? "", /abort incomplete/)
+  assert.match(last?.message ?? "", /descendant boom/)
+  assert.match(last?.message ?? "", /context preserved/)
+})
+
+test("target/root abort failure is surfaced as error", async () => {
+  const t = makeApi({
+    route: "expert",
+    sessions: treeSessions,
+    statuses: { root: { type: "busy" }, expert: { type: "busy" }, explore: { type: "busy" } },
+    children: { expert: ["explore"] },
+    abortErrors: { expert: new Error("root boom") },
+  })
+  await runPauseSubagent(t.api, "alt+p")
+  assert.deepEqual(t.aborts, ["explore", "expert"])
+  const last = t.toasts.at(-1)
+  assert.equal(last?.variant, "warning")
+  assert.match(last?.message ?? "", /root boom/)
 })

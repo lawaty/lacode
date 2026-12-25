@@ -62,6 +62,8 @@ export const STABLE_SELECTION = (home = HOME) => join(STABLE_LIB_DIR(home), "poo
 export const STABLE_STATUS = (home = HOME) => join(STABLE_LIB_DIR(home), "provider-status.mjs")
 export const STABLE_DISPLAY = (home = HOME) => join(STABLE_LIB_DIR(home), "cli-display.mjs")
 export const STABLE_PROBE_RESULT = (home = HOME) => join(STABLE_LIB_DIR(home), "probe-result.mjs")
+export const STABLE_PROVIDER_MANIFEST = (home = HOME) => join(STABLE_LIB_DIR(home), "provider-manifest.mjs")
+export const STABLE_PROVIDER_MANIFEST_JSON = (home = HOME) => join(STABLE_LIB_DIR(home), "provider-manifest.json")
 export const REFRESH_SERVICE_NAME = "lacode-refresh-pool.service"
 export const REFRESH_TIMER_NAME = "lacode-refresh-pool.timer"
 
@@ -834,6 +836,8 @@ function installTimerUnits(stable = false) {
       copyFileSync(resolve(dirname(live), "provider-status.mjs"), STABLE_STATUS(HOME))
       copyFileSync(resolve(dirname(live), "cli-display.mjs"), STABLE_DISPLAY(HOME))
       copyFileSync(resolve(dirname(live), "probe-result.mjs"), STABLE_PROBE_RESULT(HOME))
+      copyFileSync(resolve(dirname(live), "provider-manifest.mjs"), STABLE_PROVIDER_MANIFEST(HOME))
+      copyFileSync(resolve(dirname(live), "..", "providers", "manifest.json"), STABLE_PROVIDER_MANIFEST_JSON(HOME))
       copyJsoncParser(STABLE_LIB_DIR(HOME))
     }
     mkdirSync(dirname(units.servicePath), { recursive: true })
@@ -857,7 +861,7 @@ function installTimerUnits(stable = false) {
     process.exitCode = 1
     return false
   }
-  if (stable) console.log(`copied ${live}, score-models.mjs, pool-selection.mjs, provider-status.mjs, cli-display.mjs, probe-result.mjs and jsonc-parser to ${STABLE_LIB_DIR(HOME)}`)
+  if (stable) console.log(`copied ${live}, score-models.mjs, pool-selection.mjs, provider-status.mjs, cli-display.mjs, probe-result.mjs, provider-manifest.mjs, provider-manifest.json and jsonc-parser to ${STABLE_LIB_DIR(HOME)}`)
   console.log(`installed ${units.servicePath}`)
   console.log(`installed ${units.timerPath}`)
   console.log(`enabled ${REFRESH_TIMER_NAME}`)

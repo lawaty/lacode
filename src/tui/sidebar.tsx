@@ -49,11 +49,18 @@ async function hideBuiltinSidebarPlugins(api: SidebarApi): Promise<void> {
   }).plugins
 
   let saved: Record<string, unknown> = {}
+  let canRestoreSnapshot = true
   try {
     const raw = kv?.get?.("plugin_enabled", {})
-    saved = isRecord(raw) ? { ...raw } : {}
+    if (isRecord(raw)) {
+      saved = { ...raw }
+    } else {
+      canRestoreSnapshot = false
+      reportDebug("tui.sidebar", "plugin_enabled KV is not a record; skipping restore after deactivation", { value: raw })
+    }
   } catch (error) {
-    reportDebug("tui.sidebar", "Could not read plugin_enabled KV; using empty snapshot", { error })
+    canRestoreSnapshot = false
+    reportDebug("tui.sidebar", "Could not read plugin_enabled KV; skipping restore after deactivation", { error })
   }
 
   let available = new Set<string>()
@@ -78,10 +85,13 @@ async function hideBuiltinSidebarPlugins(api: SidebarApi): Promise<void> {
   // runtime plugin manager does not re-read KV until the next startup. Restoring
   // the snapshot now keeps built-ins deactivated for the current session while
   // leaving the next launch/uninstall with the user's original enabled state.
-  try {
-    kv?.set?.("plugin_enabled", saved)
-  } catch (error) {
-    reportDebug("tui.sidebar", "Could not restore plugin_enabled KV after deactivation", { error })
+  // If the snapshot could not be read safely, skip restore rather than wiping KV.
+  if (canRestoreSnapshot) {
+    try {
+      kv?.set?.("plugin_enabled", saved)
+    } catch (error) {
+      reportDebug("tui.sidebar", "Could not restore plugin_enabled KV after deactivation", { error })
+    }
   }
 }
 

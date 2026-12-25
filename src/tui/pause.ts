@@ -215,12 +215,12 @@ export async function runPauseSubagent(api: TuiPluginApi, shortcut?: string): Pr
       : undefined
   const active = await activeSessionIDs(api)
   if (viewedParentID) {
-    const { rootError } = await abortTaskTree(api, viewedSessionID, viewedParentID, new Set(), 0, active)
+    const { aborted, rootError } = await abortTaskTree(api, viewedSessionID, viewedParentID, new Set(), 0, active)
     if (rootError) {
       api.ui.toast({
-        variant: "error",
-        title: "Pause: abort running sub-agent",
-        message: readableError(rootError),
+        variant: aborted > 0 ? "warning" : "error",
+        title: "Pause: sub-agent abort incomplete",
+        message: `${readableError(rootError)} (aborted ${aborted} session(s); context preserved)`,
       })
       return
     }
@@ -292,12 +292,12 @@ export async function runPauseSubagent(api: TuiPluginApi, shortcut?: string): Pr
   }
 
   // Abort the selected child and its active descendants. The viewed root is never aborted.
-  const { rootError } = await abortTaskTree(api, childSessionID, viewedSessionID, new Set(), 0, active)
+  const { aborted, rootError } = await abortTaskTree(api, childSessionID, viewedSessionID, new Set(), 0, active)
   if (rootError) {
     api.ui.toast({
-      variant: "error",
-      title: "Pause: abort running sub-agent",
-      message: readableError(rootError),
+      variant: aborted > 0 ? "warning" : "error",
+      title: "Pause: sub-agent abort incomplete",
+      message: `${readableError(rootError)} (aborted ${aborted} session(s); context preserved)`,
     })
     return
   }

@@ -21,6 +21,13 @@ import {
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 
+test("provider-manifest.mjs stays Node-12/ES2019-safe (no node: imports, no ?? / ?.)", () => {
+  const source = readFileSync(join(repoRoot, "scripts", "provider-manifest.mjs"), "utf8")
+  assert.equal(/\bfrom\s+["']node:/.test(source), false, "node: specifiers are not allowed")
+  assert.equal(source.includes("??"), false, "nullish coalescing is not allowed")
+  assert.equal(source.includes("?."), false, "optional chaining is not allowed")
+})
+
 test("derived constants match old literals", () => {
   assert.deepEqual([...SESSION_PROVIDERS].sort(), ["opencode", "opencode-go"])
   assert.deepEqual([...FREE_ONLY_PROVIDERS].sort(), ["opencode", "opencode-go"])
@@ -179,6 +186,39 @@ test("corrupt default manifest falls back to built-in defaults without throwing"
     assert.equal(data.reserve, "opencode-go")
     assert.equal(data.openrouterReferer, "https://opencode.ai")
     assert.equal(data.goReserve, true)
+    assert.match(result.stderr, /corrupt manifest, using fallback/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("stable flat layout resolves provider-manifest.json next to the script", () => {
+  const dir = mkdtempSync(join(tmpdir(), "lacode-manifest-stable-"))
+  try {
+    // Simulate ~/.local/lib/lacode stable install: flat script + flat manifest.
+    cpSync(join(repoRoot, "scripts", "provider-manifest.mjs"), join(dir, "provider-manifest.mjs"))
+    cpSync(join(repoRoot, "providers", "manifest.json"), join(dir, "provider-manifest.json"))
+
+    const modUrl = pathToFileURL(join(dir, "provider-manifest.mjs")).href
+    const code = `
+      import { RESERVE_PROVIDER, getProvider } from ${JSON.stringify(modUrl)}
+      console.log(JSON.stringify({
+        reserve: RESERVE_PROVIDER,
+        goFreeOnly: getProvider("opencode-go")?.freeOnly ?? null,
+        openrouterTitle: getProvider("openrouter")?.headers?.["X-Title"] ?? null,
+      }))
+    `
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", code], {
+      cwd: dir,
+      env: { ...process.env, HOME: dir },
+      encoding: "utf8",
+    })
+    assert.equal(result.status, 0, result.stderr || result.stdout)
+    const data = JSON.parse(result.stdout.trim())
+    assert.equal(data.reserve, "opencode-go")
+    assert.equal(data.goFreeOnly, true)
+    assert.equal(data.openrouterTitle, "LaCode score")
+    assert.equal(result.stderr.includes("corrupt manifest"), false, result.stderr)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

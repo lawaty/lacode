@@ -157,9 +157,18 @@ function loadOverlayFiles(overlayDir) {
 export function loadManifest(overlayDir) {
   var base
   if (existsSync(DEFAULT_MANIFEST_PATH)) {
-    // A shipped manifest exists but is unreadable/corrupt: fail loudly so the
-    // problem is visible rather than silently masking drift with hardcoded defaults.
-    base = readJsonFile(DEFAULT_MANIFEST_PATH)
+    // A shipped manifest exists but is unreadable/corrupt: fall back to built-in
+    // defaults (do not crash the whole scoring/refresh pipeline).
+    try {
+      base = readJsonFile(DEFAULT_MANIFEST_PATH)
+    } catch (err) {
+      console.error(
+        "[provider-manifest] corrupt manifest, using fallback:",
+        DEFAULT_MANIFEST_PATH,
+        err && err.message ? err.message : String(err),
+      )
+      base = clone(FALLBACK_MANIFEST)
+    }
   } else {
     base = clone(FALLBACK_MANIFEST)
   }

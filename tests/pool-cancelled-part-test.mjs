@@ -170,6 +170,105 @@ test("rewrites a cancelled task part when it arrives before the abort report", a
   }
 })
 
+// Resumed/no-claim: the child session already existed so session.created never
+// bound it (claim.g is empty) and the failover no-claim path must still record a
+// real cause instead of falling back to "cancelled without recorded cause".
+test("records a real cause when a resumed pooled child has no bound claim (report first)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cancelled-part-noclaim-"))
+  const calls = []
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (url, init = {}) => {
+    const method = init.method ?? "GET"
+    calls.push({ url: String(url), method, body: typeof init.body === "string" ? init.body : undefined })
+    if (method === "PATCH") return new Response("{}", { status: 200, headers: { "content-type": "application/json" } })
+    return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  let slot
+  let variant
+  const client = {
+    app: { log: async () => {} },
+    session: {
+      abort: async () => ({ data: true, response: { ok: true, status: 200 }, error: undefined, request: undefined }),
+      get: async () => ({ data: { id: "child-1", parentID: "parent" } }),
+      messages: async () => ({
+        data: [{ info: { role: "user", agent: variant, model: { providerID: slot.provider, modelID: slot.modelID } } }],
+      }),
+    },
+    tui: { showToast: async () => {} },
+  }
+  const hooks = await AgentPool(
+    { client, serverUrl: new URL("http://127.0.0.1:59999") },
+    { id: "cancelled-part", dir, modelsFile: PRESET },
+  )
+  await hooks.config(shippedConfig())
+  try {
+    const out = { args: { subagent_type: "explore", prompt: "x" } }
+    await hooks["tool.execute.before"]({ tool: "task", sessionID: "parent", callID: "call-1", args: {} }, out)
+    variant = out.args.subagent_type
+    slot = SLOTS[Number(/-(\d+)$/.exec(variant)[1]) - 1] // claim+spawn but NO bindChild -> no claim.g
+    await triggerFailover(hooks, slot)
+    await emitCancelledPart(hooks)
+    const patches = calls.filter((call) => call.method === "PATCH")
+    assert.equal(patches.length, 1, `expected one PATCH, got ${patches.length}`)
+    const body = JSON.parse(patches[0].body)
+    assert.equal(body.state.status, "error")
+    assert.match(body.state.error, /rate limited/)
+    assert.doesNotMatch(body.state.error, /no cause was recorded/)
+    assert.doesNotMatch(body.state.error, /unexpected failure — no cause was recorded/)
+  } finally {
+    globalThis.fetch = realFetch
+    try { await hooks.dispose() } catch {}
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("records a real cause when a resumed pooled child has no bound claim (part first)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cancelled-part-noclaim-"))
+  const calls = []
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (url, init = {}) => {
+    const method = init.method ?? "GET"
+    calls.push({ url: String(url), method, body: typeof init.body === "string" ? init.body : undefined })
+    if (method === "PATCH") return new Response("{}", { status: 200, headers: { "content-type": "application/json" } })
+    return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  let slot
+  let variant
+  const client = {
+    app: { log: async () => {} },
+    session: {
+      abort: async () => ({ data: true, response: { ok: true, status: 200 }, error: undefined, request: undefined }),
+      get: async () => ({ data: { id: "child-1", parentID: "parent" } }),
+      messages: async () => ({
+        data: [{ info: { role: "user", agent: variant, model: { providerID: slot.provider, modelID: slot.modelID } } }],
+      }),
+    },
+    tui: { showToast: async () => {} },
+  }
+  const hooks = await AgentPool(
+    { client, serverUrl: new URL("http://127.0.0.1:59999") },
+    { id: "cancelled-part", dir, modelsFile: PRESET },
+  )
+  await hooks.config(shippedConfig())
+  try {
+    const out = { args: { subagent_type: "explore", prompt: "x" } }
+    await hooks["tool.execute.before"]({ tool: "task", sessionID: "parent", callID: "call-1", args: {} }, out)
+    variant = out.args.subagent_type
+    slot = SLOTS[Number(/-(\d+)$/.exec(variant)[1]) - 1] // no bindChild
+    await emitCancelledPart(hooks)
+    await triggerFailover(hooks, slot)
+    const patches = calls.filter((call) => call.method === "PATCH")
+    assert.equal(patches.length, 1, `expected one PATCH, got ${patches.length}`)
+    const body = JSON.parse(patches[0].body)
+    assert.match(body.state.error, /rate limited/)
+    assert.doesNotMatch(body.state.error, /no cause was recorded/)
+  } finally {
+    globalThis.fetch = realFetch
+    try { await hooks.dispose() } catch {}
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("uses SDK part.update when available (primary path) and avoids fetch PATCH", async () => {
   const dir = mkdtempSync(join(tmpdir(), "cancelled-part-sdk-"))
   const calls = []

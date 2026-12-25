@@ -980,7 +980,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
     }
   }
 
-  type PooledSession = { agent: string; slot: number; model: string }
+  type PooledSession = { agent: string; slot: number; model: string; parentID: string }
   // Identify a pooled child session that has no local claim (e.g. created before
   // a plugin reload or whose session.created binding was missed). Uses the
   // opencode session API to inspect parentage and the user message's agent/model.
@@ -991,6 +991,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         .then((r) => r.data as { parentID?: string } | undefined)
         .catch(() => undefined)
       if (!info?.parentID) return undefined // root/user session: leave alone
+      const parentID = info.parentID
       const msgs = await client.session
         .messages({ path: { id: sessionID }, query: { directory } })
         .then(
@@ -1029,7 +1030,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         slot = slots.find((sl) => sl.model === userModel)
       }
       if (!slot) return undefined
-      return { agent, slot: slot.index, model: slot.model }
+      return { agent, slot: slot.index, model: slot.model, parentID }
     } catch (error) {
       reportDebug("agent-pool.identify-pooled-session", "could not inspect a session to identify a pooled child; leaving it alone", { error })
       return undefined
@@ -1083,28 +1084,35 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       return
     }
     if (!entry) {
-      // No-claim path
-      if (opts?.cool !== false && sessionID) {
+      // No-claim path: a resumed (or missed-bind) child has no pool claim, but it
+      // may still be a pooled session we can identify. Record a real abort cause
+      // under the parent/call key so the cancelled task part carries the reason
+      // instead of falling back to "cancelled without recorded cause".
+      if (sessionID) {
         const pooled = await identifyPooledSession(sessionID)
         if (pooled) {
-          pool.recordStrike(s, pooled.model, reason, opts?.stated)
+          if (opts?.cool !== false) pool.recordStrike(s, pooled.model, reason, opts?.stated)
           const kill = await abortSession(sessionID)
+          const key = [...spawns.keys()].find((k) => k.startsWith(`${pooled.parentID}:`) && spawns.get(k)?.model === pooled.model)
+            ?? [...s.own.entries()].find(([, c]) => c.s === pooled.parentID && c.m === pooled.model && !c.g)?.[0]
+          if (key) {
+            const spawn = spawns.get(key)
+            const elapsedMs = spawn ? Date.now() - spawn.t : 0
+            const kind = abortKind(reason)
+            noteObservedError(key, kind, `${reason} (no claim; resumed child ${sessionID})`)
+            await noteAbort(key, {
+              slot: spawn?.slot ?? pooled.slot,
+              model: pooled.model,
+              elapsedMs,
+              kind,
+              released: true,
+              message: `slot ${spawn?.slot ?? pooled.slot} ${pooled.model} — ${abortLabel(kind, elapsedMs)}; claim released (no claim; resumed child)`,
+            })
+          }
           await log(
             "warn",
             `limit (${reason}) on ${pooled.model}; aborted pooled ${pooled.agent} session ${sessionID} (slot ${pooled.slot}) to fail over now`,
-            { base: pooled.agent, model: pooled.model, slot: pooled.slot, session: sessionID, aborted: kill.ok, reason },
-          )
-          return
-        }
-      } else if (opts?.cool === false && sessionID) {
-        // If opts?.cool === false (provider-wide cooling already happened), still identify and abort the pooled session, but do not call recordStrike again.
-        const pooled = await identifyPooledSession(sessionID)
-        if (pooled) {
-          const kill = await abortSession(sessionID)
-          await log(
-            "warn",
-            `limit (${reason}) on ${pooled.model}; aborted pooled ${pooled.agent} session ${sessionID} (slot ${pooled.slot}) to fail over now`,
-            { base: pooled.agent, model: pooled.model, slot: pooled.slot, session: sessionID, aborted: kill.ok, reason },
+            { base: pooled.agent, model: pooled.model, slot: pooled.slot, session: sessionID, aborted: kill.ok, reason, claim: false },
           )
           return
         }

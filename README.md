@@ -108,9 +108,7 @@ there:
 > use the explore agent to find where auth tokens are validated
 ```
 
-Pool routing is automatic and internal: agents are not given `pool_status` or
-`pool_recheck` tools. To check the surrounding setup:
-
+Pool routing is automatic and internal (no `pool_status`/`pool_recheck` tools; only bare `explore`/`implement` spawns). To check the surrounding setup:
 ```bash
 /lacode-doctor        # model resolution and OmniRoute — report only, changes nothing
 lacode version        # which LaCode is actually running, and whether opencode loads that one
@@ -183,8 +181,7 @@ option is optional:
 
 ### TUI sidebar
 
-When the LaCode TUI plugin is loaded, it manages the sidebar content sections as LaCode accordions and deactivates OpenCode's built-in sidebar content panels for the session (Context, MCP, LSP, Todo, Modified Files). The title and footer are not managed. The plugin restores the persisted `plugin_enabled` state immediately after deactivation, so the next launch or an uninstall still has the built-ins enabled.
-
+When the LaCode TUI plugin is loaded, it manages the sidebar content sections as LaCode accordions and deactivates OpenCode's built-in sidebar content panels for that session (Context, MCP, LSP, Todo, Modified Files). The plugin restores the persisted `plugin_enabled` state immediately after deactivation, so the next launch or an uninstall still has the built-ins enabled. Built-in content panels are replaced/hidden whenever LaCode manages the sidebar, including when no sections are enabled/visible (the title/footer remain unmanaged).
 Sections are configured via `~/.config/lacode/sidebar.json` (XDG config dir), overridable with `LACODE_SIDEBAR_CONFIG`, an inline `sidebar` plugin option in `tui.json`, or a `sidebarConfig` path. `sidebar:false` hides all LaCode sidebar content sections. The config is read at TUI plugin startup — restart opencode to apply changes.
 
 Default section order/labels/open state:
@@ -419,6 +416,11 @@ lacode render --all
 
 Run it from the repository root and commit the generated files. Agents without subagents or hooks (Codex, Copilot, Antigravity, generic) maintain the shared `.lacode/context/` map themselves, silently, by following the embedded `context` role carried in the rendered instructions. See [docs/PORTABILITY.md](docs/PORTABILITY.md) for targets, safety checks, and verification status.
 
+
+
+## Provider manifest
+
+Pool scoring/selection uses the shipped provider manifest (`providers/manifest.json`, loaded by `scripts/provider-manifest.mjs`). To override provider metadata locally, add JSON files under `~/.config/lacode/providers/*.json` (merged over the shipped manifest; malformed overlays are ignored). Stable refresh installs copy the manifest next to `refresh-pool.mjs`.
 ## Context map
 
 Agents are stateless between tasks, and exploring your repository is the most

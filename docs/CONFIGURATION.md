@@ -133,10 +133,14 @@ One runtime mode lives on the lacode plugin entry and can be toggled from the TU
 
 The toggle edits the `yolo` option on the lacode plugin entry in your global opencode config (`~/.config/opencode/opencode.jsonc`, or `$XDG_CONFIG_HOME/opencode/opencode.jsonc`), preserving comments. The server reads that file on the next decision — no restart. Turning the mode on also answers requests that are already pending. The lacode plugin entry must already exist in the global config; a project-only entry cannot be toggled.
 
+
+
+## Provider manifest
+
+Pool scoring/selection reads provider metadata from the shipped `providers/manifest.json` (via `scripts/provider-manifest.mjs`). User overrides can be added as JSON files in `~/.config/lacode/providers/*.json` (merged over the shipped manifest; malformed overlays are ignored). The stable refresh install copies the manifest alongside `refresh-pool.mjs` in `~/.local/lib/lacode/`.
 ## TUI sidebar
 
-When the LaCode TUI plugin loads, it replaces OpenCode's built-in sidebar content panels (Context, MCP, LSP, Todo, Modified Files) with LaCode-managed accordion sections for the session. The built-ins are deactivated for the session and the persisted `plugin_enabled` KV is restored immediately, so the next launch or an uninstall still has them enabled. The title and footer are not managed.
-
+When the LaCode TUI plugin loads, it replaces OpenCode's built-in sidebar content panels (Context, MCP, LSP, Todo, Modified Files) with LaCode-managed accordion sections for that session. The built-ins are deactivated for the session and the persisted `plugin_enabled` KV is restored immediately, so the next launch or an uninstall still has them enabled. Built-in content panels are replaced/hidden whenever LaCode manages the sidebar, including when no sections are enabled/visible (`sidebar:false` or an empty/disabled section list hides content); the title and footer remain unmanaged.
 Config is read at TUI plugin startup (restart opencode to apply changes). Resolution order:
 
 1. inline `sidebar` plugin option in `tui.json` (`false` or object)

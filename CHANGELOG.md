@@ -9,16 +9,23 @@ commit as the changelog entry it describes.
 
 ## [Unreleased]
 
+## [3.0.0-beta.7] — provider manifest packaging, pause/sidebar hardening (2026-12-25)
+
 ### Added
 
-- TUI: configurable accordion sidebar managed by the LaCode TUI plugin (`~/.config/lacode/sidebar.json`, overridable via `LACODE_SIDEBAR_CONFIG` / `sidebar` / `sidebarConfig`; `sidebar:false` hides content). Sections (context, review-steps, todo, files, review-files, timeline, mcp, lsp, pool-slots) support order/`enabled`/`open`, aliases, and legacy `timeline`/`reviewFiles` hide flags; built-in OpenCode sidebar content panels are deactivated for the session while `plugin_enabled` is restored. Adds Review steps (primary `review` sessions only) and Pool slots (shared pool state) sections.
+- TUI: configurable accordion sidebar managed by the LaCode TUI plugin (`~/.config/lacode/sidebar.json`, overridable via `LACODE_SIDEBAR_CONFIG` / `sidebar` / `sidebarConfig`; `sidebar:false` hides content). Sections (context, review-steps, todo, files, review-files, timeline, mcp, lsp, pool-slots) support order/`enabled`/`open`, aliases, and legacy `timeline`/`reviewFiles` hide flags; built-in OpenCode sidebar content panels are deactivated while LaCode manages the sidebar (including when no sections are enabled), while `plugin_enabled` is restored for the next launch. Adds Review steps (primary `review` sessions only) and Pool slots (shared pool state) sections.
+- Provider manifest: shipped `providers/manifest.json` + `scripts/provider-manifest.mjs` (packaged and copied into the flat stable refresh install) as the provider metadata source for scoring/selection; corrupt shipped manifest falls back to built-in defaults instead of crashing, and user overlays load from `~/.config/lacode/providers/*.json`.
 
 ### Changed
 
-- Pool: paid last-resort slots now join the proactive cooldown probe when `paidReserve` is enabled, so a provider-stated multi-day cooldown can clear early instead of blocking the paid tier until its recorded reset; with `paidReserve: 0`, the automatic probe still skips paid slots and spends nothing.
+- Pool: paid last-resort slots now join the proactive cooldown probe only when `paidReserve` is enabled, paid budget headroom exists (including in-flight paid claims), and free/standby capacity is exhausted, so a provider-stated multi-day cooldown can clear early without spending past the paid reserve; with `paidReserve: 0` or no budget headroom, the automatic probe still skips paid slots and spends nothing.
 - Pool spawner interface: agents are no longer given `pool_status` or `pool_recheck` tools (and `/pool-recheck` is removed); only bare `explore` and `implement` spawns are exposed, default spawner permissions no longer allow `basic`/`expert`, and hand-named slot/paid variants are rejected rather than coerced. Slot variant names are scrubbed from system prompts, outgoing message history, task results, and pause records. Spawner prompts now simply say to call the bare base and let LaCode route/recover; `/lacode-doctor` no longer calls `pool_status`.
 - Pause shortcut: `alt+p` is now registered in an unmoded global TUI keymap layer so it works from every focused view, including subagent views with no prompt input (there is no `/pause` prompt command). Root/subagent pause now also discovers busy descendants via live session status/children, so an orphaned child whose parent task part is no longer marked running is stopped too; added `tests/tui-pause-test.mjs`.
 
+### Fixed
+
+- Pause: descendant/target abort failures are surfaced as warning/error toasts (including the first error and aborted count) instead of a clean “paused” success.
+- TUI sidebar: `plugin_enabled` KV restore is skipped when the snapshot cannot be read safely (prevents wiping unrelated plugin flags), and review-files diff rows are sanitized/guarded so malformed entries cannot break sidebar rendering.
 ## [3.0.0-beta.6] — pool preflight fail-closed, true pause causes, and review staging (2026-12-24)
 
 ### Changed
