@@ -12,6 +12,7 @@ import type { Claim } from "../lib/pool.ts"
 import type { PauseCause, PauseRecord } from "../lib/pause.ts"
 import { reportDebug } from "../lib/reporter.ts"
 import { scrubSlotNames, scrubSlotNamesDeep } from "../lib/prompt-guard.ts"
+import { createLoopGuard, noteCall as guardNoteCall, noteToolResult as guardNoteToolResult, noteFailure as guardNoteFailure, noteProviderSuccess as guardNoteProviderSuccess, isParentBlocked as guardIsParentBlocked } from "../lib/loop-guard.ts"
 
 /**
  * Raised when routing finds no usable slot. It is deliberately NOT swallowed by
@@ -392,6 +393,8 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
   const paidCentsPerSlot = pool.normalizePaidCents(opts.paidReserve)
   const notify = opts.notify ?? ((title: string, message: string) => void notifyDesktop(title, message))
   const s = pool.state(opts)
+  const loopGuard = createLoopGuard()
+  const seenToolCalls = new Set<string>()
   const neutralizedInterleaved = new Set<string>()
   // Makes ~/.config/lacode/ exist so a user can drop a pool.json into it. Never
   // throws: an unwritable HOME just means the bundled preset is used.
@@ -557,6 +560,41 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
     } catch (error) {
       return { ok: false, why: String(error) }
     }
+  }
+
+  const parentSessionID = async (sessionID: string): Promise<string | undefined> => {
+    try {
+      const info = await client.session
+        .get({ path: { id: sessionID }, query: { directory } })
+        .then((r) => (r as { data?: unknown } | undefined)?.data as { parentID?: string } | undefined)
+        .catch(() => undefined)
+      const parent = info?.parentID
+      return typeof parent === "string" && parent ? parent : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  const abortParentOf = async (sessionID: string, why: string) => {
+    try {
+      const parent = await parentSessionID(sessionID)
+      if (!parent) return
+      const result = await abortSession(parent)
+      if (result.ok) {
+        await log("warn", `loop guard aborted parent session ${parent} (${why})`, { parent, session: sessionID })
+      } else {
+        await log("warn", `loop guard could not abort parent session ${parent}: ${result.why}`, { parent, session: sessionID })
+      }
+    } catch (error) {
+      await log("warn", `loop guard parent abort failed: ${String(error)}`, { session: sessionID })
+    }
+  }
+
+  const tripLoopGuard = async (trip: ReturnType<typeof guardNoteCall>) => {
+    if (!trip) return
+    await log("error", `loop guard tripped (${trip.kind}) for ${trip.sessionID}: ${trip.reason}`, { trip })
+    await abortSession(trip.sessionID)
+    await abortParentOf(trip.sessionID, trip.reason)
   }
 
   // A task child this plugin aborts ends in opencode as a bare "Task cancelled".
@@ -1074,6 +1112,13 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           `limit (${reason}) on ${model}; aborted in-flight ${claim.v} session ${sessionID} to fail over now`,
           { base: claim.v, model: claim.m, slot: claim.k, session: sessionID, aborted: true, reason },
         )
+        const fprov = pool.providerOf(claim.m) || "?"
+        const fcause = reason || "provider error"
+        const trip = guardNoteFailure(loopGuard, claim.s, fprov, fcause)
+        if (trip) {
+          await log("error", `loop guard tripped (${trip.kind}) for parent ${claim.s}: ${trip.reason}`, { trip })
+          await abortSession(claim.s)
+        }
         return
       }
       await log(
@@ -1114,6 +1159,15 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
             `limit (${reason}) on ${pooled.model}; aborted pooled ${pooled.agent} session ${sessionID} (slot ${pooled.slot}) to fail over now`,
             { base: pooled.agent, model: pooled.model, slot: pooled.slot, session: sessionID, aborted: kill.ok, reason, claim: false },
           )
+          // Deterministic failure-recurrence guard (no time/cost): record by
+          // (parent, provider, cause). Different causes reset the streak.
+          const fprov = pool.providerOf(pooled.model) || "?"
+          const fcause = reason || "provider error"
+          const trip = guardNoteFailure(loopGuard, pooled.parentID, fprov, fcause)
+          if (trip) {
+            await log("error", `loop guard tripped (${trip.kind}) for parent ${pooled.parentID}: ${trip.reason}`, { trip })
+            await abortSession(pooled.parentID)
+          }
           return
         }
       }
@@ -2359,6 +2413,34 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           return
         }
 
+        // Deterministic loop guard: count actual tool calls (from persisted tool
+        // parts) and trip on low-novelty repetition or a no-edit step ceiling.
+        // This is generic (all sessions) and does not use time/cost.
+        if (event.type === "message.part.updated") {
+          const part = props.part as
+            | { id?: string; sessionID?: string; callID?: string; type?: string; tool?: string; state?: { status?: string; input?: Record<string, unknown> } }
+            | undefined
+          if (part?.type === "tool" && typeof part.sessionID === "string" && part.sessionID) {
+            const status = part.state?.status
+            const callID = typeof part.callID === "string" ? part.callID : part.id
+            const toolName = typeof part.tool === "string" ? part.tool : ""
+            if (status === "running" && callID && toolName) {
+              const seenKey = `call:${part.sessionID}:${callID}`
+              if (!seenToolCalls.has(seenKey)) {
+                seenToolCalls.add(seenKey)
+                if (seenToolCalls.size > 4096) {
+                  const oldest = seenToolCalls.values().next().value
+                  if (oldest !== undefined) seenToolCalls.delete(oldest)
+                }
+                const trip = guardNoteCall(loopGuard, part.sessionID, toolName, part.state?.input)
+                await tripLoopGuard(trip)
+              }
+            } else if ((status === "completed" || status === "error") && toolName) {
+              guardNoteToolResult(loopGuard, part.sessionID, toolName, status === "completed")
+            }
+          }
+        }
+
         if (event.type !== "message.updated") return
         const info = props.info as { role?: string; error?: unknown; providerID?: string; modelID?: string; sessionID?: string } | undefined
         if (!info || info.role !== "assistant" || !info.error) return
@@ -2598,6 +2680,10 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
 
     "tool.execute.before": async (input, output) => {
       if (input.tool !== "task") return
+      const blocked = guardIsParentBlocked(loopGuard, input.sessionID)
+      if (blocked) {
+        throw new Error(`Loop guard: parent session blocked after ${blocked}. Change model/task or resolve the provider condition; do not retry unchanged.`)
+      }
       const taskId = output.args?.task_id
       if (typeof taskId === "string" && taskId.length > 0) {
         try {
@@ -2859,11 +2945,19 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         const seconds = strike ? Math.max(1, Math.round((strike.until - Date.now()) / 1000)) : 0
         await log("warn", `empty response from ${spawn.model} on slot ${spawn.slot}; benched ${seconds}s`)
         await markProviderDegradation(log, spawn.model, "empty response")
+        const trip = guardNoteFailure(loopGuard, input.sessionID, pool.providerOf(spawn.model) || "?", "empty response")
+        if (trip) {
+          await log("error", `loop guard tripped (${trip.kind}) for parent ${input.sessionID}: ${trip.reason}`, { trip })
+          await abortSession(input.sessionID)
+        }
         output.output = `Task returned an empty response from ${spawn.model} (slot ${spawn.slot}); the model has been benched for ${seconds}s so the next spawn uses another slot.`
       }
       // Real text is the strongest proof a slot works: trust it for the preflight
       // TTL so the next spawn need not ask the same model again. A recorded
       // failure deletes the entry, so this can only ever suppress a probe.
+      if (state === "completed" && !cancelled && spawn?.model) {
+        guardNoteProviderSuccess(loopGuard, input.sessionID, pool.providerOf(spawn.model) || "?")
+      }
       if (!cancelled && spawn && body.trim() !== "") s.verifiedAt.set(spawn.model, Date.now())
       const abortReport = abortReports.get(key)
       const report = abortReport ?? (cancelledText && observedErrors.has(key) ? observedAbortReport(key) : undefined)
