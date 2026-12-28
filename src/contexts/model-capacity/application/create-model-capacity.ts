@@ -88,7 +88,10 @@ export async function createModelCapacity(options: {
       if (existing) {
         const matches = existing.slotIndex === input.slotIndex && existing.ownerSession === input.ownerSession &&
           (!input.workerSession || !existing.workerSession || existing.workerSession === input.workerSession)
-        if (matches && input.workerSession) existing.workerSession = input.workerSession
+        if (matches) {
+          existing.heartbeatAt = timestamp
+          if (input.workerSession) existing.workerSession = input.workerSession
+        }
         return { acquired: matches, claim: existing, reason: matches ? undefined : "Claim ID already belongs to another owner, worker, or slot." }
       }
       const slot = state.slots.find(item => item.index === input.slotIndex)
@@ -180,6 +183,8 @@ export async function createModelCapacity(options: {
     return options.repository.transact(state => {
       const claim = state.claims.find(item => item.id === claimId)
       if (!claim) return { released: false }
+      state.paidUsage ??= {}
+      state.paidSpendEvents ??= []
       let chargedCents: number | undefined
       if (claim.lastResort) {
         const slot = state.slots.find(item => item.index === claim.slotIndex && item.model === claim.model)
