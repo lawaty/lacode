@@ -17,10 +17,10 @@ export interface DispatchCapacity {
     candidates: ModelSlot[]
     reason?: string
   }>
-  claim(input: { id: string; slotIndex: number; ownerSession: string; workerSession?: string }): Promise<{
+  claim(input: { id: string; slotIndex: number; ownerSession: string; workerSession?: string; model?: string }): Promise<{
     acquired: boolean; claim?: CapacityClaim; reason?: string
   }>
-  restoreClaim(input: { id: string; slotIndex: number; ownerSession: string; workerSession?: string }): Promise<{ acquired: boolean; claim?: CapacityClaim; reason?: string }>
+  restoreClaim(input: { id: string; slotIndex: number; ownerSession: string; workerSession?: string; model?: string }): Promise<{ acquired: boolean; claim?: CapacityClaim; reason?: string }>
   bindWorkerSession(claimId: string, workerSession: string): Promise<boolean>
   release(claimId: string): Promise<boolean>
   recordFailure(input: { model: string; kind: import("../../model-capacity/domain/quota.ts").ModelFailureKind; reason: string; retryAfterMs?: number }): Promise<unknown>
