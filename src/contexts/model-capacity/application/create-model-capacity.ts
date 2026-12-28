@@ -165,13 +165,33 @@ export async function createModelCapacity(options: {
       let chargedCents: number | undefined
       if (claim.lastResort) {
         const slot = state.slots.find(item => item.index === claim.slotIndex && item.model === claim.model)
+        const usageKey = claim.workerSession ?? claim.id
+        const previousUsage = state.paidUsage[usageKey] ?? { inputTokens: 0, outputTokens: 0, updatedAt: 0 }
+        const totalInput = usage?.input ?? previousUsage.inputTokens
+        const totalOutput = usage?.output ?? previousUsage.outputTokens
+        const deltaInput = Math.max(0, totalInput - previousUsage.inputTokens)
+        const deltaOutput = Math.max(0, totalOutput - previousUsage.outputTokens)
+        if (usage) {
+          state.paidUsage[usageKey] = {
+            inputTokens: Math.max(previousUsage.inputTokens, totalInput),
+            outputTokens: Math.max(previousUsage.outputTokens, totalOutput),
+            updatedAt: now(),
+          }
+          const ledgerEntries = Object.entries(state.paidUsage)
+          if (ledgerEntries.length > 2000) {
+            ledgerEntries.sort((a, b) => a[1].updatedAt - b[1].updatedAt)
+            for (const [key] of ledgerEntries.slice(0, ledgerEntries.length - 2000)) delete state.paidUsage[key]
+          }
+        }
         const modelsMatch = !usage?.models.length || usage.models.includes(claim.model)
-        const cost = slot && usage && modelsMatch && (usage.input > 0 || usage.output > 0) &&
-          slot.paidInput !== undefined && slot.paidOutput !== undefined
-          ? paidCostCents({
-              inputTokens: usage.input, outputTokens: usage.output,
-              inputPrice: slot.paidInput, outputPrice: slot.paidOutput,
-            })
+        const hasPreviousUsage = previousUsage.inputTokens > 0 || previousUsage.outputTokens > 0
+        const cost = slot && usage && modelsMatch && slot.paidInput !== undefined && slot.paidOutput !== undefined
+          ? (deltaInput > 0 || deltaOutput > 0 || hasPreviousUsage
+            ? paidCostCents({
+                inputTokens: deltaInput, outputTokens: deltaOutput,
+                inputPrice: slot.paidInput, outputPrice: slot.paidOutput,
+              })
+            : undefined)
           : undefined
         chargedCents = cost ?? paidPolicy.centsPerSlotPerHour
         const timestamp = now()
