@@ -16,6 +16,6 @@ export interface NotificationRuntime {
   send(input: { sessionId: string; agent: string; variant?: string; text: string }): Promise<void>
 }
 export interface PreferenceRepository {
-  read(): Promise<SessionExperiencePreferences | undefined>
+  read(): Promise<Partial<SessionExperiencePreferences> | undefined>
   write(value: SessionExperiencePreferences): Promise<void>
 }
