@@ -111,3 +111,40 @@ test("delegated workers release capacity while waiting and restore the same clai
   await lifecycle.waitForChild(reconciledParent.id)
   assert.equal((await lifecycle.idle(reconciledParent.id)).status, "idle")
 })
+
+test("late activity events cannot reactivate idle or stopped workers without explicit activation", async () => {
+  const { createWorkerLifecycle } = await import("../../../../src/contexts/worker-lifecycle/application/create-worker-lifecycle.ts")
+  const records = new Map()
+  const workers = {
+    find: async id => records.get(id),
+    findBySession: async id => [...records.values()].find(worker => worker.reference.sessionHandle === id),
+    save: async worker => { records.set(worker.id, worker) },
+    create: async worker => { records.set(worker.id, worker) },
+    savePolicySnapshots: async () => {},
+    loadPolicySnapshots: async () => ({}),
+    recordAction: async () => {},
+    recordFailure: async () => {},
+    recordRecurrenceStop: async () => {},
+    recordStop: async (id, stopped, at, reason) => {
+      const worker = records.get(id)
+      records.set(id, { ...worker, status: stopped ? "stopped" : "unknown", activeToolCalls: [], updatedAt: at, terminalReason: reason })
+    },
+    list: async () => [...records.values()],
+  }
+  const lifecycle = await createWorkerLifecycle({
+    workers, runtime: { stop: async () => ({ stopped: true }) }, now: () => 100,
+  })
+  const worker = await lifecycle.register({
+    id: "late-event-worker", targetId: "parent",
+    reference: { runtime: "opencode", sessionHandle: "late-event-session" },
+    agent: "build", actualModel: "provider/model", role: "delegated",
+  })
+  await lifecycle.progress(worker.id, true)
+  await lifecycle.idle(worker.id)
+  assert.equal((await lifecycle.progress(worker.id, true)).status, "idle")
+  assert.deepEqual((await lifecycle.toolStarted(worker.id, "late-tool")).activeToolCalls, [])
+  assert.equal((await lifecycle.activate(worker.id)).status, "running")
+  await lifecycle.stop(worker.id, "paused")
+  assert.equal((await lifecycle.progress(worker.id, true)).status, "stopped")
+  assert.deepEqual((await lifecycle.toolStarted(worker.id, "late-tool-2")).activeToolCalls, [])
+})
