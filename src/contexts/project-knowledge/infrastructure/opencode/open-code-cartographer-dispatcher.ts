@@ -36,7 +36,7 @@ export class OpenCodeCartographerDispatcher implements CartographerDispatchPort 
       id: "cartographer:" + input.parentSessionId + ":" + parentMessage.info.id,
       parentSessionId: input.parentSessionId,
       parentMessageId: parentMessage.info.id,
-      parentAgent: parentMessage.info.agent,
+      parentAgent: parentMessage.info.agent ?? "build",
       ...(session.data.permission ? { parentPermission: session.data.permission } : {}),
       ...(parentMessage.info.variant ? { parentVariant: parentMessage.info.variant } : {}),
       description: "Refresh the project context map",
