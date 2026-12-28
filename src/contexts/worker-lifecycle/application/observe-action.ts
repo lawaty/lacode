@@ -48,10 +48,16 @@ export function createObserveAction(deps: {
     }
     try {
       await deps.workers.recordRecurrenceStop(worker.id, worker.reference, recurrence, stopped, deps.now(), detail)
-      if (stopped) await deps.releaseCapacity(worker.id)
     } catch (error) {
       const warning = error instanceof Error ? error.message : String(error)
       persistenceWarning = [persistenceWarning, warning].filter(Boolean).join("; ")
+    }
+    if (stopped) {
+      try { await deps.releaseCapacity(worker.id) }
+      catch (error) {
+        const warning = error instanceof Error ? error.message : String(error)
+        persistenceWarning = [persistenceWarning, warning].filter(Boolean).join("; ")
+      }
     }
     return { kind: "trip" as const, stopped, recurrence, detail, observedAt: deps.now(), persistenceWarning }
   }
