@@ -1,0 +1,62 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { FileWorkerRepository } from "../../../../src/contexts/worker-lifecycle/infrastructure/file-worker-repository.ts"
+import { OpenCodeWorkerRuntime } from "../../../../src/contexts/worker-lifecycle/infrastructure/opencode/open-code-worker-runtime.ts"
+import { OpenCodeWorkerObserver } from "../../../../src/contexts/worker-lifecycle/infrastructure/opencode/open-code-worker-observer.ts"
+import { createWorkerLifecycle } from "../../../../src/contexts/worker-lifecycle/application/create-worker-lifecycle.ts"
+
+test("OpenCode adapter tracks root and child sessions and stops only the recurring worker", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "lacode-opencode-observer-"))
+  try {
+    const sessions = [
+      { id: "root-1", title: "Root session" },
+      { id: "child-1", parentID: "root-1", title: "Child worker" },
+    ]
+    const aborted = []
+    const client = {
+      session: {
+        list: async () => ({ data: sessions }),
+        status: async () => ({ data: { "root-1": { type: "idle" }, "child-1": { type: "busy" } } }),
+        messages: async () => ({ data: [] }),
+        abort: async ({ path }) => { aborted.push(path.id); return { data: true } },
+      },
+    }
+    const repository = new FileWorkerRepository(directory, "/project")
+    const runtime = new OpenCodeWorkerRuntime(client, "/project")
+    const lifecycle = await createWorkerLifecycle({
+      workers: repository,
+      runtime,
+      actionPolicy: { identicalActionThreshold: 2, cycleRepeatThreshold: 3, maxHistory: 8, cyclePeriods: [2] },
+    })
+    const observer = new OpenCodeWorkerObserver(client, "/project", repository, lifecycle, async () => {})
+    await observer.hydrate()
+
+    const root = await repository.findBySession("root-1")
+    const child = await repository.findBySession("child-1")
+    assert.equal(root.role, "root")
+    assert.equal(root.status, "idle")
+    assert.equal(child.role, "delegated")
+    assert.equal(child.status, "running")
+
+    await observer.onEvent({ type: "session.status", properties: { sessionID: "root-1", status: { type: "busy" } } })
+    assert.equal((await repository.findBySession("root-1")).status, "running")
+
+    const part = (callID) => ({
+      id: "part-" + callID, sessionID: "child-1", messageID: "message-1",
+      type: "tool", callID, tool: "bash",
+      state: { status: "completed", input: { command: "npm test" }, output: "same", title: "test", metadata: {}, time: { start: 1, end: 2 } },
+    })
+    await observer.onEvent({ type: "message.part.updated", properties: { part: part("call-1") } })
+    await observer.onEvent({ type: "message.part.updated", properties: { part: part("call-2") } })
+    assert.deepEqual(aborted, ["child-1"])
+    assert.equal((await repository.findBySession("child-1")).status, "stopped")
+
+    await observer.onEvent({ type: "session.idle", properties: { sessionID: "root-1" } })
+    assert.equal((await repository.findBySession("root-1")).status, "idle")
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
