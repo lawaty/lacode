@@ -209,7 +209,10 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
       )
       if (existingCartographer) return
       const changedFiles = await projectChanges.changedFiles()
-      if (!changedFiles.length) return
+      const currentAudit = await auditProjectKnowledge(knowledgeRepository)
+      if (!changedFiles.length && currentAudit.ok) return
+      const missingMaps = (await Promise.all(["architecture.md", "contexts.md", "conventions.md", "workflows.md", "decisions.md", "vocab.md"].map(file => knowledgeRepository.readMap(file)))).some(value => value === undefined)
+      const mode = missingMaps ? "initialize" : changedFiles.length ? "update" : "review"
       const session = await client.session.get({ path: { id: sessionId }, query: { directory } })
       if (session.error || !session.data) return
       const messages = await client.session.messages({ path: { id: sessionId }, query: { directory } })
@@ -228,7 +231,8 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
         description: "Refresh the project context map",
         prompt: [
           "Maintain the six-file project navigation map under .lacode/context/ using the Cartographer instructions.",
-          "Mode: " + ((await Promise.all(["architecture.md", "contexts.md", "conventions.md", "workflows.md", "decisions.md", "vocab.md"].map(file => knowledgeRepository.readMap(file)))).some(value => value === undefined) ? "initialize" : "update"),
+          "Mode: " + mode,
+          ...(currentAudit.issues.length ? ["Current map findings:", ...currentAudit.issues.slice(0, 30).map(issue => "- " + issue.file + (issue.line ? ":" + issue.line : "") + " [" + issue.kind + "] " + issue.message)] : []),
           "Files changed since the last successful map run:",
           ...changedFiles.map(file => "- " + file),
           "Inspect only relevant files and immediate neighbors. Do not modify source or project documentation.",
