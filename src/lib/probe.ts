@@ -370,7 +370,7 @@ const probeOne = async (client: ProbeClient, opts: ProbeOptions, model: string, 
       // withdrawn model id, and let a later probe re-admit it once the key is fixed.
       // A daily-exhausted model keeps its daily cooldown: do not overwrite it.
       if (!wasQuota) {
-        const recorded = recordStrike(s, model, AUTH_FAILURE_REASON, AUTH_FAILURE_COOLDOWN_MS)
+        const recorded = recordStrike(s, model, AUTH_FAILURE_REASON, AUTH_FAILURE_COOLDOWN_MS, undefined, undefined, text)
         strikes = recorded?.strikes
         kind = "benched"
       }
@@ -392,7 +392,7 @@ const probeOne = async (client: ProbeClient, opts: ProbeOptions, model: string, 
           strikes = recorded?.strikes
           kind = "benched"
         } else {
-          const recorded = recordStrike(s, model, REASON_UNRESPONSIVE, 0)
+          const recorded = recordStrike(s, model, REASON_UNRESPONSIVE, 0, undefined, undefined, text)
           strikes = recorded?.strikes
           kind = "benched"
         }
@@ -406,7 +406,7 @@ const probeOne = async (client: ProbeClient, opts: ProbeOptions, model: string, 
       const stated = statedCooldown(text)
       if (stated !== undefined) {
         if (!wasQuota) {
-          const recorded = recordStrike(s, model, shortReason(text), stated)
+          const recorded = recordStrike(s, model, shortReason(text), stated, undefined, undefined, text)
           strikes = recorded?.strikes
         }
       } else if (opts.benchFailures) {
@@ -415,7 +415,7 @@ const probeOne = async (client: ProbeClient, opts: ProbeOptions, model: string, 
         // there is no window to keep here, and re-asking on the next spawn would
         // reintroduce the round trip preflight exists to remove.
         if (!wasQuota) {
-          const recorded = recordStrike(s, model, shortReason(text), 0)
+          const recorded = recordStrike(s, model, shortReason(text), 0, undefined, undefined, text)
           strikes = recorded?.strikes
           kind = "benched"
         }

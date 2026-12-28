@@ -91,7 +91,9 @@ const cooling = (id, dir, models, ms, reason = "quota") => {
   const s = pool.state({ id, dir, modelsFile: PRESET })
   pool.init(s, () => {})
   pool.ensureSlots(s, () => {})
-  for (const model of models) pool.recordStrike(s, model, reason, ms)
+  // Use exactUntil so test-only short cooldowns are not raised to the runtime
+  // RATE_LIMIT_MIN_COOLDOWN_MS floor.
+  for (const model of models) pool.recordStrike(s, model, reason, undefined, undefined, Date.now() + ms)
   return s
 }
 

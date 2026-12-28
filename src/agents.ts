@@ -161,12 +161,13 @@ export const TIME_BOX_PARENT_RULE =
   + "batches beat one huge task."
   + " When a task result or receipt says a subagent was interrupted, read the "
   + "`Where it stopped` summary in the receipt to see what it had done. You own the "
-  + "next step: either resume that same child by calling the task tool with its "
-  + "`task_id` and a prompt carrying the user's new instructions (its context is "
-  + "intact), using the agent/subagent_type recorded in the receipt's `agent` field (or keep the same agent), "
-  + "or spawn a fresh sub-agent seeded from the handoff file named in the "
-  + "receipt. The user does not need to supply ids or call the task tool; never "
-  + "discard a paused child session or restart from scratch."
+  + "next step: spawn a FRESH sub-agent (bare agent type) so LaCode routes it to a "
+  + "healthy slot, seeding its prompt with the objective and the handoff file named "
+  + "in the receipt; do not reuse the interrupted `task_id` while its slot/provider "
+  + "is cooling. Resume the same child by `task_id` only if that slot/provider is "
+  + "healthy again, using the agent/subagent_type recorded in the receipt's `agent` "
+  + "field (or keep the same agent). The user does not need to supply ids or call "
+  + "the task tool; carry the handoff context forward, never restart from scratch."
 export const QUESTION_FALLBACK_RULE = `# Questions
 
 If the question tool is rejected, denied, or fails (for example because you are a nested subagent), do not wait or retry: make your best judgment, proceed with the task, and state the assumption in your final report.`

@@ -158,6 +158,11 @@ const dirB = scratch()
     "a compound hours+minutes+seconds retry window must be parsed completely",
   )
   assert(pool.statedCooldown("no window here") === undefined, "text with no stated window must stay undefined")
+  assert(pool.statedCooldown("retry in 30s then 500m later") === 30 * 1000, "numbers after unrelated text must not be summed")
+  assert(pool.statedCooldown("retry in 30s 20m") === 30 * 1000, "only a descending h->m->s run is one window")
+  assert(pool.statedCooldown("retry in 30m 1h") === 30 * 60 * 1000, "an ascending unit stops the run")
+  assert(pool.statedCooldown("retry in 1h 30s") === (60 * 60 + 30) * 1000, "descending units may skip minutes")
+  assert(pool.statedCooldown("retry in 1h 5m (request 999s)") === (60 + 5) * 60 * 1000, "contiguous run stops before trailing noise")
 
   // 3c. quota-exhausted windows are honoured up to the 24h quota cap, while a
   // generic rate-limit window still hits the 6h generic cap.
@@ -786,6 +791,147 @@ const dirB = scratch()
   } finally {
     Date.now = realNow
   }
+}
+
+// Regression: daily classification requires real provider raw text evidence.
+{
+  const now = Date.UTC(2026, 5, 8, 12, 30, 0)
+  const expected = Date.UTC(2026, 5, 9, 0, 5, 0)
+  const realNow = Date.now
+  Date.now = () => now
+  try {
+    const dir = scratch()
+    const model = SLOTS[0].model
+    const s = pool.state({ id: "daily-raw", dir, modelsFile: PRESET })
+    pool.ensureSlots(s, () => {})
+    s.dirReady = true
+
+    // Genuine raw daily text -> daily record + midnight/reset behavior preserved.
+    const dailyText = "You have exceeded your daily quota. Resets at 00:00 UTC."
+    const recDaily = pool.recordStrike(s, model, "rate-limited", undefined, "quota", undefined, dailyText)
+    assert(recDaily?.daily === true, `raw daily text must produce daily record, got ${JSON.stringify(recDaily)}`)
+    assert(recDaily?.cause === "daily-quota", `raw daily text cause must be daily-quota, got ${recDaily?.cause}`)
+    assert(recDaily?.until === expected, `raw daily text must use next daily reset, got delta ${(recDaily.until - now) / 1000}s`)
+
+    // A provider-stated retry window that is genuinely daily (raw text matches) still uses daily handling.
+    const recDailyStated = pool.recordStrike(s, model, "rate-limited", 2 * 60 * 60 * 1000, "quota", undefined, "daily limit reached, try again tomorrow")
+    assert(recDailyStated?.daily === true, "stated window + daily raw text must stay daily")
+    assert(recDailyStated?.until === now + 2 * 60 * 60 * 1000, `stated daily window must be honoured, got delta ${(recDailyStated.until - now) / 1000}s`)
+
+    // Plain 429 quota without daily text uses normal quota backoff, not midnight.
+    const dir2 = scratch()
+    const s2 = pool.state({ id: "daily-raw-2", dir: dir2, modelsFile: PRESET })
+    pool.ensureSlots(s2, () => {})
+    s2.dirReady = true
+    const recQuota = pool.recordStrike(s2, model, "quota", undefined, "quota", undefined, "429 Too Many Requests: quota exceeded")
+    assert(recQuota?.daily !== true, "plain quota without daily text must not be daily")
+    assert(recQuota?.cause === "quota", `plain quota cause stays quota, got ${recQuota?.cause}`)
+    assert(recQuota?.until === now + 15 * 60 * 1000, `plain quota should use normal quota backoff, got delta ${(recQuota.until - now) / 1000}s`)
+
+    // Transient/generic failures must never become daily, no midnight cooldown.
+    const transients = [
+      "EAI_AGAIN temporary DNS failure",
+      "connect ECONNRESET 1.2.3.4:443",
+      "request timeout after 30000ms",
+      "insufficient credit balance",
+      "empty response",
+      "quota exceeded",
+      "rate-limited",
+      "429 Too Many Requests",
+      "service overloaded",
+      "scan-kept failure",
+    ]
+    for (const [i, msg] of transients.entries()) {
+      const d = scratch()
+      const st = pool.state({ id: `daily-raw-t-${i}`, dir: d, modelsFile: PRESET })
+      pool.ensureSlots(st, () => {})
+      st.dirReady = true
+      const rec = pool.recordStrike(st, model, "rate-limited", undefined, "quota", undefined, msg)
+      assert(rec?.daily !== true, `transient/generic must not be daily: ${msg}`)
+      assert(rec?.cause !== "daily-quota", `transient/generic must not get daily-quota cause: ${msg}`)
+      assert(rec?.until !== expected, `transient/generic must not use midnight reset: ${msg}`)
+    }
+
+    // No raw text supplied: synthetic reason tokens must NOT classify as daily.
+    const dir3 = scratch()
+    const s3 = pool.state({ id: "daily-raw-3", dir: dir3, modelsFile: PRESET })
+    pool.ensureSlots(s3, () => {})
+    s3.dirReady = true
+    for (const token of ["daily-quota", "quota", "rate-limited", "overloaded", "credit", "timeout", "EAI_AGAIN", "ECONNRESET", "empty response"]) {
+      const rec = pool.recordStrike(s3, model, token)
+      assert(rec?.daily !== true, `synthetic reason token must not classify as daily: ${token}`)
+      assert(rec?.cause !== "daily-quota", `synthetic reason token must not yield daily-quota cause: ${token}`)
+    }
+
+    // No raw text but reason contains genuine daily text -> still counts (backward compat for real text reasons).
+    const dir4 = scratch()
+    const s4 = pool.state({ id: "daily-raw-4", dir: dir4, modelsFile: PRESET })
+    pool.ensureSlots(s4, () => {})
+    s4.dirReady = true
+    const recReasonDaily = pool.recordStrike(s4, model, "daily limit reached, try again tomorrow")
+    assert(recReasonDaily?.daily === true, "genuine daily text in reason (no rawText) should still count")
+    assert(recReasonDaily?.until === expected, "genuine daily text in reason should use daily reset")
+    assert(recReasonDaily?.until === expected, "genuine daily text in reason should use daily reset")
+  } finally {
+    Date.now = realNow
+  }
+}
+
+// 25. quota strikes enforce a 120s cooldown floor, and a repeat strike without a
+// stated window escalates to the exponential backoff
+{
+  const dir = scratch()
+  const m = await mk("p25", dir)
+  const slot = heaviest()
+  const err = rateError("Rate limit exceeded", { responseHeaders: { "retry-after": "1" } }) // 1s stated
+
+  // 1st strike: short stated window is floored to 120s.
+  await m.limitEvent(slot.provider, slot.modelID, err)
+  const status1 = await m.status()
+  const secs1 = Number(new RegExp(`${escape(slot.modelID)} for (\\d+)s`).exec(status1)?.[1])
+  assert(secs1 >= 120, `first quota strike must enforce 120s floor, got ${secs1}s`)
+
+  // 2nd strike with no stated window: backoff escalates to 30m (1800s).
+  await m.limitEvent(slot.provider, slot.modelID, rateError("Rate limit exceeded. Please try again later."))
+  const status2 = await m.status()
+  const secs2 = Number(new RegExp(`${escape(slot.modelID)} for (\\d+)s`).exec(status2)?.[1])
+  assert(secs2 >= 1800, `second quota strike must escalate to backoff, got ${secs2}s`)
+
+  // Routing check
+  const pick = await m.spawn("p25-spawn")
+  assert(pick !== variantOf(slot), `routing must skip cooled model, got ${pick}`)
+}
+
+// 26. non-quota causes are not subject to the 120s floor
+{
+  const dir = scratch()
+  const model = SLOT_MODELS[0]
+  const s = pool.state({ id: "p26-state", dir, modelsFile: PRESET })
+  pool.ensureSlots(s, () => {})
+  s.dirReady = true
+  const before = Date.now()
+  const strike = pool.recordStrike(s, model, "hang")
+  const ms = strike ? strike.until - before : NaN
+  // "hang" uses COOLDOWN_BASE_MS = 60s, not the 120s quota floor.
+  assert(ms >= 55_000 && ms <= 65_000, `non-quota cause must keep the 60s base cooldown, got ${ms}ms`)
+}
+
+// 27. legacy on-disk daily-quota records remain honoured until their reset
+{
+  const dir = scratch()
+  const model = SLOT_MODELS[0]
+  const s = pool.state({ id: "legacy-daily", dir, modelsFile: PRESET })
+  pool.init(s, () => {})
+  pool.ensureSlots(s, () => {})
+  const until = Date.now() + 6 * 60 * 60 * 1000
+  const file = `limit.${model.replace(/[^a-zA-Z0-9._-]/g, "__")}.json`
+  writeFileSync(
+    join(dir, file),
+    JSON.stringify({ model, until, strikes: 1, reason: "daily-quota", last: Date.now(), cause: "daily-quota", daily: true }),
+  )
+  const cooling = pool.readLimits(s)
+  const rec = cooling.get(model)
+  assert(rec?.daily === true && rec?.until === until, `a legacy daily record must stay cooling until its reset, got ${JSON.stringify(rec)}`)
 }
 
 globalThis.fetch = realFetch

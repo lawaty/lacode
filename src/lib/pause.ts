@@ -42,6 +42,7 @@ export type PauseRecord = {
   resumedAt?: number
   handoffPath?: string
   handoffSummary?: string
+  slotCooling?: boolean
 }
 
 /** Max ledger rows kept; oldest are dropped when trimming. */
@@ -320,24 +321,53 @@ export function formatPauseReceipt(record: PauseRecord): string {
   }
 
   const options: string[] = []
-  if (effectiveID) {
+  if (record.handoffPath) {
     options.push(
-      `(a) resume this child by calling the task tool with task_id="${effectiveID}" and a prompt containing the user's new instructions (its full context is intact)`,
+      `(a) start a FRESH sub-agent from the handoff at ${record.handoffPath} so LaCode routes it to a healthy slot (preferred when the interrupted slot was rate-limited or unhealthy)`,
     )
   }
-  if (record.handoffPath) {
-    options.push(`(b) start a fresh sub-agent from the handoff at ${record.handoffPath}`)
+  if (effectiveID && !record.slotCooling) {
+    const label = record.handoffPath ? "b" : "a"
+    options.push(
+      `(${label}) resume this child by calling the task tool with task_id="${effectiveID}" and a prompt containing the user's new instructions (only if its slot/provider is healthy again)`,
+    )
   }
 
-  if (options.length === 0) {
-    lines.push("You own the next step. Do not discard this state.")
-  } else {
+  if (record.slotCooling && !record.handoffPath && effectiveID) {
     lines.push(
-      `You own the next step: wait for the user's direction, then either ${options.join(", or ")}. Do not discard this state or restart from scratch.`,
+      `You own the next step: wait for the interrupted slot's cooldown, then start a fresh sub-agent; do not resume task_id="${effectiveID}" while its slot is cooling.`,
     )
+  } else if (options.length === 0) {
+    lines.push("You own the next step.")
+  } else if (record.handoffPath) {
+    lines.push(
+      `You own the next step: wait for the user's direction, then ${options.join(", or ")}. Prefer the fresh spawn so LaCode can pick a healthy slot; do not reuse the interrupted task_id while its slot is cooling.`,
+    )
+  } else {
+    lines.push(`You own the next step: wait for the user's direction, then ${options.join(", or ")}.`)
   }
 
   return lines.join("\n\n")
+}
+
+/** Compose the handoff markdown a fresh sub-agent can start from. */
+export function formatHandoffDocument(
+  record: Pick<PauseRecord, "prompt" | "handoffSummary">,
+  activity = "",
+): string {
+  const parts: string[] = []
+  if (typeof record.prompt === "string" && record.prompt.trim() !== "") {
+    parts.push(`## Objective\n\n${truncateText(record.prompt.trim(), 1000, "…")}`)
+  }
+  if (typeof record.handoffSummary === "string" && record.handoffSummary.trim() !== "") {
+    const summary = record.handoffSummary
+      .trim()
+      .replace(/^## Recent sub-agent activity\s*/i, "")
+      .trim()
+    if (summary) parts.push(`## Where it stopped\n\n${truncateText(summary, 800, "… (truncated)")}`)
+  }
+  if (typeof activity === "string" && activity.trim() !== "") parts.push(activity.trim())
+  return parts.join("\n\n")
 }
 
 // ---------------------------------------------------------------------------

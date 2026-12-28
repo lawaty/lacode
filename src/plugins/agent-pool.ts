@@ -7,7 +7,7 @@ import { neutralizeInterleaved, stripForeignReasoning } from "../lib/reasoning.t
 import * as probe from "../lib/probe.ts"
 import { claimDesktopNotice, notifyDesktop } from "../lib/desktop-notify.ts"
 import { requestQuickRefresh } from "../lib/quick-refresh.ts"
-import { appendPause, extractTaskHandle, formatPauseReceipt, findPause, markResumed, summarizeMessages, writeHandoff } from "../lib/pause.ts"
+import { appendPause, extractTaskHandle, formatHandoffDocument, formatPauseReceipt, findPause, markResumed, summarizeMessages, writeHandoff } from "../lib/pause.ts"
 import type { Claim } from "../lib/pool.ts"
 import type { PauseCause, PauseRecord } from "../lib/pause.ts"
 import { reportDebug } from "../lib/reporter.ts"
@@ -787,6 +787,11 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
     const effectiveID = taskID ?? childSessionID
     if (effectiveID) record.taskID = effectiveID
     if (childSessionID) record.childSessionID = childSessionID
+    if (report.model) {
+      record.model = report.model
+      const cool = s.cooling.get(report.model)
+      if (cool && cool.until > Date.now()) record.slotCooling = true
+    }
     reaperKeys.delete(key)
     // Best-effort handoff snapshot of the child's activity. Never throws into
     // the hook: a missing API, a timeout, or a filesystem error degrades to a
@@ -802,7 +807,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         if (Array.isArray(data)) {
           record.handoffSummary = summarizeMessages(data, { maxMessages: 4, maxChars: 700 })
           const md = summarizeMessages(data)
-          const path = writeHandoff(childSessionID, md)
+          const path = writeHandoff(childSessionID, formatHandoffDocument(record, md))
           if (path) record.handoffPath = path
         }
       } catch (error) {
@@ -1090,7 +1095,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
     sessionID: string | undefined,
     model: string,
     reason: string,
-    opts?: { stated?: number; cool?: boolean },
+    opts?: { stated?: number; cool?: boolean; rawText?: string },
   ) => {
     const entry = claimFor(sessionID)
     if (entry) {
@@ -1140,7 +1145,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           const namedModel = typeof model === "string" && model.includes("/") && !model.startsWith("?") ? model : undefined
           const targetModel = namedModel ?? pooled.model
           const targetSlot = s.slots.find((sl) => sl.model === targetModel)?.index ?? pooled.slot
-          if (opts?.cool !== false) pool.recordStrike(s, targetModel, reason, opts?.stated)
+          if (opts?.cool !== false) pool.recordStrike(s, targetModel, reason, opts?.stated, undefined, undefined, opts?.rawText)
           const kill = await abortSession(sessionID)
           const key = [...spawns.keys()].find((k) => k.startsWith(`${pooled.parentID}:`) && spawns.get(k)?.model === targetModel)
             ?? [...s.own.entries()].find(([, c]) => c.s === pooled.parentID && c.m === targetModel && !c.g)?.[0]
@@ -1884,6 +1889,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           // is what lets a provider with its own vocabulary count, and it is the
           // only signal there is when the provider is not named.
           const message = typeof status?.message === "string" ? status.message : ""
+          const rawStatusText = [reason, message].filter(Boolean).join("\n")
           const auth = pool.isAuthFailureText(reason) || pool.isAuthFailureText(message)
           const limited = reason === "free_tier_limit" || pool.isLimitText(reason) || pool.isLimitText(message) || auth
           if (status?.type === "retry" && limited) {
@@ -1954,7 +1960,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
                 await markProviderDegradation(log, own.claim.m, "endpoint-unavailable")
               } else {
                 const stated = pool.statedCooldown(message)
-                const strike = pool.recordStrike(s, own.claim.m, named, stated)
+                const strike = pool.recordStrike(s, own.claim.m, named, stated, undefined, undefined, rawStatusText)
                 if (strike) {
                   await log("warn", `limit on ${own.claim.m} (${named}); cooling it for ${Math.round((strike.until - Date.now()) / 1000)}s`, {
                     model: own.claim.m,
@@ -1967,10 +1973,10 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
             // The provider is benched, but the task already retrying on it is not:
             // abort it now rather than leave it to burn the whole retry budget.
             if (provider) {
-              await failOver(sessionID, provider ?? own?.claim.m ?? "?", named, { stated: undefined, cool: false })
+              await failOver(sessionID, provider ?? own?.claim.m ?? "?", named, { stated: undefined, cool: false, rawText: rawStatusText })
             } else {
               const stated = outage ? undefined : pool.statedCooldown(message)
-              await failOver(sessionID, own?.claim.m ?? "?", named, { stated, cool: !own })
+              await failOver(sessionID, own?.claim.m ?? "?", named, { stated, cool: !own, rawText: rawStatusText })
             }
           }
           return
@@ -2159,6 +2165,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
                       unsupported ? pool.INVALID_REQUEST_COOLDOWN_MS : undefined,
                       undefined,
                       protocol ? Date.now() + pool.PROTOCOL_FAILURE_COOLDOWN_MS : undefined,
+                      haystack,
                     )
                 if (strike) {
                   await log(
@@ -2214,7 +2221,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
               await markProviderDegradation(log, own.claim.m, "endpoint-unavailable")
             } else {
               stated = (status === 429 ? pool.statedCooldown(haystack, pool.MAX_QUOTA_COOLDOWN_MS) : pool.statedCooldown(haystack)) ?? pool.retryAfterMs(error?.data?.responseHeaders, status === 429 ? pool.MAX_QUOTA_COOLDOWN_MS : undefined)
-              const strike = pool.recordStrike(s, own.claim.m, named, stated, status === 429 ? "quota" : undefined)
+              const strike = pool.recordStrike(s, own.claim.m, named, stated, status === 429 ? "quota" : undefined, undefined, haystack)
               if (strike) {
                 await log("warn", `limit on ${own.claim.m} (${named}); cooling it for ${Math.round((strike.until - Date.now()) / 1000)}s from a terminal session.error`, {
                   model: own.claim.m,
@@ -2227,7 +2234,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
               }
             }
           }
-          await failOver(sessionID, own?.claim.m ?? "?", named, { stated, cool: !own })
+          await failOver(sessionID, own?.claim.m ?? "?", named, { stated, cool: !own, rawText: haystack })
           if (own && s.own.has(own.key)) {
             pool.release(s, own.key)
             await log("warn", `released ${own.claim.v} claim on ${own.claim.m} after a terminal session error (abort did not confirm)`, {
@@ -2540,6 +2547,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
                     undefined,
                     undefined,
                     protocol ? Date.now() + pool.PROTOCOL_FAILURE_COOLDOWN_MS : undefined,
+                    haystack,
                   )
               if (strike) {
                 await log(
@@ -2667,7 +2675,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         }
         const reason = auth ? pool.AUTH_FAILURE_REASON : pool.limitReason(haystack)
         const stated = auth ? pool.AUTH_FAILURE_COOLDOWN_MS : ((status === 429 ? pool.statedCooldown(haystack, pool.MAX_QUOTA_COOLDOWN_MS) : pool.statedCooldown(haystack)) ?? pool.retryAfterMs((info.error as { data?: { responseHeaders?: Record<string, string> } }).data?.responseHeaders, status === 429 ? pool.MAX_QUOTA_COOLDOWN_MS : undefined))
-        const strike = pool.recordStrike(s, model, reason ?? "rate-limited", stated, status === 429 ? "quota" : undefined)
+        const strike = pool.recordStrike(s, model, reason ?? "rate-limited", stated, status === 429 ? "quota" : undefined, undefined, haystack)
         if (strike) await log("warn", `cooling ${model} for ${Math.round((strike.until - Date.now()) / 1000)}s (${reason ?? "rate-limited"}, strike ${strike.strikes})`)
         if (strike && isAccountQuotaProvider(pool.providerOf(model), reason ?? "rate-limited", haystack)) {
           pool.coolProvider(s, pool.providerOf(model), strike.until, reason ?? "rate-limited", new Set([model]))
@@ -2677,7 +2685,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         // The strike above already cooled `model`, so failOver must not record a
         // second strike when the child has no bound claim (that doubled the
         // cooldown and filed it under a stale model).
-        await failOver(info.sessionID, model, reason ?? "rate-limited", { stated, cool: false })
+        await failOver(info.sessionID, model, reason ?? "rate-limited", { stated, cool: false, rawText: haystack })
       } catch (error) {
         await log("error", `limit detection failed: ${String(error)}`)
       }

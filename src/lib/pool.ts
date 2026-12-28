@@ -71,6 +71,7 @@ export const HANG_COOLDOWN_MS = 10 * 60 * 1000
 // A transient upstream outage self-resolves, so it is cooled briefly and re-probed
 // rather than escalated like a strike. See coolUnavailable().
 export const UNAVAILABLE_COOLDOWN_MS = 60 * 1000
+export const RATE_LIMIT_MIN_COOLDOWN_MS = 2 * 60 * 1000
 /**
  * The reason a transient outage is filed under.
  *
@@ -1072,19 +1073,29 @@ export const statedCooldown = (text: string, maxMs?: number): number | undefined
     Number.isFinite(ms) && ms > 0 && ms <= cap ? ms : undefined
   const lead = /(?:resets?|retry(?:\s+again)?)\s+in\s+([\s\S]{0,80})/i.exec(text)
   if (!lead) return undefined
+  const tail = lead[1]
   const unitRe = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)/gi
   let total = 0
   let matched = 0
-  for (const part of lead[1].matchAll(unitRe)) {
+  let cursor = 0
+  let lastRank = Infinity
+  for (const part of tail.matchAll(unitRe)) {
     const value = Number(part[1])
-    if (!Number.isFinite(value)) {
-      matched = 0
-      break
-    }
+    if (!Number.isFinite(value)) break
     const unit = part[2].toLowerCase()
-    const factor = unit.startsWith("h") ? 60 * 60 * 1000 : unit.startsWith("m") ? 60 * 1000 : 1000
+    const rank = unit.startsWith("h") ? 3 : unit.startsWith("m") ? 2 : 1
+    // Only the first contiguous, strictly descending h -> m -> s run describes the
+    // window; later numbers belong to unrelated text (ids, counts, other clauses).
+    if (matched > 0) {
+      const gap = tail.slice(cursor, part.index)
+      if (gap.trim() !== "" || rank >= lastRank) break
+    }
+    const factor = rank === 3 ? 60 * 60 * 1000 : rank === 2 ? 60 * 1000 : 1000
     total += value * factor
     matched++
+    cursor = part.index + part[0].length
+    lastRank = rank
+    if (matched >= 3) break
   }
   if (matched === 0) return undefined
   return bounded(Math.round(total))
@@ -1901,14 +1912,22 @@ export function recordPaidSpend(s: State, cents: number, now = Date.now()): { wi
  * REAL limit on that model would start at strike 2 and take twice the window --
  * a healthy provider benched for the quota window over a moment's outage.
  */
-export function recordStrike(s: State, model: string, reason: string, stated?: number, causeOverride?: StrikeCause, exactUntil?: number) {
+export function recordStrike(s: State, model: string, reason: string, stated?: number, causeOverride?: StrikeCause, exactUntil?: number, rawText?: string) {
   if (!s.dirReady) return
   // An outage is cooled flat and is never a strike, whatever window the caller
   // stated: one short window says "not right now", and the strike memory is
   // left alone so the next real failure on this model starts at strike 1.
   if (FLAT_OUTAGE_REASONS.has(reason)) return coolUnavailable(s, model, stated, reason)
   const cause = causeOverride ?? strikeCause(reason)
-  const daily = cause === "daily-quota" || isDailyQuotaReason(reason)
+  // Daily classification requires evidence from real provider text. When raw
+  // provider text is supplied, only that text may mark daily (no synthetic
+  // reason/cause override). When absent, only genuine daily text in the reason
+  // string counts -- never synthetic tokens like "daily-quota"/"quota"/
+  // "rate-limited"/"overloaded"/"credit"/timeout/DNS/reset/empty-response.
+  const daily = typeof rawText === "string"
+    ? isDailyQuotaText(rawText)
+    : (reason !== "daily-quota" && isDailyQuotaText(reason))
+  const effectiveCause = (!daily && cause === "daily-quota" && typeof rawText !== "string") ? "quota" : cause
   const now = Date.now()
   // A bucket is a shared quota: a limit on one line is evidence about every
   // line in it, so the whole group is benched with the same window. Without a
@@ -1939,18 +1958,25 @@ export function recordStrike(s: State, model: string, reason: string, stated?: n
   // correctly and then discarded here.
   const statedCap = quota ? MAX_QUOTA_COOLDOWN_MS : STATED_COOLDOWN_MAX_MS
   const statedOk = typeof stated === "number" && Number.isFinite(stated) && stated > 0 && stated <= statedCap
+
+  // Honour a provider-stated window, but never below the short rate-limit floor:
+  // a provider that says "retry in 1s" (or sends no reset) must not let the same
+  // slot be re-picked immediately and rate-limited again mid-work.
+  const cooldown = quota && !daily ? Math.max(statedOk ? stated : backoff, RATE_LIMIT_MIN_COOLDOWN_MS) : (statedOk ? stated : backoff)
+
   // A daily quota reopens on a calendar boundary (UTC midnight or a stated UTC clock
   // time), not on a guessed backoff. When the provider states a relative reset
   // ("Resets in 5h"), prefer that exact window: it can be sooner than the next
   // calendar boundary and is the whole point of honouring the reset. The 5-minute
   // skew in nextDailyReset covers the no-relative-reset case.
+  const dailyText = typeof rawText === "string" ? rawText : reason
   const computedUntil = daily
-    ? (statedOk ? now + stated : nextDailyReset(reason, now))
-    : now + (statedOk ? stated : backoff)
+    ? (statedOk ? now + stated : nextDailyReset(dailyText, now))
+    : now + cooldown
   const until = typeof exactUntil === "number" && Number.isFinite(exactUntil) && exactUntil > now ? exactUntil : computedUntil
   let strike: Strike | undefined
   for (const target of targets) {
-    const record: Strike = { model: target, until, strikes, reason, last: now, cause: daily ? "daily-quota" : cause, ...(daily ? { daily: true } : {}) }
+    const record: Strike = { model: target, until, strikes, reason, last: now, cause: daily ? "daily-quota" : effectiveCause, ...(daily ? { daily: true } : {}) }
     s.cooling.set(target, record)
     s.strikes.set(target, record)
     s.verifiedAt.delete(target)

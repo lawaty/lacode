@@ -222,6 +222,21 @@ The paid tier sits after the standby block in the one ordered list; it is consul
 - [ ] Given the rolling hour elapses, When the spend is read again, Then the budget is reset.
 - [ ] Given `paidReserve` is enabled and a paid last-resort slot is cooling within its final 15 minutes, When the proactive cooldown probe runs, Then the paid slot is probed and re-admitted if it answers; given `paidReserve` is `0`, Then the automatic probe skips paid slots.
 
+### US-58: A mid-work interruption uses a fresh pool-routed spawn, and cooldowns reflect real limits
+**As a** user whose sub-agent slot gets rate-limited mid-work, **I want** the parent to start a fresh sub-agent routed by LaCode to a healthy slot with the interrupted task's context, **so that** work continues on usable capacity instead of looping on the failed slot or over-benching healthy providers.
+
+The cancellation receipt presents the fresh handoff spawn first; resuming the interrupted `task_id` is only a fallback when that slot/provider has recovered, and is suppressed while the slot is cooling. The handoff file carries the objective, stop point, and recent activity. Rate-limit cooldowns honour a longer provider reset but never drop below a short floor, and a slot is not re-picked immediately after a mid-work rate-limit. Long (`daily-quota`) benches require genuine provider daily wording; generic quota/rate-limit, timeout, DNS, reset, credit, or scan failures use short or normal backoff, never a computed midnight reset. Standbys tolerate one transient scan streak, and only genuine rate-limit rows create rate-limit exclusions.
+
+**Story ID(s) for tests:** US-58
+**Acceptance criteria:**
+- [ ] Given a cancelled task part with a child session, When the receipt is patched, Then it lists starting a fresh sub-agent from the handoff before resuming `task_id` (suppressing resume while the failed slot is cooling), and the handoff file contains Objective and Where-it-stopped sections.
+- [ ] Given a rate-limited mid-work failure with a 1s stated reset, When the next spawn or resumed child is routed, Then the failed slot is cooled for at least the 120s floor and routing picks a different healthy slot.
+- [ ] Given a quota/rate-limit strike with a short stated window, Then its cooldown is at least the rate-limit floor; a longer provider-stated window is honoured; non-quota causes keep their normal base cooldown.
+- [ ] Given a compound stated window followed by unrelated numbers/text, Then only the first contiguous descending h/m/s run is parsed.
+- [ ] Given a transient/scan failure (DNS, reset, timeout, credit, empty response, generic quota), Then no `daily-quota` record or midnight reset is created; genuine provider daily wording still produces daily handling.
+- [ ] Given a standalone standby row with `failStreak` 1, Then it stays eligible; with a current failure row or a repeated streak it does not.
+- [ ] Given a timeout row with a heavy `retryAfter`, Then it is not treated as a rate-limit exclusion.
+
 ### US-39: The pool refresh completes, retries what failed, and never starves
 **As a** user relying on the scored pool, **I want** the refresh to finish even when the machine reboots, **so that** the pool is never stranded on stale scores and a transient provider failure does not erase a model I was using.
 

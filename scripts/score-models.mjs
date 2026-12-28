@@ -483,15 +483,16 @@ async function probeDirect(candidate, provider) {
     if (!response.ok) {
       const detail = parsed?.error?.message ?? body.slice(0, 160)
       const kind = classifyFailure({ status: response.status, reason: detail })
-      const retryAfter =
-        kind === "rate-limited" || kind === "credit" ? retryAfterMs(body, response.headers.get("retry-after")) : undefined
+      // Only a true rate limit carries a retry window; credit/timeout/network
+      // failures must not become long-lived rate-limit exclusions.
+      const retryAfter = kind === "rate-limited" ? retryAfterMs(body, response.headers.get("retry-after")) : undefined
       return { ok: false, ms, reason: `${kind}: ${detail}`, status: response.status, kind, retryAfter }
     }
     // A 200 can still carry an error object (OpenRouter does this).
     if (parsed?.error) {
       const reason = `${parsed.error.message ?? "error"} `.trim()
       const kind = classifyFailure({ status: response.status, reason })
-      return { ok: false, ms, reason, status: response.status, kind, retryAfter: retryAfterMs(reason) }
+      return { ok: false, ms, reason, status: response.status, kind, retryAfter: kind === "rate-limited" ? retryAfterMs(reason) : undefined }
     }
     if (!Array.isArray(parsed?.choices) || parsed.choices.length === 0) {
       return { ok: false, ms, reason: "no choices in response", status: response.status, kind: "unknown" }
@@ -536,7 +537,7 @@ async function probeViaSession(candidate, provider) {
         reason: `session create http ${createRes.status}: ${detail}`,
         status: createRes.status,
         kind,
-        retryAfter: retryAfterMs(detail),
+        retryAfter: kind === "rate-limited" ? retryAfterMs(detail) : undefined,
       }
     }
     id = createdJson?.id ?? createdJson?.data?.id ?? null
@@ -570,14 +571,21 @@ async function probeViaSession(candidate, provider) {
         reason: `http ${msgRes.status}: ${detail}`,
         status: msgRes.status,
         kind,
-        retryAfter: retryAfterMs(detail),
+        retryAfter: kind === "rate-limited" ? retryAfterMs(detail) : undefined,
       }
     }
     const failure = parsed?.error ?? parsed?.info?.error
     if (failure) {
       const reason = failureText(failure).slice(0, 240)
       const kind = classifyFailure({ status: msgRes.status, reason })
-      return { ok: false, ms, reason, status: msgRes.status, kind, retryAfter: retryAfterMs(reason) }
+      return {
+        ok: false,
+        ms,
+        reason,
+        status: msgRes.status,
+        kind,
+        retryAfter: kind === "rate-limited" ? retryAfterMs(reason) : undefined,
+      }
     }
     if (!parsed?.info) {
       return { ok: false, ms, reason: "no response", status: msgRes.status, kind: "unknown" }
@@ -592,7 +600,8 @@ async function probeViaSession(candidate, provider) {
       return { ok: false, ms, reason: `timeout after ${timeoutMs}ms`, kind: "timeout" }
     }
     const reason = failureText(error).slice(0, 240)
-    return { ok: false, ms, reason, kind: classifyFailure({ reason }), retryAfter: retryAfterMs(reason) }
+    const kind = classifyFailure({ reason })
+    return { ok: false, ms, reason, kind, retryAfter: kind === "rate-limited" ? retryAfterMs(reason) : undefined }
   } finally {
     if (id && server) {
       try {

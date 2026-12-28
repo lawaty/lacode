@@ -153,18 +153,28 @@ export const statedCooldownMs = (text) => {
   const cap = limitCap(value)
   const lead = /(?:resets?|retry(?:\s+again)?)\s+in\s+([\s\S]{0,80})/i.exec(value)
   if (!lead) return undefined
+  const tail = lead[1]
   const unitRe = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)/gi
   let total = 0
   let matched = 0
-  for (const part of lead[1].matchAll(unitRe)) {
+  let cursor = 0
+  let lastRank = Infinity
+  for (const part of tail.matchAll(unitRe)) {
     const amount = Number(part[1])
-    if (!Number.isFinite(amount)) {
-      matched = 0
-      break
-    }
+    if (!Number.isFinite(amount)) break
     const unit = part[2].toLowerCase()
-    total += amount * (unit.startsWith("h") ? 60 * 60 * 1000 : unit.startsWith("m") ? 60 * 1000 : 1000)
+    const rank = unit.startsWith("h") ? 3 : unit.startsWith("m") ? 2 : 1
+    // Only the first contiguous, strictly descending h -> m -> s run describes the
+    // window; later numbers belong to unrelated text (ids, counts, other clauses).
+    if (matched > 0) {
+      const gap = tail.slice(cursor, part.index)
+      if (gap.trim() !== "" || rank >= lastRank) break
+    }
+    total += amount * (rank === 3 ? 60 * 60 * 1000 : rank === 2 ? 60 * 1000 : 1000)
     matched++
+    cursor = part.index + part[0].length
+    lastRank = rank
+    if (matched >= 3) break
   }
   if (matched === 0) return undefined
   return bounded(Math.round(total), cap)
@@ -214,13 +224,20 @@ export function selectStandbys(
   { exclude = new Set(), perProviderCap = 2, zenCap = 1, limit = 20, minScore = MIN_SCORE, minContext = MIN_CONTEXT } = {},
 ) {
   const rows = []
+  const failedThisScan = new Set()
+  for (const provider of Array.isArray(scores?.providers) ? scores.providers : []) {
+    for (const row of Array.isArray(provider?.rows) ? provider.rows : []) {
+      if (row && row.ok === false && typeof row.model === "string") failedThisScan.add(row.model)
+    }
+  }
   for (const provider of Array.isArray(scores?.providers) ? scores.providers : []) {
     for (const row of Array.isArray(provider?.rows) ? provider.rows : []) {
       if (!row || row.ok !== true || typeof row.model !== "string" || !row.model.includes("/")) continue
       // A stale success carried beside a current failure is not a healthy
-      // standby: standbys exist to be used the moment a primary goes down, so
-      // only a model that answered cleanly in this scan is eligible.
-      if (Number(row.failStreak ?? 0) > 0) continue
+      // standby. A standalone single-scan streak is tolerated: one transient
+      // scan hiccup should not remove a backup slot before it is ever needed.
+      if (failedThisScan.has(row.model)) continue
+      if (Number(row.failStreak ?? 0) > 1) continue
       const score = Number(row.score)
       if (!Number.isFinite(score) || score < minScore) continue
       const context = Number(row.context ?? 0)

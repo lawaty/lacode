@@ -10,6 +10,7 @@ import {
   writeHandoff,
   extractTaskHandle,
   findPause,
+  formatHandoffDocument,
   formatPauseReceipt,
   listPauses,
   markResumed,
@@ -194,7 +195,7 @@ test("formatPauseReceipt: full record", () => {
   assert.ok(receipt.includes("You own the next step"))
   assert.ok(receipt.includes('task_id="task-1"'))
   assert.ok(receipt.includes("resume this child"))
-  assert.ok(receipt.includes("Do not discard this state or restart from scratch."))
+  assert.ok(!receipt.includes("Do not discard this state or restart from scratch."))
   assert.ok(!receipt.includes("undefined") && !receipt.includes("null"))
 })
 
@@ -223,7 +224,8 @@ test("formatPauseReceipt: missing childSessionID", () => {
   assert.ok(receipt.includes("Interrupted (user-keybinding). Context preserved — task task-1."))
   assert.ok(receipt.includes('task_id="task-1"'))
   assert.ok(!receipt.includes("child session"))
-  assert.ok(receipt.includes("Do not discard this state"))
+  assert.ok(receipt.includes("You own the next step"))
+  assert.ok(!receipt.includes("Do not discard this state"))
   assert.ok(!receipt.includes("undefined") && !receipt.includes("null"))
 })
 
@@ -239,7 +241,7 @@ test("formatPauseReceipt: missing both", () => {
   assert.ok(!receipt.includes("task "))
   assert.ok(!receipt.includes("task_id"))
   assert.ok(receipt.includes("You own the next step."))
-  assert.ok(receipt.includes("Do not discard this state."))
+  assert.ok(!receipt.includes("Do not discard this state"))
   assert.ok(!receipt.includes("undefined") && !receipt.includes("null"))
 })
 
@@ -253,9 +255,11 @@ test("formatPauseReceipt: handoffPath present", () => {
     handoffPath: "/tmp/x/handoffs/ses_abc.md",
   })
   assert.ok(receipt.includes('task_id="task-1"'))
-  assert.ok(receipt.includes("start a fresh sub-agent from the handoff at /tmp/x/handoffs/ses_abc.md"))
-  assert.ok(receipt.includes("(a) resume this child"))
-  assert.ok(receipt.includes("(b) start a fresh sub-agent"))
+  assert.ok(receipt.includes("(a) start a FRESH sub-agent from the handoff at /tmp/x/handoffs/ses_abc.md"))
+  assert.ok(receipt.includes("(b) resume this child"))
+  assert.ok(receipt.indexOf("(a) start a FRESH") < receipt.indexOf("(b) resume this child"))
+  assert.ok(receipt.includes("Prefer the fresh spawn"))
+  assert.ok(!receipt.includes("Do not discard"))
   assert.ok(!receipt.includes("undefined") && !receipt.includes("null"))
 })
 
@@ -344,11 +348,41 @@ test("formatPauseReceipt: both resume options when effective id and handoffPath 
     handoffPath: "/tmp/handoff.md",
     handoffSummary: "- assistant: inspected files",
   })
-  assert.ok(receipt.includes("(a) resume this child by calling the task tool with task_id=\"task-1\""))
-  assert.ok(receipt.includes("(b) start a fresh sub-agent from the handoff at /tmp/handoff.md"))
+  assert.ok(receipt.includes("(a) start a FRESH sub-agent from the handoff at /tmp/handoff.md"))
+  assert.ok(receipt.includes("(b) resume this child by calling the task tool with task_id=\"task-1\""))
   assert.ok(receipt.includes("Where it stopped:"))
   assert.ok(receipt.includes("wait for the user's direction"))
   assert.ok(!receipt.includes("undefined") && !receipt.includes("null"))
+})
+
+test("[US-58] formatPauseReceipt: cooling slot suppresses the resume option", () => {
+  const receipt = formatPauseReceipt({
+    taskID: "task-1",
+    parentSessionID: "p",
+    callID: "c",
+    cause: "rate-limit",
+    interruptedAt: 1,
+    handoffPath: "/tmp/handoff.md",
+    slotCooling: true,
+  })
+  assert.ok(receipt.includes("(a) start a FRESH sub-agent from the handoff at /tmp/handoff.md"))
+  assert.ok(receipt.includes("Prefer the fresh spawn"))
+  assert.ok(!receipt.includes("resume this child"), `a cooling slot must not offer resuming the same child, got ${receipt}`)
+  assert.ok(!receipt.includes("(b)"), `no resume option while the slot is cooling, got ${receipt}`)
+})
+
+test("formatPauseReceipt: cooling slot without handoff waits before spawning fresh", () => {
+  const receipt = formatPauseReceipt({
+    taskID: "task-1",
+    parentSessionID: "p",
+    callID: "c",
+    cause: "rate-limit",
+    interruptedAt: 1,
+    slotCooling: true,
+  })
+  assert.match(receipt, /wait for the interrupted slot's cooldown, then start a fresh sub-agent/)
+  assert.match(receipt, /do not resume task_id="task-1"/)
+  assert.ok(!receipt.includes("(a) resume this child"))
 })
 
 test("formatPauseReceipt: missing handoffSummary and no ids", () => {
@@ -364,8 +398,24 @@ test("formatPauseReceipt: missing handoffSummary and no ids", () => {
   assert.ok(!receipt.includes("task_id="))
   assert.ok(!receipt.includes("(a)"))
   assert.ok(!receipt.includes("(b)"))
-  assert.ok(receipt.includes("You own the next step. Do not discard this state."))
+  assert.ok(receipt.includes("You own the next step."))
+  assert.ok(!receipt.includes("Do not discard this state"))
   assert.ok(!receipt.includes("undefined") && !receipt.includes("null"))
+})
+
+test("[US-58] formatHandoffDocument: carries objective, stop point, and activity", () => {
+  const doc = formatHandoffDocument(
+    {
+      prompt: "Fix the router loop and add tests.",
+      handoffSummary: "## Recent sub-agent activity\n- user: inspect pool\n- tool bash [completed] ls",
+    },
+    "## Recent sub-agent activity\n- assistant: more detail",
+  )
+  assert.ok(doc.includes("## Objective\n\nFix the router loop and add tests."))
+  assert.ok(doc.includes("## Where it stopped\n\n- user: inspect pool"))
+  assert.ok(doc.includes("## Recent sub-agent activity\n- assistant: more detail"))
+  assert.ok(doc.indexOf("## Objective") < doc.indexOf("## Where it stopped"))
+  assert.ok(doc.indexOf("## Where it stopped") < doc.indexOf("## Recent sub-agent activity"))
 })
 
 test("summarizeMessages: text and tool parts", () => {

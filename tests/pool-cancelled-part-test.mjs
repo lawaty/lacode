@@ -40,7 +40,13 @@ const cancelledPart = () => ({
   type: "tool",
   callID: "call-1",
   tool: "task",
-  state: { status: "error", error: "Task cancelled", input: {}, time: { start: 1, end: 2 } },
+  state: {
+    status: "error",
+    error: "Task cancelled",
+    input: { subagent_type: "explore", prompt: "x" },
+    metadata: { sessionId: "child-1" },
+    time: { start: 1, end: 2 },
+  },
 })
 
 // Boot a pool with a fake client and a fetch that answers the plugin's own
@@ -64,6 +70,12 @@ const setup = async () => {
     app: { log: async ({ body }) => logs.push(`${body.level} ${body.message}`) },
     session: {
       abort: async () => ({ data: true, response: { ok: true, status: 200 }, error: undefined, request: undefined }),
+      messages: async () => ({
+        data: [
+          { info: { role: "user" }, parts: [{ type: "text", text: "Investigate the router bug." }] },
+          { info: { role: "assistant" }, parts: [{ type: "text", text: "Checked pool routing." }] },
+        ],
+      }),
     },
     tui: { showToast: async (toast) => toasts.push(toast) },
   }
@@ -139,6 +151,15 @@ const assertPatched = (calls, toasts) => {
   )
   assert.match(body.state.error, /rate limited|provider error|no answer|overran/)
   assert.match(body.state.error, /Interrupted \(rate-limit\)/, `receipt must name the rate-limit cause, got ${body.state.error}`)
+  assert.match(body.state.error, /\(a\) start a FRESH sub-agent from the handoff at /, `receipt must prefer a fresh spawn, got ${body.state.error}`)
+  assert.match(body.state.error, /Prefer the fresh spawn/, `receipt must recommend the fresh spawn, got ${body.state.error}`)
+  assert.doesNotMatch(body.state.error, /\(b\) resume this child/, `receipt must suppress resume while the slot is cooling, got ${body.state.error}`)
+  const handoffPath = /start a FRESH sub-agent from the handoff at (.+?)(?: so |\n|$)/.exec(body.state.error)?.[1]
+  assert.ok(handoffPath, `receipt must include the handoff path, got ${body.state.error}`)
+  const handoff = readFileSync(handoffPath, "utf8")
+  assert.ok(handoff.includes("## Objective\n\nx"), `handoff must carry the objective, got ${handoff}`)
+  assert.ok(handoff.includes("## Where it stopped"), `handoff must carry the stop point, got ${handoff}`)
+  assert.ok(handoff.includes("## Recent sub-agent activity"), `handoff must carry recent activity, got ${handoff}`)
   assert.equal(body.callID, "call-1")
   assert.equal(body.tool, "task")
   assert.equal(toasts.length, 0, `the rewrite must not raise a toast, got ${JSON.stringify(toasts)}`)

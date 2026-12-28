@@ -286,12 +286,60 @@ test("standbys ignore stale success rows carried beside a current failure", () =
   assert.deepEqual(
     standbys.map((slot) => slot.model),
     ["openrouter/fresh:free"],
-    "only a model that answered cleanly may be a standby",
+    "a stale success beside a current failure must not be a standby",
+  )
+})
+
+test("[US-58] a standalone standby with one transient fail streak stays eligible", () => {
+  const standbys = selectStandbys({
+    providers: [
+      {
+        provider: "openrouter",
+        rows: [
+          { model: "openrouter/one-hiccup:free", ok: true, score: 80, context: 1048576, failStreak: 1 },
+          { model: "openrouter/two-hiccups:free", ok: true, score: 90, context: 1048576, failStreak: 2 },
+        ],
+      },
+    ],
+  })
+  assert.deepEqual(
+    standbys.map((slot) => slot.model),
+    ["openrouter/one-hiccup:free"],
+    "one transient streak is tolerated; repeated failure is not",
+  )
+})
+
+test("[US-58] a timeout failure with a retryAfter does not create a rate-limit exclusion", () => {
+  const providers = [
+    {
+      provider: "openrouter",
+      error: null,
+      rows: [
+        {
+          model: "openrouter/timeout:free",
+          ok: false,
+          score: null,
+          kind: "timeout",
+          reason: "timeout after 12000ms",
+          retryAfter: NOW + 6 * 60 * 60 * 1000,
+          failStreak: 1,
+        },
+        { model: "openrouter/timeout:free", ok: true, score: 95, context: 1048576, failStreak: 1 },
+        { model: "openrouter/healthy:free", ok: true, score: 70, context: 1048576 },
+      ],
+    },
+  ]
+  const { selection } = selectPool({ providers, now: NOW, poolSize: 10 })
+  assert.ok(
+    selection.some((row) => row.model === "openrouter/timeout:free"),
+    `a timeout is not a rate limit and must not exclude the stale success score: ${selection.map((r) => r.model).join(", ")}`,
   )
 })
 
 test("retryAfterMs honours stated windows, headers, daily resets, and credit", () => {
   assert.equal(retryAfterMs("retry in 30 seconds", undefined, NOW), NOW + 30_000)
+  assert.equal(retryAfterMs("retry in 30s (request id 900m)", undefined, NOW), NOW + 30_000, "noise after the window must not be summed")
+  assert.equal(retryAfterMs("retry in 30s 20m", undefined, NOW), NOW + 30_000, "a non-descending unit must not extend the window")
   assert.equal(retryAfterMs("resets in 2 hours", undefined, NOW), NOW + 7_200_000)
   assert.equal(retryAfterMs("free-models-per-day", undefined, Date.parse("2026-11-06T22:12:00Z")), Date.parse("2026-11-07T00:00:00Z"))
   assert.equal(retryAfterMs("Rate limit exceeded", "120", NOW), NOW + 120_000)

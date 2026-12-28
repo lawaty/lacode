@@ -218,6 +218,126 @@ test("an unbound child's failure cools the model named by the error, not the sta
   }
 })
 
+test("[US-58] a daily-quota retry status on a claimed child keeps daily classification", async () => {
+  const models = ["opencode-go/beam-contributor", "opencode/big-pickle"]
+  const t = await setup({ models })
+  try {
+    await t.spawn("call-1")
+    await t.bindChild("child-1")
+    await t.hooks.event({
+      event: {
+        type: "session.status",
+        properties: {
+          sessionID: "child-1",
+          status: {
+            type: "retry",
+            message: "You have exceeded your daily limit. Try again tomorrow.",
+            action: { reason: "free_tier_limit" },
+          },
+        },
+      },
+    })
+    const file = readdirSync(t.dir).find((f) => f.startsWith("limit."))
+    assert.ok(file, "the retry status must record a limit")
+    const rec = JSON.parse(readFileSync(join(t.dir, file), "utf8"))
+    assert.equal(rec.daily, true, "genuine daily text on the claimed retry path must stay daily")
+    assert.equal(rec.cause, "daily-quota")
+    assert.ok(rec.until - Date.now() > 60 * 60 * 1000, `daily reset must not collapse to the 120s floor, got ${rec.until - Date.now()}ms`)
+  } finally {
+    await t.cleanup()
+  }
+})
+
+test("[US-58] a daily-quota retry status on an unbound pooled child (failOver no-claim) keeps daily classification", async () => {
+  const models = ["opencode-go/beam-contributor", "opencode/big-pickle"]
+  const t = await setup({
+    models,
+    sessionGet: async () => ({ data: { id: "ses_resumed", parentID: "parent" } }),
+    sessionMessages: async (args) => {
+      if (args?.path?.id === "parent") return { data: [] }
+      return {
+        data: [
+          {
+            info: {
+              role: "user",
+              agent: "explore-1",
+              model: { providerID: "opencode-go", modelID: "beam-contributor" },
+            },
+          },
+        ],
+      }
+    },
+  })
+  try {
+    await t.spawn("call-1")
+    await t.hooks.event({
+      event: {
+        type: "session.status",
+        properties: {
+          sessionID: "ses_resumed",
+          status: {
+            type: "retry",
+            message: "You have exceeded your daily limit. Try again tomorrow.",
+            action: { reason: "free_tier_limit" },
+          },
+        },
+      },
+    })
+    const file = readdirSync(t.dir).find((f) => f.startsWith("limit."))
+    assert.ok(file, "the no-claim failover must record a limit")
+    const rec = JSON.parse(readFileSync(join(t.dir, file), "utf8"))
+    assert.equal(rec.daily, true, "genuine daily text through failOver no-claim must stay daily")
+    assert.equal(rec.cause, "daily-quota")
+    assert.ok(rec.until - Date.now() > 60 * 60 * 1000, `daily reset must not collapse to the 120s floor, got ${rec.until - Date.now()}ms`)
+  } finally {
+    await t.cleanup()
+  }
+})
+
+test("[US-58] after a mid-work rate-limit, a fresh spawn routes to the next healthy slot", async () => {
+  const models = ["opencode-go/beam-contributor", "opencode/big-pickle"]
+  const t = await setup({ models })
+  try {
+    const first = await t.spawn("call-1")
+    assert.equal(first.slot.model, "opencode-go/beam-contributor")
+    await t.bindChild("child-1")
+    // 1s stated reset must still be floored to the 120s rate-limit cooldown.
+    await t.failOn("child-1", first.slot, "Rate limit exceeded. Resets in 1s.")
+    assert.deepEqual(t.aborts, ["child-1"])
+    const next = await t.spawn("call-2")
+    assert.equal(
+      next.slot.model,
+      "opencode/big-pickle",
+      `a fresh spawn must not land back on the just rate-limited slot, got ${next.slot.model}`,
+    )
+    const limit = JSON.parse(readFileSync(join(t.dir, readdirSync(t.dir).find((f) => f.startsWith("limit."))), "utf8"))
+    assert.ok(
+      limit.until - Date.now() >= 110_000,
+      `a mid-work rate-limit must be floored to the 120s cooldown, got ${Math.round((limit.until - Date.now()) / 1000)}s`,
+    )
+  } finally {
+    await t.cleanup()
+  }
+})
+
+test("[US-58] a resumed child after a mid-work rate-limit re-routes to a healthy slot instead of pinning the failed one", async () => {
+  const models = ["opencode-go/beam-contributor", "opencode/big-pickle"]
+  const t = await setup({ models, sessionMessages: async () => ({ data: [] }) })
+  try {
+    const first = await t.spawn("call-1", { task_id: "ses_resumed" })
+    assert.equal(first.slot.model, "opencode-go/beam-contributor")
+    await t.failOn("ses_resumed", first.slot, "Rate limit exceeded. Resets in 1s.")
+    const resumed = await t.spawn("call-2", { task_id: "ses_resumed" })
+    assert.equal(
+      resumed.slot.model,
+      "opencode/big-pickle",
+      `a resumed child must be routed to a healthy slot, not pinned to the failed one, got ${resumed.slot.model}`,
+    )
+  } finally {
+    await t.cleanup()
+  }
+})
+
 test("a resumed task binds its claim to the task_id child session (owned-claim failover)", async () => {
   const models = ["opencode-go/beam-contributor", "opencode/big-pickle"]
   const t = await setup({
