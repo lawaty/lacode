@@ -2,11 +2,12 @@ import { tool } from "@opencode-ai/plugin"
 import { z } from "zod"
 import type { PluginInput } from "@opencode-ai/plugin"
 import type { createDispatchCoordinator } from "../../application/create-dispatch-coordinator.ts"
+import type { WorkerRepository } from "../../../worker-lifecycle/application/ports.ts"
 
 type Client = PluginInput["client"]
 type Coordinator = Awaited<ReturnType<typeof createDispatchCoordinator>>
 
-export function createLaCodeDispatchTool(coordinator: Coordinator, client: Client, directory: string) {
+export function createLaCodeDispatchTool(coordinator: Coordinator, client: Client, directory: string, workers: WorkerRepository) {
   return tool({
     description: [
       "Delegate a task through LaCode's ordered model pool.",
@@ -24,6 +25,12 @@ export function createLaCodeDispatchTool(coordinator: Coordinator, client: Clien
       background: z.boolean().default(true).describe("Run asynchronously and return a worker receipt; set false to wait for the result."),
     },
     execute: async (args, ctx) => {
+      if (args.task_id) {
+        const worker = await workers.findBySession(args.task_id)
+        if (!worker) return "<task_error>No LaCode worker is registered for this task_id.</task_error>"
+        if (worker.targetId !== ctx.sessionID) return "<task_error>This worker belongs to a different parent session.</task_error>"
+        if (!worker.handoff) return "<task_native_control>This is an OpenCode native Task child. Resume it with the native Task tool and its original task_id; LaCode will not send a duplicate prompt.</task_native_control>"
+      }
       const allowed = await ctx.ask({
         permission: "task",
         patterns: [args.subagent_type],
