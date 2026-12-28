@@ -148,3 +148,32 @@ test("late activity events cannot reactivate idle or stopped workers without exp
   assert.equal((await lifecycle.progress(worker.id, true)).status, "stopped")
   assert.deepEqual((await lifecycle.toolStarted(worker.id, "late-tool-2")).activeToolCalls, [])
 })
+
+test("late dispatch registration cannot overwrite an actual model observed from runtime events", async () => {
+  const { createWorkerLifecycle } = await import("../../../../src/contexts/worker-lifecycle/application/create-worker-lifecycle.ts")
+  const records = new Map()
+  const workers = {
+    find: async id => records.get(id),
+    findBySession: async id => [...records.values()].find(worker => worker.reference.sessionHandle === id),
+    save: async worker => { records.set(worker.id, worker) },
+    create: async worker => { records.set(worker.id, worker) },
+    savePolicySnapshots: async () => {},
+    loadPolicySnapshots: async () => ({}),
+    recordAction: async () => {},
+    recordFailure: async () => {},
+    recordRecurrenceStop: async () => {},
+    list: async () => [...records.values()],
+  }
+  const lifecycle = await createWorkerLifecycle({ workers, runtime: { stop: async () => ({ stopped: true }) }, now: () => 100 })
+  await lifecycle.register({
+    id: "race-worker", targetId: "parent",
+    reference: { runtime: "opencode", sessionHandle: "race-session" },
+    agent: "coder", actualModel: "provider/actual", role: "delegated",
+  })
+  const registered = await lifecycle.register({
+    id: "race-worker", targetId: "parent",
+    reference: { runtime: "opencode", sessionHandle: "race-session" },
+    agent: "coder", actualModel: "provider/selected", role: "delegated",
+  })
+  assert.equal(registered.actualModel, "provider/actual")
+})
