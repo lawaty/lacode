@@ -17,6 +17,7 @@ import { createLaCodeDispatchTool } from "./contexts/dispatch/infrastructure/ope
 import { createDispatchCoordinator } from "./contexts/dispatch/application/create-dispatch-coordinator.ts"
 import { createWorkerNotificationService } from "./contexts/session-experience/application/create-worker-notification-service.ts"
 import { OpenCodeNotificationRuntime } from "./contexts/session-experience/infrastructure/opencode/open-code-notification-runtime.ts"
+import { createWorkerControlTool } from "./contexts/session-experience/infrastructure/opencode/worker-control-tool.ts"
 import { CARTOGRAPHER_PROMPT } from "./contexts/project-knowledge/infrastructure/opencode/cartographer-prompt.ts"
 import { ProjectChangeTracker } from "./contexts/project-knowledge/infrastructure/project-change-tracker.ts"
 import { createLaCodeContextTool } from "./contexts/project-knowledge/infrastructure/opencode/lacode-context-tool.ts"
@@ -145,6 +146,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
   })
   const dispatchTool = createLaCodeDispatchTool(dispatchCoordinator, client, directory)
   const contextTool = createLaCodeContextTool(dispatchCoordinator, client, directory)
+  const workerControlTool = createWorkerControlTool(lifecycle, dispatchCoordinator, client, directory)
   const cartographerAgentName = settings.cartographer?.agent?.trim() || "context"
   const notifications = createWorkerNotificationService({
     workers: {
@@ -279,7 +281,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
         }
       }
     },
-    tool: { lacode_dispatch: dispatchTool, lacode_context: contextTool },
+    tool: { lacode_dispatch: dispatchTool, lacode_context: contextTool, lacode_worker_control: workerControlTool },
     event: async ({ event }) => {
       try {
         await observer.onEvent(event)
