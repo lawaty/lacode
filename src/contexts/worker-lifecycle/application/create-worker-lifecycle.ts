@@ -130,7 +130,8 @@ export async function createWorkerLifecycle(options: {
       ? current.status === "running"
       : current.status === "running" || current.status === "starting" || current.status === "handed-off" || current.status === "waiting"
     if (!canIdle) return current
-    const updated = transitionWorker(current, "idle", Math.max(now(), current.updatedAt), "Execution turn completed; session remains resumable").worker
+    const transitioned = transitionWorker(current, "idle", Math.max(now(), current.updatedAt), "Execution turn completed; session remains resumable").worker
+    const updated = { ...transitioned, activeToolCalls: [] }
     await options.workers.save(updated)
     if (current.role === "delegated") await releaseWorkerCapacity(workerId)
     return updated
@@ -243,7 +244,8 @@ export async function createWorkerLifecycle(options: {
     const current = await options.workers.find(workerId)
     if (!current) throw new Error(`Unknown worker: ${workerId}`)
     if (current.status === "waiting") return current
-    const updated = transitionWorker(current, "waiting", Math.max(now(), current.updatedAt), reason).worker
+    const transitioned = transitionWorker(current, "waiting", Math.max(now(), current.updatedAt), reason).worker
+    const updated = { ...transitioned, activeToolCalls: [] }
     await options.workers.save(updated)
     await releaseWorkerCapacity(workerId)
     return updated
