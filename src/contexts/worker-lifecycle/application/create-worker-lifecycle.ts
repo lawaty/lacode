@@ -3,7 +3,7 @@ import type { ActionObservation } from "../domain/action.ts"
 import { FailureRecurrencePolicy, type FailureObservation } from "../domain/failure-recurrence.ts"
 import { createObserveAction } from "./observe-action.ts"
 import { createRecordFailure } from "./record-failure.ts"
-import { createWorker, recordWorkerActivity, transitionWorker, assertResumable, type Worker, type WorkerReference, type WorkerStatus } from "../domain/worker.ts"
+import { createWorker, recordWorkerActivity, transitionWorker, assertResumable, type Worker, type WorkerReference, type WorkerStatus, type WorkerHandoff } from "../domain/worker.ts"
 import type { RuntimeWorkerControl, WorkerRepository } from "./ports.ts"
 
 export async function createWorkerLifecycle(options: {
@@ -38,19 +38,20 @@ export async function createWorkerLifecycle(options: {
   })
 
   async function register(input: {
-    id: string; targetId: string; reference: WorkerReference; agent: string; actualModel?: string; role?: "root" | "delegated"; capacityClaimId?: string; capacitySlotIndex?: number
+    id: string; targetId: string; reference: WorkerReference; agent: string; actualModel?: string; role?: "root" | "delegated"; capacityClaimId?: string; capacitySlotIndex?: number; handoff?: WorkerHandoff
   }): Promise<Worker> {
     const existing = await options.workers.findBySession(input.reference.sessionHandle)
     if (existing) {
       const updated = {
         ...existing,
         ...(input.capacityClaimId ? { capacityClaimId: input.capacityClaimId } : {}),
-        ...(input.capacitySlotIndex ? { capacitySlotIndex: input.capacitySlotIndex } : {}),
+        ...(input.capacitySlotIndex !== undefined ? { capacitySlotIndex: input.capacitySlotIndex } : {}),
+        ...(input.handoff ? { handoff: input.handoff, parentNotifiedAt: undefined } : {}),
         ...(input.actualModel && input.actualModel !== "unknown" ? { actualModel: input.actualModel } : {}),
         ...(input.agent && input.agent !== "unknown" ? { agent: input.agent } : {}),
         updatedAt: Math.max(now(), existing.updatedAt),
       }
-      if (updated.capacityClaimId !== existing.capacityClaimId || updated.capacitySlotIndex !== existing.capacitySlotIndex || updated.actualModel !== existing.actualModel || updated.agent !== existing.agent) {
+      if (updated.capacityClaimId !== existing.capacityClaimId || updated.capacitySlotIndex !== existing.capacitySlotIndex || updated.handoff !== existing.handoff || updated.actualModel !== existing.actualModel || updated.agent !== existing.agent) {
         await options.workers.save(updated)
         return updated
       }
