@@ -12,7 +12,7 @@ import type { Claim } from "../lib/pool.ts"
 import type { PauseCause, PauseRecord } from "../lib/pause.ts"
 import { reportDebug } from "../lib/reporter.ts"
 import { scrubSlotNames, scrubSlotNamesDeep } from "../lib/prompt-guard.ts"
-import { createLoopGuard, noteCall as guardNoteCall, noteToolResult as guardNoteToolResult, noteFailure as guardNoteFailure, noteProviderSuccess as guardNoteProviderSuccess, isParentBlocked as guardIsParentBlocked } from "../lib/loop-guard.ts"
+import { createLoopGuard, noteCall as guardNoteCall, noteToolResult as guardNoteToolResult } from "../lib/loop-guard.ts"
 
 /**
  * Raised when routing finds no usable slot. It is deliberately NOT swallowed by
@@ -1040,7 +1040,10 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         )
         .catch(() => undefined)
       if (!Array.isArray(msgs)) return undefined
-      const userMsg = msgs.find((m) => m?.info?.role === "user")
+      // The latest user message is the current agent/model; a resumed child's
+      // earlier messages may still name the slot it was originally routed to.
+      const userMsgs = msgs.filter((m) => m?.info?.role === "user")
+      const userMsg = userMsgs[userMsgs.length - 1]
       if (!userMsg?.info) return undefined
       const agent = userMsg.info.agent
       if (typeof agent !== "string") return undefined
@@ -1112,13 +1115,6 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           `limit (${reason}) on ${model}; aborted in-flight ${claim.v} session ${sessionID} to fail over now`,
           { base: claim.v, model: claim.m, slot: claim.k, session: sessionID, aborted: true, reason },
         )
-        const fprov = pool.providerOf(claim.m) || "?"
-        const fcause = reason || "provider error"
-        const trip = guardNoteFailure(loopGuard, claim.s, fprov, fcause)
-        if (trip) {
-          await log("error", `loop guard tripped (${trip.kind}) for parent ${claim.s}: ${trip.reason}`, { trip })
-          await abortSession(claim.s)
-        }
         return
       }
       await log(
@@ -1136,38 +1132,37 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       if (sessionID) {
         const pooled = await identifyPooledSession(sessionID)
         if (pooled) {
-          if (opts?.cool !== false) pool.recordStrike(s, pooled.model, reason, opts?.stated)
+          // The model the error actually named wins over the one reconstructed
+          // from the session history: a resumed child that was re-routed still
+          // carries its original model in the user message, so deriving from
+          // history here cooled the wrong model and filed the abort under a key
+          // the cancelled task part never looks up.
+          const namedModel = typeof model === "string" && model.includes("/") && !model.startsWith("?") ? model : undefined
+          const targetModel = namedModel ?? pooled.model
+          const targetSlot = s.slots.find((sl) => sl.model === targetModel)?.index ?? pooled.slot
+          if (opts?.cool !== false) pool.recordStrike(s, targetModel, reason, opts?.stated)
           const kill = await abortSession(sessionID)
-          const key = [...spawns.keys()].find((k) => k.startsWith(`${pooled.parentID}:`) && spawns.get(k)?.model === pooled.model)
-            ?? [...s.own.entries()].find(([, c]) => c.s === pooled.parentID && c.m === pooled.model && !c.g)?.[0]
+          const key = [...spawns.keys()].find((k) => k.startsWith(`${pooled.parentID}:`) && spawns.get(k)?.model === targetModel)
+            ?? [...s.own.entries()].find(([, c]) => c.s === pooled.parentID && c.m === targetModel && !c.g)?.[0]
+          const spawn = key ? spawns.get(key) : undefined
           if (key) {
-            const spawn = spawns.get(key)
             const elapsedMs = spawn ? Date.now() - spawn.t : 0
             const kind = abortKind(reason)
             noteObservedError(key, kind, `${reason} (no claim; resumed child ${sessionID})`)
             await noteAbort(key, {
-              slot: spawn?.slot ?? pooled.slot,
-              model: pooled.model,
+              slot: spawn?.slot ?? targetSlot,
+              model: targetModel,
               elapsedMs,
               kind,
               released: true,
-              message: `slot ${spawn?.slot ?? pooled.slot} ${pooled.model} — ${abortLabel(kind, elapsedMs)}; claim released (no claim; resumed child)`,
+              message: `slot ${spawn?.slot ?? targetSlot} ${targetModel} — ${abortLabel(kind, elapsedMs)}; claim released (no claim; resumed child)`,
             })
           }
           await log(
             "warn",
-            `limit (${reason}) on ${pooled.model}; aborted pooled ${pooled.agent} session ${sessionID} (slot ${pooled.slot}) to fail over now`,
-            { base: pooled.agent, model: pooled.model, slot: pooled.slot, session: sessionID, aborted: kill.ok, reason, claim: false },
+            `limit (${reason}) on ${targetModel}; aborted pooled ${pooled.agent} session ${sessionID} (slot ${targetSlot}) to fail over now`,
+            { base: pooled.agent, model: targetModel, slot: targetSlot, session: sessionID, aborted: kill.ok, reason, claim: false },
           )
-          // Deterministic failure-recurrence guard (no time/cost): record by
-          // (parent, provider, cause). Different causes reset the streak.
-          const fprov = pool.providerOf(pooled.model) || "?"
-          const fcause = reason || "provider error"
-          const trip = guardNoteFailure(loopGuard, pooled.parentID, fprov, fcause)
-          if (trip) {
-            await log("error", `loop guard tripped (${trip.kind}) for parent ${pooled.parentID}: ${trip.reason}`, { trip })
-            await abortSession(pooled.parentID)
-          }
           return
         }
       }
@@ -2679,7 +2674,10 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         }
         // The model is benched; the task already in flight on it is not. Abort it
         // so the caller re-routes now instead of after the ~5-minute hang reaper.
-        await failOver(info.sessionID, model, reason ?? "rate-limited", { stated, cool: !ownMsg })
+        // The strike above already cooled `model`, so failOver must not record a
+        // second strike when the child has no bound claim (that doubled the
+        // cooldown and filed it under a stale model).
+        await failOver(info.sessionID, model, reason ?? "rate-limited", { stated, cool: false })
       } catch (error) {
         await log("error", `limit detection failed: ${String(error)}`)
       }
@@ -2687,10 +2685,6 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
 
     "tool.execute.before": async (input, output) => {
       if (input.tool !== "task") return
-      const blocked = guardIsParentBlocked(loopGuard, input.sessionID)
-      if (blocked) {
-        throw new Error(`Loop guard: parent session blocked after ${blocked}. Change model/task or resolve the provider condition; do not retry unchanged.`)
-      }
       const taskId = output.args?.task_id
       if (typeof taskId === "string" && taskId.length > 0) {
         try {
@@ -2700,6 +2694,12 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           reportDebug("agent-pool.resume-ledger", "could not mark a paused task resumed; spawn proceeds unchanged", { error })
         }
       }
+      // A resumed task reuses its existing child session, so session.created
+      // never fires and bindChild cannot attach the claim. Bind it directly
+      // from the task id (opencode's child session id) so a limit reported on
+      // that session takes the owned-claim path instead of guessing the slot
+      // from stale session history.
+      const resumedChild = typeof taskId === "string" && taskId.startsWith("ses_") ? taskId : undefined
       let requested = output.args?.subagent_type
       if (typeof requested !== "string") {
         // A task spawn with no subagent_type never reaches the routing below:
@@ -2789,7 +2789,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
             })
             output.args.subagent_type = paidVariant
             const paidKey = pool.claimKey(input.sessionID, input.callID)
-            pool.acquire(s, requested, slot, input.sessionID, paidKey)
+            pool.acquire(s, requested, slot, input.sessionID, paidKey, resumedChild)
             spawns.set(paidKey, {
               base: requested,
               slot: slot.index,
@@ -2824,7 +2824,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           output.args.subagent_type = variant
           // Invariant: a claim is held only for a rout that completes.
           const routeKey = pool.claimKey(input.sessionID, input.callID)
-          pool.acquire(s, requested, slot, input.sessionID, routeKey)
+          pool.acquire(s, requested, slot, input.sessionID, routeKey, resumedChild)
           spawns.set(routeKey, { base: requested, slot: slot.index, model: slot.model, t: Date.now() })
           return
         }
@@ -2952,19 +2952,11 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         const seconds = strike ? Math.max(1, Math.round((strike.until - Date.now()) / 1000)) : 0
         await log("warn", `empty response from ${spawn.model} on slot ${spawn.slot}; benched ${seconds}s`)
         await markProviderDegradation(log, spawn.model, "empty response")
-        const trip = guardNoteFailure(loopGuard, input.sessionID, pool.providerOf(spawn.model) || "?", "empty response")
-        if (trip) {
-          await log("error", `loop guard tripped (${trip.kind}) for parent ${input.sessionID}: ${trip.reason}`, { trip })
-          await abortSession(input.sessionID)
-        }
         output.output = `Task returned an empty response from ${spawn.model} (slot ${spawn.slot}); the model has been benched for ${seconds}s so the next spawn uses another slot.`
       }
       // Real text is the strongest proof a slot works: trust it for the preflight
       // TTL so the next spawn need not ask the same model again. A recorded
       // failure deletes the entry, so this can only ever suppress a probe.
-      if (state === "completed" && !cancelled && spawn?.model) {
-        guardNoteProviderSuccess(loopGuard, input.sessionID, pool.providerOf(spawn.model) || "?")
-      }
       if (!cancelled && spawn && body.trim() !== "") s.verifiedAt.set(spawn.model, Date.now())
       const abortReport = abortReports.get(key)
       const report = abortReport ?? (cancelledText && observedErrors.has(key) ? observedAbortReport(key) : undefined)

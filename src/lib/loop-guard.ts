@@ -1,20 +1,10 @@
 export const LOOP_WINDOW = 20
 export const LOOP_NOVELTY_MAX = 3
 export const LOOP_STEP_CEILING = 250
-export const FAILURE_STREAK_TRIP = 2
 
 export type LoopTrip =
   | { kind: "loop"; sessionID: string; reason: string; distinct: number; window: number }
   | { kind: "step-ceiling"; sessionID: string; reason: string; steps: number }
-  | {
-      kind: "failure-streak"
-      sessionID: string
-      reason: string
-      provider: string
-      cause: string
-      count: number
-      key: string
-    }
 
 type Session = {
   recent: string[]
@@ -22,28 +12,15 @@ type Session = {
   totalSteps: number
 }
 
-type FailureState = {
-  count: number
-  lastCause: string
-  lastProvider: string
-  parentID: string
-}
-
 export type LoopGuardState = {
   sessions: Map<string, Session>
-  failures: Map<string, FailureState> // key = parent\0provider\0cause
-  lastFailureByParentProvider: Map<string, string> // key parent\0provider -> failure key
   tripped: Set<string>
-  blockedParents: Set<string>
 }
 
 export function createLoopGuard(): LoopGuardState {
   return {
     sessions: new Map(),
-    failures: new Map(),
-    lastFailureByParentProvider: new Map(),
     tripped: new Set(),
-    blockedParents: new Set(),
   }
 }
 
@@ -98,7 +75,6 @@ function tripOnce(state: LoopGuardState, trip: LoopTrip): LoopTrip | null {
   const key = `${trip.kind}:${trip.sessionID}:${trip.reason}`
   if (state.tripped.has(key)) return null
   state.tripped.add(key)
-  if (trip.kind === "failure-streak") state.blockedParents.add(trip.sessionID)
   return trip
 }
 
@@ -146,69 +122,6 @@ export function noteToolResult(state: LoopGuardState, sessionID: string, tool: s
   const s = session(state, sessionID)
   s.stepsSinceEdit = 0
   s.recent = [] // successful edit means progress; reset novelty window
-}
-
-function failureKey(parentID: string, provider: string, cause: string): string {
-  return `${parentID}\0${provider}\0${cause}`
-}
-
-function parentProviderKey(parentID: string, provider: string): string {
-  return `${parentID}\0${provider}`
-}
-
-export function noteFailure(
-  state: LoopGuardState,
-  parentID: string,
-  provider: string,
-  cause: string,
-): LoopTrip | null {
-  if (!parentID || !provider || !cause) return null
-  const key = failureKey(parentID, provider, cause)
-  const pp = parentProviderKey(parentID, provider)
-  const last = state.lastFailureByParentProvider.get(pp)
-  // Back-to-back rule: a different failure for same parent+provider resets this provider streak.
-  if (last && last !== key) {
-    state.failures.delete(last)
-  }
-  state.lastFailureByParentProvider.set(pp, key)
-
-  const prev = state.failures.get(key)
-  const count = (prev?.count ?? 0) + 1
-  state.failures.set(key, { count, lastCause: cause, lastProvider: provider, parentID })
-  if (count >= FAILURE_STREAK_TRIP) {
-    return tripOnce(state, {
-      kind: "failure-streak",
-      sessionID: parentID,
-      reason: `recurring failure: ${cause} (${provider}) repeated ${count} times back-to-back`,
-      provider,
-      cause,
-      count,
-      key,
-    })
-  }
-  return null
-}
-
-export function noteProviderSuccess(state: LoopGuardState, parentID: string, provider: string): void {
-  if (!parentID || !provider) return
-  const pp = parentProviderKey(parentID, provider)
-  const last = state.lastFailureByParentProvider.get(pp)
-  if (last) {
-    state.failures.delete(last)
-    state.lastFailureByParentProvider.delete(pp)
-  }
-  // Also clear any failure records for this parent+provider (defensive).
-  for (const [key, value] of state.failures.entries()) {
-    if (value.parentID === parentID && value.lastProvider === provider) state.failures.delete(key)
-  }
-}
-
-export function isParentBlocked(state: LoopGuardState, parentID: string): string | undefined {
-  if (!state.blockedParents.has(parentID)) return undefined
-  for (const t of state.tripped) {
-    if (t.startsWith("failure-streak:" + parentID + ":")) return t.slice(("failure-streak:" + parentID + ":").length)
-  }
-  return "recurring failure"
 }
 
 export function resetSession(state: LoopGuardState, sessionID: string): void {
