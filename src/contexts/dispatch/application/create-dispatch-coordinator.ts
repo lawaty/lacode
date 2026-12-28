@@ -132,6 +132,15 @@ export async function createDispatchCoordinator(options: {
     if (worker.targetId !== request.parentSessionId || worker.agent !== request.subagentType) {
       return { kind: "failed", reason: "The task_id does not belong to this parent session and subagent.", attempts: [] }
     }
+    if (worker.status === "running" || worker.status === "starting" || worker.status === "handed-off") {
+      return { kind: "resumed", receipt: receipt(worker, worker.capacitySlotIndex ?? 0, worker.capacityClaimId ?? "", true) }
+    }
+    if (worker.status === "completed") {
+      return { kind: "resumed", receipt: receipt(worker, worker.capacitySlotIndex ?? 0, worker.capacityClaimId ?? "", request.background) }
+    }
+    if (worker.status === "failed") {
+      return { kind: "failed", reason: worker.terminalReason ?? "Worker has failed and cannot be resumed.", attempts: [] }
+    }
     let reference
     try {
       reference = await options.workers.resumeReference(worker.id)
