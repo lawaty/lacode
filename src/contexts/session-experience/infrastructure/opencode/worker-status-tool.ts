@@ -10,7 +10,7 @@ export function createWorkerStatusTool(repository: WorkerRepository) {
       include_terminal: z.boolean().default(true),
     },
     execute: async (args, ctx) => {
-      const workers = (await repository.list()).filter(worker => worker.targetId === ctx.sessionID)
+      const workers = (await repository.list()).filter(worker => worker.targetId === ctx.sessionID && worker.role === "delegated")
       const visible = args.include_terminal ? workers : workers.filter(worker =>
         worker.status !== "completed" && worker.status !== "failed" && worker.status !== "stopped",
       )
