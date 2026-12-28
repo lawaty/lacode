@@ -36,9 +36,7 @@
     "dist",
     "README.md",
     "LICENSE",
-    "docs",
-    "presets",
-    "providers"
+    "docs"
   ],
   "scripts": {
     "build": "node scripts/build.mjs",
@@ -49,27 +47,12 @@
     "esbuild": "^0.28.2"
   },
   "peerDependencies": {
-    "@opencode-ai/plugin": "1.18.34",
-    "@opentui/solid": "*",
-    "solid-js": "*"
-  },
-  "peerDependenciesMeta": {
-    "solid-js": {
-      "optional": true
-    },
-    "@opentui/solid": {
-      "optional": true
-    }
-  },
-  "optionalDependencies": {
-    "@picovoice/porcupine-node": "^4.0.2",
-    "vosk": "^0.3.39"
+    "@opencode-ai/plugin": "1.18.34"
   },
   "publishConfig": {
     "tag": "alpha"
   },
   "dependencies": {
-    "@opencode-ai/sdk": "1.18.34",
-    "jsonc-parser": "^3.3.1"
+    "@opencode-ai/sdk": "1.18.34"
   }
 }

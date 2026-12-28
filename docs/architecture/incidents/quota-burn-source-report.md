@@ -1,4 +1,4 @@
-# Opencode quota-burn investigation & fix-design report (for consultant critique)
+# Source report: Opencode quota-burn investigation & fix-design report (for consultant critique)
 
 ## 0) Scope / evidence (read-only)
 

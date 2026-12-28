@@ -1,7 +1,7 @@
 # Quota-burn incident: architectural findings
 
 **Incident date:** 2026-12-24 to 2026-12-25  
-**Source:** legacy forensic report `docs/quota-burn-report-2026-12-25.md`  
+**Source:** legacy forensic report `docs/architecture/incidents/quota-burn-source-report.md`  
 **Status:** evidence reviewed; remediation design captured, not implemented.
 
 ## Executive summary
