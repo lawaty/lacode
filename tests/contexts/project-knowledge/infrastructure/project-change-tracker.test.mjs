@@ -27,3 +27,21 @@ test("tracks changed and deleted project files but excludes generated Cartograph
     await rm(state, { recursive: true, force: true })
   }
 })
+
+test("committing a pre-run snapshot preserves changes made while Cartographer is working", async () => {
+  const root = await mkdtemp(join(tmpdir(), "lacode-project-race-"))
+  const state = await mkdtemp(join(tmpdir(), "lacode-project-race-state-"))
+  try {
+    await writeFile(join(root, "source.ts"), "before")
+    const tracker = new ProjectChangeTracker(root, state)
+    const snapshot = await tracker.capture()
+    await tracker.markSnapshot(snapshot)
+    const runSnapshot = await tracker.capture()
+    await writeFile(join(root, "source.ts"), "changed during map update")
+    await tracker.markSnapshot(runSnapshot)
+    assert.deepEqual(await tracker.changedFiles(), ["source.ts"])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+    await rm(state, { recursive: true, force: true })
+  }
+})
