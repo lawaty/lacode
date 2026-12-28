@@ -20,7 +20,7 @@ import { OpenCodeNotificationRuntime } from "./contexts/session-experience/infra
 import { createWorkerControlTool } from "./contexts/session-experience/infrastructure/opencode/worker-control-tool.ts"
 import { createWorkerStatusTool } from "./contexts/session-experience/infrastructure/opencode/worker-status-tool.ts"
 import { CARTOGRAPHER_PROMPT } from "./contexts/project-knowledge/infrastructure/opencode/cartographer-prompt.ts"
-import { ProjectChangeTracker } from "./contexts/project-knowledge/infrastructure/project-change-tracker.ts"
+import { ProjectChangeTracker, type ProjectSnapshot } from "./contexts/project-knowledge/infrastructure/project-change-tracker.ts"
 import { createLaCodeContextTool } from "./contexts/project-knowledge/infrastructure/opencode/lacode-context-tool.ts"
 import { FileProjectKnowledgeRepository } from "./contexts/project-knowledge/infrastructure/file-project-knowledge-repository.ts"
 import { maintainProjectKnowledge } from "./contexts/project-knowledge/application/maintain-project-knowledge.ts"
@@ -199,16 +199,18 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
   const projectChanges = new ProjectChangeTracker(directory, paths.data.state)
   const cartographerEnabled = settings.cartographer?.enabled !== false
   let cartographerInFlight = false
+  const cartographerSnapshots = new Map<string, ProjectSnapshot>()
   const scheduleCartographer = async (sessionId: string) => {
     if (!cartographerEnabled || !cartographerAgentReady || cartographerInFlight) return
     cartographerInFlight = true
     try {
       const existingCartographer = (await workerRepository.list()).find(worker =>
-        worker.targetId === sessionId && worker.agent === cartographerAgentName &&
+        worker.agent === cartographerAgentName &&
         (worker.status === "starting" || worker.status === "running" || worker.status === "handed-off" || worker.status === "waiting" || worker.status === "unknown"),
       )
       if (existingCartographer) return
-      const changedFiles = await projectChanges.changedFiles()
+      const projectSnapshot = await projectChanges.capture()
+      const changedFiles = await projectChanges.changedFiles(250, projectSnapshot)
       const currentAudit = await auditProjectKnowledge(knowledgeRepository)
       if (!changedFiles.length && currentAudit.ok) return
       const missingMaps = (await Promise.all(["architecture.md", "contexts.md", "conventions.md", "workflows.md", "decisions.md", "vocab.md"].map(file => knowledgeRepository.readMap(file)))).some(value => value === undefined)
@@ -242,6 +244,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
         background: true,
       })
       if (result.kind === "dispatched" || result.kind === "resumed") {
+        cartographerSnapshots.set(result.receipt.taskId, projectSnapshot)
         await log("Scheduled Cartographer update", { sessionId: result.receipt.taskId, changedFiles: changedFiles.length })
       } else {
         await log("Cartographer update was not scheduled", {
@@ -304,8 +307,12 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
           if (worker?.role === "delegated" && worker.agent === cartographerAgentName) {
             const lifecycle = await maintainProjectKnowledge(knowledgeRepository)
             const audit = await auditProjectKnowledge(knowledgeRepository)
-            if (audit.ok && (worker.status === "idle" || worker.status === "completed")) {
-              await projectChanges.markCurrent()
+            const snapshot = cartographerSnapshots.get(event.properties.sessionID)
+            if (audit.ok && snapshot && (worker.status === "idle" || worker.status === "completed")) {
+              await projectChanges.markSnapshot(snapshot)
+            }
+            if (worker.status === "idle" || worker.status === "completed" || worker.status === "stopped" || worker.status === "failed") {
+              cartographerSnapshots.delete(event.properties.sessionID)
             }
             await log("Cartographer map validation completed", {
               sessionId: event.properties.sessionID,
