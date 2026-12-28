@@ -257,6 +257,7 @@ export class OpenCodeWorkerObserver {
     if (info.error) return
     if (info.time.completed !== undefined && info.tokens.output > 0) {
       await this.lifecycle.progress(updated.id, true)
+      await this.onModelSuccess(updated.actualModel)
     }
   }
 
