@@ -1,4 +1,4 @@
-import { evaluatePaidReserve, normalizePaidReserve } from "../domain/paid-reserve.ts"
+import { evaluatePaidReserve, normalizePaidReserve, paidCostCents, type PaidAssistantUsage } from "../domain/paid-reserve.ts"
 import { clearCooldownAfterAuthoritativeSuccess, emptyQuotaState, recordModelFailure, type ModelFailureKind } from "../domain/quota.ts"
 import { orderedCandidates, quotaBucket, routingSlots, type ModelAvailability } from "../domain/routing.ts"
 import { activeClaims, currentPaidSpend, type CapacityClaim, type ModelCapacityState } from "../domain/state.ts"
@@ -19,7 +19,18 @@ export async function createModelCapacity(options: {
   const availability = async (): Promise<ModelAvailability> => options.availability ? options.availability() : {}
 
   async function prune(state: ModelCapacityState, timestamp: number) {
-    state.claims = activeClaims(state, timestamp, options.claimTtlMs)
+    const active = activeClaims(state, timestamp, options.claimTtlMs)
+    const activeIds = new Set(active.map(claim => claim.id))
+    const expiredPaid = state.claims.filter(claim => !activeIds.has(claim.id) && claim.lastResort)
+    if (expiredPaid.length) {
+      const current = currentPaidSpend(state, timestamp)
+      const fallbackCharge = expiredPaid.length * paidPolicy.centsPerSlotPerHour
+      state.paidSpend = {
+        windowStart: current.cents === 0 ? timestamp : current.windowStart,
+        cents: current.cents + fallbackCharge,
+      }
+    }
+    state.claims = active
   }
 
   async function snapshot() {
@@ -121,12 +132,13 @@ export async function createModelCapacity(options: {
   }): Promise<{ acquired: boolean; claim?: CapacityClaim; reason?: string }> {
     const timestamp = now()
     return options.repository.transact(async state => {
-      await prune(state, timestamp)
       const existing = state.claims.find(item => item.id === input.id)
       if (existing) {
         const matches = existing.slotIndex === input.slotIndex && existing.ownerSession === input.ownerSession
+        if (matches) existing.heartbeatAt = timestamp
         return { acquired: matches, claim: existing, reason: matches ? undefined : "Existing claim identity conflicts with the worker being reconciled." }
       }
+      await prune(state, timestamp)
       const slot = state.slots.find(item => item.index === input.slotIndex)
       if (!slot) return { acquired: false, reason: "The worker's original model slot no longer exists." }
       const claim: CapacityClaim = {
@@ -146,12 +158,36 @@ export async function createModelCapacity(options: {
     })
   }
 
-  async function release(claimId: string): Promise<boolean> {
+  async function releaseWithUsage(claimId: string, usage?: PaidAssistantUsage): Promise<{ released: boolean; chargedCents?: number }> {
     return options.repository.transact(state => {
-      const before = state.claims.length
-      state.claims = state.claims.filter(claim => claim.id !== claimId)
-      return state.claims.length !== before
+      const claim = state.claims.find(item => item.id === claimId)
+      if (!claim) return { released: false }
+      let chargedCents: number | undefined
+      if (claim.lastResort) {
+        const slot = state.slots.find(item => item.index === claim.slotIndex && item.model === claim.model)
+        const modelsMatch = !usage?.models.length || usage.models.includes(claim.model)
+        const cost = slot && usage && modelsMatch && (usage.input > 0 || usage.output > 0) &&
+          slot.paidInput !== undefined && slot.paidOutput !== undefined
+          ? paidCostCents({
+              inputTokens: usage.input, outputTokens: usage.output,
+              inputPrice: slot.paidInput, outputPrice: slot.paidOutput,
+            })
+          : undefined
+        chargedCents = cost ?? paidPolicy.centsPerSlotPerHour
+        const timestamp = now()
+        const current = currentPaidSpend(state, timestamp)
+        state.paidSpend = {
+          windowStart: current.cents === 0 ? timestamp : current.windowStart,
+          cents: current.cents + chargedCents,
+        }
+      }
+      state.claims = state.claims.filter(item => item.id !== claimId)
+      return { released: true, ...(chargedCents === undefined ? {} : { chargedCents }) }
     })
+  }
+
+  async function release(claimId: string): Promise<boolean> {
+    return (await releaseWithUsage(claimId)).released
   }
 
   async function bindWorkerSession(claimId: string, workerSession: string): Promise<boolean> {
@@ -215,5 +251,5 @@ export async function createModelCapacity(options: {
     })
   }
 
-  return { snapshot, candidates, claim, restoreClaim, release, bindWorkerSession, heartbeat, recordFailure, authoritativeSuccess, recordPaidUsage, replaceSlots }
+  return { snapshot, candidates, claim, restoreClaim, release, releaseWithUsage, bindWorkerSession, heartbeat, recordFailure, authoritativeSuccess, recordPaidUsage, replaceSlots }
 }
