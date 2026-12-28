@@ -275,7 +275,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
               error: error instanceof Error ? error.message : String(error),
             }))
           }
-
+          await completeCartographer(event.properties.sessionID)
         }
         if (event.type === "session.error" && event.properties.sessionID) {
           await completeCartographer(event.properties.sessionID)
