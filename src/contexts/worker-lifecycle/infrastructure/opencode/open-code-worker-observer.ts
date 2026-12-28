@@ -36,6 +36,7 @@ export class OpenCodeWorkerObserver {
     private lifecycle: Lifecycle,
     private log: (message: string, extra?: Record<string, unknown>) => Promise<void>,
     private onModelSuccess: (model: string) => Promise<void> = async () => {},
+    private onModelFailure: (model: string, cause: FailureCause, reason: string) => Promise<void> = async () => {},
     private notifications?: NotificationService,
   ) {}
 
@@ -70,9 +71,12 @@ export class OpenCodeWorkerObserver {
     return worker
   }
 
-  private async fail(worker: Worker, cause: FailureCause) {
+  private async fail(worker: Worker, cause: FailureCause, reason = cause) {
     const current = await this.repository.find(worker.id)
     if (!current) return
+    // OpenCode can publish the same session.error more than once; do not
+    // multiply cooldown strikes for one stopped execution.
+    if (current.status === "stopped" && current.lastFailureCause === cause) return
     await this.lifecycle.recordFailure({
       workerId: current.id,
       targetId: current.targetId,
@@ -80,7 +84,10 @@ export class OpenCodeWorkerObserver {
       cause,
       occurredAt: Date.now(),
     })
-    await this.log("Worker paused after execution failure", { workerId: current.id, cause, model: current.actualModel })
+    if (cause !== "aborted" && cause !== "tool-error" && cause !== "no-capacity") {
+      await this.onModelFailure(current.actualModel, cause, reason)
+    }
+    await this.log("Worker paused after execution failure", { workerId: current.id, cause, model: current.actualModel, reason })
     await this.notifyPending(current.targetId)
   }
 
@@ -186,7 +193,7 @@ export class OpenCodeWorkerObserver {
       case "session.error": {
         if (!event.properties.sessionID) break
         const worker = await this.find(event.properties.sessionID)
-        if (worker) await this.fail(worker, classifyFailure(event.properties.error))
+        if (worker) await this.fail(worker, classifyFailure(event.properties.error), event.properties.error instanceof Error ? event.properties.error.message : String(event.properties.error ?? "OpenCode session failed"))
         break
       }
       case "session.status": {
