@@ -18,6 +18,7 @@ export type Worker = {
   lastActivityAt: number
   lastProgressAt?: number
   terminalReason?: string
+  lastFailureCause?: string
 }
 export type WorkerTransition = { worker: Worker; previous: WorkerStatus; next: WorkerStatus }
 
