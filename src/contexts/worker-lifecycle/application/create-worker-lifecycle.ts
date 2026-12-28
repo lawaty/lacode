@@ -106,6 +106,13 @@ export async function createWorkerLifecycle(options: {
     if (current.status === "running") return current
     if (current.status !== "starting" && current.status !== "idle" && current.status !== "handed-off" &&
       current.status !== "stopped") return current
+    if (current.role === "delegated" && current.status === "stopped") {
+      await assertResumeAllowed(current)
+      if (current.capacityClaimId && current.capacitySlotIndex !== undefined) {
+        const restored = await options.capacityRestore?.(current)
+        if (!restored) throw new Error("Unable to restore the running worker's original model-capacity claim")
+      }
+    }
     const transitioned = transitionWorker(current, "running", Math.max(now(), current.updatedAt)).worker
     const updated = current.role === "root" ? { ...transitioned, lastFailureCause: undefined } : transitioned
     await options.workers.save(updated)
@@ -238,14 +245,18 @@ export async function createWorkerLifecycle(options: {
     return updated
   }
 
-  async function resumeForChildResult(workerId: string): Promise<Worker> {
+  async function resumeForChildResult(workerId: string, restoreExistingClaim = false): Promise<Worker> {
     const current = await options.workers.find(workerId)
     if (!current) throw new Error(`Unknown worker: ${workerId}`)
     if (current.status !== "waiting" && !(current.role === "delegated" && current.status === "idle")) return current
     await assertResumeAllowed(current)
     if (current.capacityClaimId && current.capacitySlotIndex !== undefined) {
-      const acquired = await options.capacityReacquire?.(current)
-      if (!acquired) throw new Error("Unable to reacquire the parent worker's model-capacity claim for child-result delivery")
+      const acquired = restoreExistingClaim
+        ? await options.capacityRestore?.(current)
+        : await options.capacityReacquire?.(current)
+      if (!acquired) throw new Error(restoreExistingClaim
+        ? "Unable to restore the already-running parent worker's original model-capacity claim"
+        : "Unable to reacquire the parent worker's model-capacity claim for child-result delivery")
     }
     return transition(workerId, "running", "Resumed to process a delegated child result")
   }
