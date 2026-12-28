@@ -13,7 +13,7 @@ test("tracks changed and deleted project files but excludes generated Cartograph
     await writeFile(join(root, "src.ts"), "one")
     await writeFile(join(root, ".lacode", "context", "architecture.md"), "map")
     const tracker = new ProjectChangeTracker(root, state)
-    assert.deepEqual(await tracker.changedFiles(), [".lacode/context/architecture.md", "src.ts"])
+    assert.deepEqual(await tracker.changedFiles(), ["src.ts"])
     await tracker.markCurrent()
     assert.deepEqual(await tracker.changedFiles(), [])
     await writeFile(join(root, "src.ts"), "two")
