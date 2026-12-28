@@ -5,7 +5,7 @@ import { projectWorkerTimeline } from "../../domain/timeline.ts"
 
 export function createWorkerStatusTool(repository: WorkerRepository) {
   return tool({
-    description: "Show the latest LaCode worker timeline for this parent session, including task IDs needed for pause or resume.",
+    description: "Show the latest delegated-worker timeline for this parent session, distinguishing LaCode-managed workers from native Task children.",
     args: {
       include_terminal: z.boolean().default(true),
       limit: z.number().int().min(1).max(100).default(25).describe("Maximum number of recent workers to show."),
