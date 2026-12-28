@@ -120,9 +120,23 @@ export class OpenCodeWorkerObserver {
         if (worker) await this.log("Worker session discovered", { workerId: worker.id, parentID: worker.targetId })
         break
       }
-      case "message.part.updated":
-        await this.observeToolPart(event.properties.part)
+      case "message.part.updated": {
+        const part = event.properties.part
+        if (part.type === "tool") {
+          const worker = await this.find(part.sessionID)
+          if (worker && (part.state.status === "pending" || part.state.status === "running")) {
+            await this.lifecycle.progress(worker.id, false)
+          }
+          await this.observeToolPart(part)
+        } else if (part.type === "text" || part.type === "reasoning") {
+          const worker = await this.find(part.sessionID)
+          if (worker) await this.lifecycle.progress(worker.id, Boolean(event.properties.delta || part.text))
+        } else if (part.type === "step-finish") {
+          const worker = await this.find(part.sessionID)
+          if (worker) await this.lifecycle.progress(worker.id, true)
+        }
         break
+      }
       case "message.updated":
         await this.observeMessage(event.properties.info)
         break
