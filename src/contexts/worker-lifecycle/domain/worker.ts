@@ -12,7 +12,7 @@ export type WorkerHandoff = {
   notifyOnCompletion: boolean
 }
 export type WorkerStatus =
-  | "idle" | "starting" | "running" | "handed-off" | "stopping"
+  | "idle" | "starting" | "running" | "handed-off" | "waiting" | "stopping"
   | "stopped" | "completed" | "failed" | "unknown"
 export type Worker = {
   id: string
@@ -42,7 +42,7 @@ export type WorkerTransition = { worker: Worker; previous: WorkerStatus; next: W
 const transitions: Record<WorkerStatus, readonly WorkerStatus[]> = {
   idle: ["running", "stopping", "stopped", "completed", "failed", "unknown"],
   starting: ["running", "stopping", "stopped", "failed", "unknown"],
-  running: ["idle", "handed-off", "stopping", "stopped", "completed", "failed", "unknown"],
+  running: ["idle", "handed-off", "waiting", "stopping", "stopped", "completed", "failed", "unknown"],
   "handed-off": ["running", "stopping", "stopped", "completed", "failed", "unknown"],
   stopping: ["stopped", "completed", "failed", "unknown"],
   stopped: ["starting", "running", "idle", "completed", "failed", "unknown"],
