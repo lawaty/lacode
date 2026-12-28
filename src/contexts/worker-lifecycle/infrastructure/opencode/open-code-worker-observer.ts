@@ -96,7 +96,14 @@ export class OpenCodeWorkerObserver {
       occurredAt: Date.now(),
     })
     if (cause !== "aborted" && cause !== "tool-error" && cause !== "no-capacity") {
-      await this.onModelFailure(current.actualModel, cause, reason)
+      try {
+        await this.onModelFailure(current.actualModel, cause, reason)
+      } catch (error) {
+        await this.log("Model quota cooldown could not be persisted after worker failure", {
+          workerId: current.id, model: current.actualModel,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      }
     }
     await this.log("Worker paused after execution failure", { workerId: current.id, cause, model: current.actualModel, reason })
     await this.notifyPending(current.targetId)
