@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { writeFile } from "node:fs/promises"
 import { FileModelCapacityRepository } from "../../../../src/contexts/model-capacity/infrastructure/file-model-capacity-repository.ts"
 import { parseSlots } from "../../../../src/contexts/model-capacity/domain/slot.ts"
 
@@ -38,4 +39,21 @@ test("concurrent capacity transactions do not overwrite one another", async () =
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
+})
+
+test("migrates version-one spend windows into rolling usage events", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "lacode-capacity-migration-"))
+  try {
+    const stateDirectory = join(directory, "state", "lacode")
+    await mkdir(stateDirectory, { recursive: true })
+    await writeFile(join(stateDirectory, "model-capacity.json"), JSON.stringify({
+      version: 1, slots: [], claims: [],
+      quota: { cooldowns: {}, strikes: {}, quarantined: [] },
+      paidSpend: { windowStart: 100, cents: 25 },
+    }))
+    const repository = new FileModelCapacityRepository(join(directory, "state"))
+    const state = await repository.load()
+    assert.equal(state.version, 2)
+    assert.deepEqual(state.paidSpendEvents, [{ at: 100, cents: 25 }])
+  } finally { await rm(directory, { recursive: true, force: true }) }
 })
