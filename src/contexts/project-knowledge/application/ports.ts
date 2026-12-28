@@ -13,7 +13,7 @@ export interface ProjectKnowledgeRepository {
 export interface ProjectChangePort {
   capture(): Promise<Record<string, string>>
   changedFiles(limit?: number, captured?: Record<string, string>): Promise<string[]>
-  markSnapshot(snapshot: Record<string, string>): Promise<void>
+  markSnapshot(snapshot: Record<string, string>, processedFiles?: string[]): Promise<void>
 }
 export interface CartographerDispatchPort {
   dispatch(input: {
