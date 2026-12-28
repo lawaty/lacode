@@ -15,6 +15,7 @@ test("Cartographer is a restricted single-writer subagent", () => {
   assert.equal(agent.permission.patch, "deny")
   assert.equal(agent.permission.apply_patch, "deny")
   assert.equal(agent.permission.bash["find *"], undefined)
+  assert.equal(agent.permission.bash["git log*"], undefined)
   assert.equal(agent.permission.task["*"], "deny")
   assert.equal(agent.permission.external_directory["*"], "deny")
   assert.equal(agent.permission.read["**/.env*"], "deny")
