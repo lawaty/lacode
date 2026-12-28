@@ -256,7 +256,11 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
           const worker = await workerRepository.findBySession(event.properties.sessionID)
           if (worker?.role === "root" && cartographerAgentReady) {
             void cartographerScheduler.schedule(event.properties.sessionID).then(result => {
-              if (result.kind !== "skipped") return log("Cartographer scheduling result", result)
+              if (result.kind !== "skipped") return log("Cartographer scheduling result", {
+                kind: result.kind,
+                ...("taskId" in result && result.taskId ? { taskId: result.taskId } : {}),
+                ...("reason" in result && result.reason ? { reason: result.reason } : {}),
+              })
             }).catch(error => log("Cartographer scheduling failed", {
               error: error instanceof Error ? error.message : String(error),
             }))
