@@ -1,40 +1,30 @@
 # Vocabulary
 - LaCode
-- opencode
-- opencode-go
-- OmniRoute
-- agent-pool
-- pool.txt
-- cartographer
-- timeline
-- ykb
-- review
-- explore
-- implement
-- context
-- instructions
-- pool_status
-- pool_recheck
-- /context-init
-- /context-update
-- /context-review
-- /agent-instructions
-- /pool
-- /image-in-cb
-- /image
-- /yolo
-- /modes
+- OpenCode
+- Cartographer
+- Worker Lifecycle
+- Model Capacity
+- Dispatch
+- Project Knowledge
+- Session Experience
+- worker receipt
+- capacity claim
+- quota bucket
 - paidReserve
-- rewrite-log
-- soft-prohibited
-- reporter
 - standby
-- quarantine
-- cross-protocol
-- reasoning_details
-- interleaved
-- hung
-- stalled
-- overran
-- PauseRecord
+- last resort
+- action recurrence
+- failure recurrence
+- watchdog
+- task_id
+- lacode_dispatch
+- lacode_context
+- .lacode/context
+- provisional
+- disputed
 - handoff
+- resume
+- cooldown
+- quarantine
+- context window
+- weighted capacity
