@@ -55,7 +55,7 @@ export class ProjectChangeTracker {
     await walk(this.root, 0)
     return result
   }
-  async changedFiles(limit = 100): Promise<string[]> {
+  async changedFiles(limit = 250): Promise<string[]> {
     const current = await this.current()
     let previous: Snapshot = {}
     try { previous = JSON.parse(await readFile(this.statePath, "utf8")) as Snapshot } catch { /* first scan */ }
