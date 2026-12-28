@@ -1,0 +1,174 @@
+import { evaluatePaidReserve, normalizePaidReserve } from "../domain/paid-reserve.ts"
+import { clearCooldownAfterAuthoritativeSuccess, emptyQuotaState, recordModelFailure, type ModelFailureKind } from "../domain/quota.ts"
+import { orderedCandidates, quotaBucket, routingSlots, type ModelAvailability } from "../domain/routing.ts"
+import { activeClaims, currentPaidSpend, emptyModelCapacityState, type CapacityClaim, type ModelCapacityState } from "../domain/state.ts"
+import type { ModelSlot } from "../domain/slot.ts"
+import type { ModelCapacityAvailability, ModelCapacityRepository } from "./ports.ts"
+
+export async function createModelCapacity(options: {
+  repository: ModelCapacityRepository
+  availability?: ModelCapacityAvailability
+  paidReserve?: unknown
+  now?: () => number
+  processId?: string
+  claimTtlMs?: number
+}) {
+  const now = options.now ?? Date.now
+  const processId = options.processId ?? "opencode"
+  const paidPolicy = normalizePaidReserve(options.paidReserve)
+  const availability = async (): Promise<ModelAvailability> => options.availability ? options.availability() : {}
+
+  async function prune(state: ModelCapacityState, timestamp: number) {
+    state.claims = activeClaims(state, timestamp, options.claimTtlMs)
+  }
+
+  async function snapshot() {
+    return options.repository.transact(async state => {
+      await prune(state, now())
+      return structuredClone(state)
+    })
+  }
+
+  async function candidates(request: {
+    neededContext?: number
+    preferProvider?: string
+  } = {}) {
+    const timestamp = now()
+    const available = await availability()
+    return options.repository.transact(async state => {
+      await prune(state, timestamp)
+      const claims = state.claims
+      const cooldowns = new Map(Object.entries(state.quota.cooldowns))
+      const view = { claims, cooldowns }
+      const ordinary = orderedCandidates(state.slots, view, { ...available, quarantined: new Set(state.quota.quarantined) }, {
+        now: timestamp, neededContext: request.neededContext, preferProvider: request.preferProvider,
+      })
+      if (ordinary.length) return { candidates: ordinary, paidReserve: undefined, reason: undefined }
+      const paidSlots = state.slots.filter(slot => slot.lastResort)
+      if (!paidSlots.length) return { candidates: [], paidReserve: undefined, reason: "No ordinary or standby model is routable and no paid last-resort slots are configured." }
+      const paidClaims = state.claims.filter(claim => claim.lastResort).length
+      const decision = evaluatePaidReserve({
+        policy: paidPolicy,
+        paidSlotCount: paidSlots.length,
+        spentCents: currentPaidSpend(state, timestamp).cents,
+        inFlightPaidClaims: paidClaims,
+        ordinaryCapacityAvailable: routingSlots(state.slots, view, { ...available, quarantined: new Set(state.quota.quarantined) }, timestamp).primary.length > 0,
+      })
+      if (!decision.allowed) return { candidates: [], paidReserve: decision, reason: decision.reason }
+      const reserve = orderedCandidates(state.slots, view, { ...available, quarantined: new Set(state.quota.quarantined) }, {
+        now: timestamp, neededContext: request.neededContext, preferProvider: request.preferProvider, includeLastResort: true,
+      })
+      return { candidates: reserve, paidReserve: decision, reason: reserve.length ? undefined : "No paid last-resort model is currently available." }
+    })
+  }
+
+  async function claim(input: {
+    id: string
+    slotIndex: number
+    ownerSession: string
+    workerSession?: string
+  }): Promise<{ acquired: boolean; claim?: CapacityClaim; reason?: string }> {
+    const timestamp = now()
+    const available = await availability()
+    return options.repository.transact(async state => {
+      await prune(state, timestamp)
+      const existing = state.claims.find(item => item.id === input.id)
+      if (existing) return { acquired: existing.slotIndex === input.slotIndex, claim: existing, reason: existing.slotIndex === input.slotIndex ? undefined : "Claim ID already belongs to another slot." }
+      const slot = state.slots.find(item => item.index === input.slotIndex)
+      if (!slot) return { acquired: false, reason: "Selected model slot no longer exists." }
+      if (slot.lastResort) {
+        const view = { claims: state.claims, cooldowns: new Map(Object.entries(state.quota.cooldowns)) }
+        const ordinaryAvailable = routingSlots(state.slots, view, { ...available, quarantined: new Set(state.quota.quarantined) }, timestamp).primary.length > 0
+        const paidClaims = state.claims.filter(item => item.lastResort).length
+        const decision = evaluatePaidReserve({
+          policy: paidPolicy,
+          paidSlotCount: state.slots.filter(item => item.lastResort).length,
+          spentCents: currentPaidSpend(state, timestamp).cents,
+          inFlightPaidClaims: paidClaims,
+          ordinaryCapacityAvailable: ordinaryAvailable,
+        })
+        if (!decision.allowed) return { acquired: false, reason: decision.reason }
+      }
+      const record: CapacityClaim = {
+        id: input.id,
+        slotIndex: slot.index,
+        model: slot.model,
+        quotaBucket: quotaBucket(slot),
+        ownerSession: input.ownerSession,
+        ...(input.workerSession ? { workerSession: input.workerSession } : {}),
+        acquiredAt: timestamp,
+        heartbeatAt: timestamp,
+        processId,
+        lastResort: slot.lastResort === true,
+      }
+      state.claims.push(record)
+      return { acquired: true, claim: record }
+    })
+  }
+
+  async function release(claimId: string): Promise<boolean> {
+    return options.repository.transact(state => {
+      const before = state.claims.length
+      state.claims = state.claims.filter(claim => claim.id !== claimId)
+      return state.claims.length !== before
+    })
+  }
+
+  async function bindWorkerSession(claimId: string, workerSession: string): Promise<boolean> {
+    return options.repository.transact(state => {
+      const claim = state.claims.find(item => item.id === claimId)
+      if (!claim) return false
+      claim.workerSession = workerSession
+      claim.heartbeatAt = now()
+      return true
+    })
+  }
+
+  async function heartbeat(claimId: string, timestamp = now()): Promise<boolean> {
+    return options.repository.transact(state => {
+      const claim = state.claims.find(item => item.id === claimId)
+      if (!claim) return false
+      claim.heartbeatAt = Math.max(claim.heartbeatAt, timestamp)
+      return true
+    })
+  }
+
+  async function recordFailure(input: { model: string; kind: ModelFailureKind; reason: string; retryAfterMs?: number }) {
+    return options.repository.transact(state => {
+      const result = recordModelFailure(state.slots, state.quota ?? emptyQuotaState(), { ...input, now: now() })
+      state.quota = result.state
+      return result.decision
+    })
+  }
+
+  async function authoritativeSuccess(model: string) {
+    return options.repository.transact(state => {
+      state.quota = clearCooldownAfterAuthoritativeSuccess(state.slots, state.quota ?? emptyQuotaState(), model)
+    })
+  }
+
+  async function recordPaidUsage(cents: number) {
+    if (!Number.isFinite(cents) || cents < 0) throw new Error("Paid usage must be a non-negative amount in cents")
+    return options.repository.transact(state => {
+      const timestamp = now()
+      const current = currentPaidSpend(state, timestamp)
+      state.paidSpend = {
+        windowStart: current.cents === 0 ? timestamp : current.windowStart,
+        cents: current.cents + cents,
+      }
+      return { ...state.paidSpend }
+    })
+  }
+
+  async function replaceSlots(slots: ModelSlot[]) {
+    return options.repository.transact(async state => {
+      await prune(state, now())
+      const claimed = new Set(state.claims.map(claim => `${claim.slotIndex}:${claim.model}`))
+      const next = new Set(slots.map(slot => `${slot.index}:${slot.model}`))
+      for (const identity of claimed) if (!next.has(identity)) throw new Error("Cannot replace or reorder model slots while a claim is active")
+      state.slots = slots
+    })
+  }
+
+  return { snapshot, candidates, claim, release, bindWorkerSession, heartbeat, recordFailure, authoritativeSuccess, recordPaidUsage, replaceSlots }
+}
