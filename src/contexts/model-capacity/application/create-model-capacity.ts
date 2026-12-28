@@ -113,6 +113,39 @@ export async function createModelCapacity(options: {
     })
   }
 
+  async function restoreClaim(input: {
+    id: string
+    slotIndex: number
+    ownerSession: string
+    workerSession?: string
+  }): Promise<{ acquired: boolean; claim?: CapacityClaim; reason?: string }> {
+    const timestamp = now()
+    return options.repository.transact(async state => {
+      await prune(state, timestamp)
+      const existing = state.claims.find(item => item.id === input.id)
+      if (existing) {
+        const matches = existing.slotIndex === input.slotIndex && existing.ownerSession === input.ownerSession
+        return { acquired: matches, claim: existing, reason: matches ? undefined : "Existing claim identity conflicts with the worker being reconciled." }
+      }
+      const slot = state.slots.find(item => item.index === input.slotIndex)
+      if (!slot) return { acquired: false, reason: "The worker's original model slot no longer exists." }
+      const claim: CapacityClaim = {
+        id: input.id,
+        slotIndex: slot.index,
+        model: slot.model,
+        quotaBucket: quotaBucket(slot),
+        ownerSession: input.ownerSession,
+        ...(input.workerSession ? { workerSession: input.workerSession } : {}),
+        acquiredAt: timestamp,
+        heartbeatAt: timestamp,
+        processId,
+        lastResort: slot.lastResort === true,
+      }
+      state.claims.push(claim)
+      return { acquired: true, claim }
+    })
+  }
+
   async function release(claimId: string): Promise<boolean> {
     return options.repository.transact(state => {
       const before = state.claims.length
@@ -182,5 +215,5 @@ export async function createModelCapacity(options: {
     })
   }
 
-  return { snapshot, candidates, claim, release, bindWorkerSession, heartbeat, recordFailure, authoritativeSuccess, recordPaidUsage, replaceSlots }
+  return { snapshot, candidates, claim, restoreClaim, release, bindWorkerSession, heartbeat, recordFailure, authoritativeSuccess, recordPaidUsage, replaceSlots }
 }
