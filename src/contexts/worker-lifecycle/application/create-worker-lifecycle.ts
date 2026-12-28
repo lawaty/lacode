@@ -127,7 +127,7 @@ export async function createWorkerLifecycle(options: {
     if (!current) throw new Error(`Unknown worker: ${workerId}`)
     const canIdle = current.role === "root"
       ? current.status === "running"
-      : current.status === "running" || current.status === "starting" || current.status === "handed-off"
+      : current.status === "running" || current.status === "starting" || current.status === "handed-off" || current.status === "waiting"
     if (!canIdle) return current
     const updated = transitionWorker(current, "idle", Math.max(now(), current.updatedAt), "Execution turn completed; session remains resumable").worker
     await options.workers.save(updated)
