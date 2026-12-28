@@ -82,8 +82,14 @@ export function createWorkerNotificationService(options: {
       })
     } catch (error) {
       const parentWorker = await options.workers.findBySession(parentSessionId)
-      if (parentWorker?.role === "delegated") {
-        await options.workers.waitForChild(parentWorker.id, "Parent result delivery is pending")
+      if (parentWorker?.role === "delegated" &&
+        (parentWorker.status === "running" || parentWorker.status === "starting" || parentWorker.status === "handed-off")) {
+        try { await options.workers.waitForChild(parentWorker.id, "Parent result delivery is pending") }
+        catch (waitError) {
+          await options.log?.("Parent worker state could not be returned to waiting after notification failure", {
+            workerId: parentWorker.id, error: waitError instanceof Error ? waitError.message : String(waitError),
+          })
+        }
       }
       await options.log?.("Unable to deliver delegated worker results to the parent session", {
         parentSessionId, error: error instanceof Error ? error.message : String(error),
