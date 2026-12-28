@@ -27,7 +27,7 @@ export function createLaCodeDispatchTool(coordinator: Coordinator, client: Clien
       const allowed = await ctx.ask({
         permission: "task",
         patterns: [args.subagent_type],
-        always: ["*"],
+        always: [args.subagent_type],
         metadata: { description: args.description, subagent_type: args.subagent_type },
       })
       if (!allowed) return "<task_error>Subagent delegation was denied by the user or session permission policy.</task_error>"
