@@ -122,3 +122,21 @@ test("expired paid claims are conservatively charged their slot allowance", asyn
   assert.equal(snapshot.claims.length, 0)
   assert.equal(snapshot.paidSpend.cents, 5)
 })
+
+test("weighted slot ceilings are enforced while another candidate has open capacity", async () => {
+  const state = emptyModelCapacityState()
+  state.slots = parseSlots({ slots: [
+    { model: "provider/a", weight: 1 },
+    { model: "provider/b", weight: 1 },
+  ] }).slots
+  const repository = memoryRepository(state)
+  const capacity = await createModelCapacity({ repository, now: () => 100 })
+  const first = await capacity.claim({ id: "claim-a", slotIndex: 1, ownerSession: "parent" })
+  assert.equal(first.acquired, true)
+  const blocked = await capacity.claim({ id: "claim-a-race", slotIndex: 1, ownerSession: "parent" })
+  assert.equal(blocked.acquired, false)
+  const second = await capacity.claim({ id: "claim-b", slotIndex: 2, ownerSession: "parent" })
+  assert.equal(second.acquired, true)
+  const overflow = await capacity.claim({ id: "claim-a-overflow", slotIndex: 1, ownerSession: "parent" })
+  assert.equal(overflow.acquired, true)
+})
