@@ -17,11 +17,36 @@ type SessionInfo = {
 type AgentInfo = {
   name: string
   mode: "primary" | "subagent" | "all"
-  permission: PermissionRule[]
+  permission?: PermissionRule[] | Record<string, unknown>
   model?: { providerID: string; modelID: string }
   variant?: string
 }
 type ModelRef = { providerID: string; modelID: string }
+
+function normalizePermission(value: unknown): PermissionRule[] {
+  if (Array.isArray(value)) {
+    return value.filter((item): item is PermissionRule =>
+      !!item && typeof item === "object" &&
+      typeof (item as PermissionRule).permission === "string" &&
+      typeof (item as PermissionRule).pattern === "string" &&
+      ["allow", "ask", "deny"].includes((item as PermissionRule).action),
+    )
+  }
+  if (!value || typeof value !== "object") return []
+  const rules: PermissionRule[] = []
+  for (const [permission, setting] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof setting === "string" && ["allow", "ask", "deny"].includes(setting)) {
+      rules.push({ permission, pattern: "*", action: setting as PermissionRule["action"] })
+    } else if (setting && typeof setting === "object") {
+      for (const [pattern, action] of Object.entries(setting as Record<string, unknown>)) {
+        if (typeof action === "string" && ["allow", "ask", "deny"].includes(action)) {
+          rules.push({ permission, pattern, action: action as PermissionRule["action"] })
+        }
+      }
+    }
+  }
+  return rules
+}
 type MessagePart = { type: string; text?: string; state?: { status?: string } }
 type MessageInfo = {
   id: string
@@ -131,9 +156,13 @@ export class OpenCodeDispatchRuntime implements DispatchRuntime {
       ? config.experimental as Record<string, unknown> : {}
     const primaryTools = Array.isArray(experimental.primary_tools)
       ? experimental.primary_tools.filter((item): item is string => typeof item === "string") : []
+    const parentPermission = request.parentPermission ?? parent.data.permission
+    if (!Array.isArray(parentPermission)) {
+      throw new Error("Parent session permission context is unavailable; refusing to create a subagent without inherited restrictions.")
+    }
     const permission = deriveSubagentSessionPermission({
-      parentSessionPermission: parent.data.permission ?? [],
-      subagentPermission: agent.permission ?? [],
+      parentSessionPermission: normalizePermission(parentPermission),
+      subagentPermission: normalizePermission(agent.permission),
       primaryTools,
     })
     return { parent: parent.data, agent, permission }
