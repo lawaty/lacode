@@ -51,13 +51,18 @@ test("completed and user-stopped workers are never reaped", () => {
   assert.equal(evaluateWorker(worker({ status: "stopped" }), 60 * 60_000).kind, "healthy")
 })
 
-test("an in-flight tool call suspends silence/stall detection but not the maximum runtime backstop", () => {
+test("an in-flight tool call is exempt from silence and runtime backstops", () => {
   const activeTool = worker({
     createdAt: 0, updatedAt: 20 * 60_000, lastActivityAt: 1 * 60_000,
     lastProgressAt: 1 * 60_000, activeToolCalls: ["call-1"],
   })
-  assert.equal(evaluateWorker(activeTool, 20 * 60_000).kind, "healthy")
-  const overrun = evaluateWorker(activeTool, 31 * 60_000)
+  assert.equal(evaluateWorker(activeTool, 3 * 60 * 60_000).kind, "healthy")
+  const overrun = evaluateWorker({ ...activeTool, activeToolCalls: [] }, DEFAULT_WATCHDOG_POLICY.maxRunMs)
   assert.equal(overrun.kind, "stop")
   assert.equal(overrun.reason, "overran")
+})
+
+test("idle and waiting delegated workers are not watched as active work", () => {
+  assert.equal(evaluateWorker(worker({ status: "idle" }), 3 * 60 * 60_000).kind, "healthy")
+  assert.equal(evaluateWorker(worker({ status: "waiting" }), 3 * 60 * 60_000).kind, "healthy")
 })
