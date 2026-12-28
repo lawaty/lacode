@@ -88,4 +88,4 @@ Do not reintroduce the old `pool_recheck` tool. Cooldown release requires fresh 
 
 ## D-018 — Claims and accounting cover every execution path
 
-Pinned/root execution and cancelled/aborted workers must not escape lifecycle attribution or terminal accounting merely because they bypass the ordinary pool hook or happy-path after-hook. Separate capacity ownership from model selection: not every session needs pool routing, but every governed execution needs accurate lifecycle observation.
+Pinned/root execution and cancelled/aborted workers must not escape Worker Lifecycle attribution or stop reconciliation merely because they bypass ordinary pool hooks or happy-path after-hooks. Model Capacity claims apply only to LaCode-routed workers; externally pinned/root sessions are observed for recurrence and failure evidence without being silently admitted to the pool.
