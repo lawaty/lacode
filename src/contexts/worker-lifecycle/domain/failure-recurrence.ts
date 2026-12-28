@@ -49,6 +49,15 @@ export class FailureRecurrencePolicy {
     const current = this.streaks.get(key)
     if (current?.actualModel === actualModel.trim().toLowerCase()) this.streaks.delete(key)
   }
+  decisionFor(targetId: string, actualModel: string, cause: FailureCause): FailureDecision {
+    const key = targetId.trim()
+    const streak = this.streaks.get(key)
+    const fingerprint = JSON.stringify([key, actualModel.trim().toLowerCase(), cause])
+    const count = streak?.actualModel === actualModel.trim().toLowerCase() && streak.cause === cause ? streak.count : 0
+    return count >= this.blockAt
+      ? { kind: "block", fingerprint, consecutiveFailures: count, reason: "The same target, actual model, and failure cause recurred; unchanged retry or resume is blocked." }
+      : { kind: "allow", fingerprint, consecutiveFailures: count }
+  }
   clear(targetId: string) { this.streaks.delete(targetId.trim()) }
   snapshot(): FailurePolicySnapshot {
     return { version: 1, streaks: [...this.streaks.values()].map(streak => ({ ...streak })) }
