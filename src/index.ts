@@ -212,6 +212,20 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     enabled: settings.cartographer?.enabled !== false,
   })
   const contextTool = createLaCodeContextTool(cartographerScheduler, () => cartographerAgentReady)
+  const completeCartographer = async (sessionId: string) => {
+    const worker = await workerRepository.findBySession(sessionId)
+    if (worker?.role !== "delegated" || worker.agent !== cartographerAgentName) return
+    if (worker.status !== "idle" && worker.status !== "completed" && worker.status !== "stopped" && worker.status !== "failed") return
+    const { lifecycle: knowledgeLifecycle, audit } = await cartographerScheduler.complete(sessionId, worker.status)
+    await log("Cartographer map validation completed", {
+      sessionId,
+      workerStatus: worker.status,
+      removedProvisionalLines: knowledgeLifecycle.removed.reduce((sum, item) => sum + item.lines, 0),
+      issues: audit.issues.length,
+      ok: audit.ok,
+      ...(audit.issues.length ? { findings: audit.issues.slice(0, 20).map(issue => issue.file + (issue.line ? ":" + issue.line : "") + " [" + issue.kind + "] " + issue.message) } : {}),
+    })
+  }
 
   const watchdogTimer = setInterval(() => {
     void watchdog().then(() => observer.notifyAllPending()).catch(error => log("Worker watchdog sweep failed", {
@@ -250,16 +264,12 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
               error: error instanceof Error ? error.message : String(error),
             }))
           }
-          if (worker?.role === "delegated" && worker.agent === cartographerAgentName) {
-            const { lifecycle: knowledgeLifecycle, audit } = await cartographerScheduler.complete(event.properties.sessionID, worker.status)
-            await log("Cartographer map validation completed", {
-              sessionId: event.properties.sessionID,
-              removedProvisionalLines: knowledgeLifecycle.removed.reduce((sum, item) => sum + item.lines, 0),
-              issues: audit.issues.length,
-              ok: audit.ok,
-              ...(audit.issues.length ? { findings: audit.issues.slice(0, 20).map(issue => issue.file + (issue.line ? ":" + issue.line : "") + " [" + issue.kind + "] " + issue.message) } : {}),
-            })
-          }
+
+        }
+        if (event.type === "session.error" && event.properties.sessionID) {
+          await completeCartographer(event.properties.sessionID)
+        } else if (event.type === "session.deleted") {
+          await completeCartographer(event.properties.info.id)
         }
       } catch (error) {
         await log("Worker lifecycle event processing failed", {
