@@ -1,5 +1,16 @@
 # Session Experience
 
-Owns user preferences and read models for worker timelines, notifications, pause/resume, abort controls, and optional CLI/TUI surfaces.
+Owns user-facing projections and controls over authoritative Worker Lifecycle state.
 
-Views and notification delivery are projections. They never become the source of truth for worker or capacity state.
+Implemented capabilities:
+- A sorted worker timeline projection.
+- Completion notifications delivered to parent sessions with transcript markers and retry reconciliation.
+- Bounded preferences for notification enablement and output inclusion/size.
+- Explicit `lacode_worker_control` pause/resume tool. Resume routes through Dispatch and continues the same task/session reference.
+
+Start with:
+- `domain/timeline.ts` and `domain/preferences.ts`.
+- `application/create-worker-notification-service.ts`.
+- `infrastructure/opencode/open-code-notification-runtime.ts` and `worker-control-tool.ts`.
+
+Notification and timeline delivery never own worker truth. A failed notification is retried later; a failed pause is reported as pending and must be reconciled before resume.
