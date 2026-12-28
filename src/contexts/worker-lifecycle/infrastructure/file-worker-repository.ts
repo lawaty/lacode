@@ -151,8 +151,13 @@ export class FileWorkerRepository implements WorkerRepository {
       const worker = state.workers[workerId]
       if (!worker || worker.reference.sessionHandle !== reference.sessionHandle) return
       const next = stopped ? "stopped" : "unknown"
-      const transition = transitionWorker(worker, next, Math.max(now, worker.updatedAt), detail ?? `Action recurrence detected: ${recurrence.kind}`)
-      state.workers[workerId] = transition.worker
+      const reason = stopped
+        ? detail ?? `Action recurrence detected: ${recurrence.kind}`
+        : `${recurrence.kind} abort pending: ${detail ?? "OpenCode did not confirm the abort"}`
+      const transition = transitionWorker(worker, next, Math.max(now, worker.updatedAt), reason)
+      state.workers[workerId] = stopped
+        ? { ...transition.worker, stopAttempts: 0, stopRequestedAt: undefined }
+        : { ...transition.worker, stopAttempts: (worker.stopAttempts ?? 0) + 1, stopRequestedAt: now }
     })
   }
 
