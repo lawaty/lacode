@@ -15,12 +15,14 @@ export type CapacityClaim = {
   lastResort: boolean
 }
 export type PaidSpendWindow = { windowStart: number; cents: number }
+export type PaidUsageLedgerEntry = { inputTokens: number; outputTokens: number; updatedAt: number }
 export type ModelCapacityState = {
   version: 1
   slots: ModelSlot[]
   claims: CapacityClaim[]
   quota: QuotaState
   paidSpend: PaidSpendWindow
+  paidUsage: Record<string, PaidUsageLedgerEntry>
 }
 export const emptyModelCapacityState = (): ModelCapacityState => ({
   version: 1,
@@ -28,6 +30,7 @@ export const emptyModelCapacityState = (): ModelCapacityState => ({
   claims: [],
   quota: { cooldowns: {}, strikes: {}, quarantined: [] },
   paidSpend: { windowStart: 0, cents: 0 },
+  paidUsage: {},
 })
 export function activeClaims(state: ModelCapacityState, now: number, ttlMs = 10 * 60_000): CapacityClaim[] {
   return state.claims.filter(claim => now - claim.heartbeatAt < ttlMs)
