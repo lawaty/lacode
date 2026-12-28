@@ -266,7 +266,8 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
           temperature: 0.1,
           prompt: CARTOGRAPHER_PROMPT,
           permission: {
-            read: "allow", glob: "allow", grep: "allow", list: "allow",
+            read: { "*": "allow", ".env": "deny", ".env.*": "deny", "*/.env": "deny", "*/.env.*": "deny", "**/.env": "deny", "**/.env.*": "deny", "**/*.pem": "deny", "**/*.key": "deny" },
+            glob: "allow", grep: { "*": "allow", ".env": "deny", ".env.*": "deny", "*/.env": "deny", "*/.env.*": "deny", "**/.env": "deny", "**/.env.*": "deny", "**/*.pem": "deny", "**/*.key": "deny" }, list: "allow",
             edit: { "*": "deny", ".lacode/context/**": "allow", "*/.lacode/context/**": "allow" },
             bash: {
               "*": "deny", "pwd": "allow", "ls *": "allow", "find *": "allow",
