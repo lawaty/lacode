@@ -1,0 +1,42 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import { createWorker, transitionWorker, recordWorkerActivity, assertResumable } from "../../../../src/contexts/worker-lifecycle/domain/worker.ts"
+
+const worker = () => createWorker({
+  id: "worker-1",
+  targetId: "parent-1",
+  reference: { runtime: "opencode", sessionHandle: "child-1" },
+  agent: "coder",
+  actualModel: "provider/model",
+  now: 100,
+})
+
+test("worker transitions preserve stable runtime identity", () => {
+  const initial = worker()
+  const running = transitionWorker(initial, "running", 110).worker
+  const stopped = transitionWorker(running, "stopped", 120, "recurrence").worker
+  assert.equal(stopped.reference.sessionHandle, "child-1")
+  assert.equal(stopped.terminalReason, "recurrence")
+  assert.deepEqual(assertResumable(stopped), initial.reference)
+})
+
+test("terminal completion cannot be resumed", () => {
+  const completed = transitionWorker(worker(), "completed", 110).worker
+  assert.throws(() => assertResumable(completed), /Terminal worker/)
+  assert.throws(() => transitionWorker(completed, "running", 120), /Invalid worker transition/)
+})
+
+test("worker timestamps are monotonic", () => {
+  const initial = worker()
+  assert.throws(() => transitionWorker(initial, "running", 99), /monotonic/)
+  assert.throws(() => recordWorkerActivity(initial, 99), /monotonic/)
+})
+
+test("meaningful activity updates progress independently from activity", () => {
+  const initial = worker()
+  const activity = recordWorkerActivity(initial, 110, false)
+  assert.equal(activity.lastActivityAt, 110)
+  assert.equal(activity.lastProgressAt, undefined)
+  const progress = recordWorkerActivity(activity, 120, true)
+  assert.equal(progress.lastProgressAt, 120)
+})
