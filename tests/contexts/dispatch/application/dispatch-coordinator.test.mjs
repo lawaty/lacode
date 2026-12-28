@@ -262,7 +262,10 @@ test("ambiguous resume is returned as pending reconciliation, not a terminal fai
 })
 
 test("retries another model when an accepted background start fails before any meaningful progress", async () => {
-  const h = harness()
+  const h = harness({ starts: [
+    { kind: "started", reference: { runtime: "opencode", sessionHandle: "child-1" }, actualModel: "p/a", meaningfulProgress: false },
+    { kind: "started", reference: { runtime: "opencode", sessionHandle: "child-2" }, actualModel: "q/b", meaningfulProgress: false },
+  ] })
   const originalRegister = h.workers.register
   h.workers.register = async input => {
     if (input.reference.sessionHandle === "child-1") {
