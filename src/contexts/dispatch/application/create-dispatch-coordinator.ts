@@ -77,6 +77,15 @@ export async function createDispatchCoordinator(options: {
         role: "delegated",
         capacityClaimId: claim,
         capacitySlotIndex: slot.index,
+        ...(request.background ? {
+          handoff: {
+            attemptId: attempt.id,
+            description: request.description,
+            parentAgent: request.parentAgent,
+            ...(request.parentVariant ? { parentVariant: request.parentVariant } : {}),
+            notifyOnCompletion: true,
+          },
+        } : {}),
       })
       if (result.meaningfulProgress && worker.status !== "completed" && worker.status !== "failed") {
         worker = await options.workers.progress(worker.id, true)
