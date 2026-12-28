@@ -1,0 +1,32 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { FileWorkerRepository } from "../../../../src/contexts/worker-lifecycle/infrastructure/file-worker-repository.ts"
+import { createWorker } from "../../../../src/contexts/worker-lifecycle/domain/worker.ts"
+import { createWorkerLifecycle } from "../../../../src/contexts/worker-lifecycle/application/create-worker-lifecycle.ts"
+
+test("unchanged resume is blocked after repeated identical provider failure", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "lacode-resume-test-"))
+  try {
+    const workers = new FileWorkerRepository(directory, "/project")
+    const worker = createWorker({
+      id: "worker-1", targetId: "parent-1",
+      reference: { runtime: "opencode", sessionHandle: "child-1" },
+      agent: "coder", actualModel: "provider/model", now: 100,
+    })
+    await workers.create(worker)
+    const runtime = { stop: async () => ({ stopped: true }) }
+    const lifecycle = await createWorkerLifecycle({ workers, runtime, now: () => 200 })
+    const failure = {
+      workerId: worker.id, targetId: worker.targetId, actualModel: worker.actualModel,
+      cause: "quota-exhausted", occurredAt: 110,
+    }
+    assert.equal((await lifecycle.recordFailure(failure)).kind, "allow")
+    assert.equal((await lifecycle.recordFailure({ ...failure, occurredAt: 120 })).kind, "block")
+    await assert.rejects(() => lifecycle.resumeReference(worker.id), /unchanged retry or resume is blocked/)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
