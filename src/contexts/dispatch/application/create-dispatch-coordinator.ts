@@ -57,7 +57,7 @@ export async function createDispatchCoordinator(options: {
     attempt: DispatchAttemptRecord,
     result: Extract<DispatchStartResult, { kind: "started" }>,
     claim: string,
-  ): Promise<DispatchResult> {
+  ): Promise<DispatchResult | { kind: "retry"; reason: string }> {
     try {
       const restored = await options.capacity.restoreClaim({
         id: claim,
@@ -90,6 +90,40 @@ export async function createDispatchCoordinator(options: {
       })
       if (result.meaningfulProgress && worker.status !== "completed" && worker.status !== "failed") {
         worker = await options.workers.progress(worker.id, true)
+      }
+      const madeProgress = result.meaningfulProgress ||
+        (worker.lastProgressAt !== undefined && worker.lastProgressAt >= worker.runStartedAt)
+      const earlyFailure = worker.status === "stopped" && !madeProgress &&
+        worker.lastFailureCause !== undefined &&
+        worker.lastFailureCause !== "aborted" &&
+        worker.lastFailureCause !== "tool-error" &&
+        worker.lastFailureCause !== "no-capacity"
+      if (earlyFailure) {
+        const reason = worker.terminalReason ?? "Worker failed before meaningful progress."
+        if (worker.handoff) {
+          worker = await options.workers.register({
+            id: worker.id,
+            targetId: request.parentSessionId,
+            reference: result.reference,
+            agent: request.subagentType,
+            actualModel: result.actualModel,
+            role: "delegated",
+            capacityClaimId: claim,
+            capacitySlotIndex: slot.index,
+            handoff: { ...worker.handoff, notifyOnCompletion: false },
+          })
+        }
+        await options.capacity.release(claim)
+        await options.repository.saveAttempt({
+          ...attempt,
+          status: "rejected",
+          updatedAt: now(),
+          sessionHandle: result.reference.sessionHandle,
+          taskHandle: result.reference.taskHandle ?? result.reference.sessionHandle,
+          workerId: worker.id,
+          reason,
+        })
+        return { kind: "retry", reason }
       }
       await options.repository.saveAttempt({
         ...attempt,
@@ -324,7 +358,14 @@ export async function createDispatchCoordinator(options: {
         result = { kind: "ambiguous", reason: error instanceof Error ? error.message : String(error) }
       }
 
-      if (result.kind === "started") return attachStarted(request, slot, attempt, result, claim)
+      if (result.kind === "started") {
+        const attached = await attachStarted(request, slot, attempt, result, claim)
+        if (attached.kind === "retry") {
+          failures.push({ model: slot.model, reason: attached.reason })
+          continue
+        }
+        return attached
+      }
       if (result.kind === "ambiguous") {
         const ambiguous = { ...attempt, status: "ambiguous" as const, updatedAt: now(), reason: result.reason }
         await options.repository.saveAttempt(ambiguous)
