@@ -170,8 +170,10 @@ export async function createDispatchCoordinator(options: {
       }
       return { kind: "failed", reason: result.reason, attempts: [{ model: worker.actualModel, reason: result.reason }] }
     }
-    let started = result
-    if (result.kind === "ambiguous") {
+    let started: Extract<DispatchStartResult, { kind: "started" }>
+    if (result.kind === "started") {
+      started = result
+    } else {
       const attempt: DispatchAttemptRecord = {
         id: request.id + ":resume:" + worker.id + ":" + resumeStartedAt,
         requestId: request.id,
