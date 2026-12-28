@@ -24,7 +24,10 @@ export async function createDispatchCoordinator(options: {
       model: worker.actualModel,
       slotIndex,
       claimId: claim,
-      status: worker.status === "completed" ? "completed" : worker.status === "running" ? "running" : "pending",
+      status: worker.status === "completed" ? "completed"
+        : worker.status === "failed" ? "failed"
+        : worker.status === "stopped" ? "stopped"
+        : worker.status === "running" ? "running" : "pending",
       background,
       ...(output === undefined ? {} : { output }),
     }
@@ -45,7 +48,8 @@ export async function createDispatchCoordinator(options: {
         workerSession: result.reference.sessionHandle,
       })
       if (!restored.acquired) return { kind: "unresolved", attemptId: attempt.id, reason: restored.reason ?? "Unable to restore active capacity claim." }
-      await options.capacity.bindWorkerSession(claim, result.reference.sessionHandle)
+      const bound = await options.capacity.bindWorkerSession(claim, result.reference.sessionHandle)
+      if (!bound) throw new Error("Capacity claim disappeared before worker handoff was recorded")
       let worker = await options.workers.register({
         id: `opencode:${result.reference.sessionHandle}`,
         targetId: request.parentSessionId,
@@ -117,12 +121,18 @@ export async function createDispatchCoordinator(options: {
     if (result.kind === "rejected") {
       if (worker.capacityClaimId) await options.capacity.release(worker.capacityClaimId)
       await options.capacity.recordFailure({ model: worker.actualModel, kind: result.cause, reason: result.reason, retryAfterMs: result.retryAfterMs })
+      await options.workers.recordFailure({
+        workerId: worker.id, targetId: worker.targetId, actualModel: worker.actualModel,
+        cause: result.cause === "quota" ? "quota-exhausted" : result.cause === "rate-limit" ? "rate-limit" : result.cause,
+        occurredAt: now(),
+      })
       return { kind: "failed", reason: result.reason, attempts: [{ model: worker.actualModel, reason: result.reason }] }
     }
     if (result.kind === "ambiguous") {
       return { kind: "unresolved", attemptId: worker.id, reason: result.reason }
     }
-    const resumed = await options.workers.markResumed(worker.id)
+    let resumed = await options.workers.markResumed(worker.id)
+    if (result.meaningfulProgress) resumed = await options.workers.progress(worker.id, true)
     return { kind: "resumed", receipt: receipt(resumed, worker.capacitySlotIndex ?? 0, worker.capacityClaimId ?? "", request.background, result.output) }
   }
 
@@ -156,7 +166,7 @@ export async function createDispatchCoordinator(options: {
           const worker = await options.workers.findBySession(existing.sessionHandle)
           if (worker) return { kind: "dispatched", receipt: receipt(worker, slot.index, claimId(request.id, slot.index), request.background) }
         }
-        if (existing.status === "starting" || existing.status === "ambiguous") {
+        if (existing.status === "started" || existing.status === "starting" || existing.status === "ambiguous") {
           const result = await reconcileExisting(request, slot, existing)
           if (result !== "continue") return result
           failures.push({ model: slot.model, reason: existing.reason ?? "Start was reconciled as not started." })
