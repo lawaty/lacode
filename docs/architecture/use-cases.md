@@ -25,9 +25,9 @@ Stop candidate iteration and prevent new attempts. If a worker has started, dele
 
 - Select candidates using availability, shared quota bucket, context/output limits, weighted capacity, ordered fallback, and paid-slot admission.
 - Acquire/release claims idempotently.
-- Attribute provider outcomes to the actual model and shared quota bucket.
-- Keep capacity ownership for the full active worker lifetime, not merely until dispatch returns.
-- Ensure governed capacity accounting includes pinned/root execution where applicable; bypass paths must not silently escape lifecycle/accounting.
+- Attribute synchronous dispatch failures and asynchronous worker failures to the actual model and shared quota bucket before the next routing decision.
+- Keep capacity ownership for the full active LaCode-routed worker lifetime, not merely until dispatch returns.
+- Root and externally pinned sessions remain covered by Worker Lifecycle recurrence protection, but are not automatically admitted or counted by Model Capacity.
 
 ## Worker Lifecycle
 
