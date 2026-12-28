@@ -53,7 +53,20 @@ const transitions: Record<WorkerStatus, readonly WorkerStatus[]> = {
   unknown: ["starting", "running", "idle", "waiting", "stopping", "stopped", "completed", "failed"],
 }
 
-export function createWorker(input: Omit<Worker, "status" | "createdAt" | "updatedAt" | "lastActivityAt" | "role"> & { now: number; role?: WorkerRole }): Worker {
+export type CreateWorkerInput = {
+  id: string
+  targetId: string
+  role?: WorkerRole
+  reference: WorkerReference
+  agent: string
+  actualModel?: string
+  capacityClaimId?: string
+  capacitySlotIndex?: number
+  handoff?: WorkerHandoff
+  now: number
+}
+
+export function createWorker(input: CreateWorkerInput): Worker {
   if (!input.id.trim() || !input.targetId.trim()) throw new Error("Worker and target IDs are required")
   if (!input.reference.runtime.trim() || !input.reference.sessionHandle.trim()) throw new Error("Worker runtime reference is incomplete")
   if (!Number.isFinite(input.now) || input.now < 0) throw new Error("Worker timestamp must be a non-negative finite number")
@@ -70,7 +83,9 @@ export function createWorker(input: Omit<Worker, "status" | "createdAt" | "updat
     runStartedAt: input.now,
     updatedAt: input.now,
     lastActivityAt: input.now,
-    ...(input.lastProgressAt === undefined ? {} : { lastProgressAt: input.lastProgressAt }),
+    ...(input.capacityClaimId ? { capacityClaimId: input.capacityClaimId } : {}),
+    ...(input.capacitySlotIndex === undefined ? {} : { capacitySlotIndex: input.capacitySlotIndex }),
+    ...(input.handoff ? { handoff: input.handoff } : {}),
   }
 }
 
