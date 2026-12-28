@@ -126,6 +126,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
         slotIndex: worker.capacitySlotIndex,
         ownerSession: worker.targetId,
         workerSession: worker.reference.sessionHandle,
+        model: worker.actualModel,
       }).then(result => result.acquired)
     },
     capacityRestore: worker => {
@@ -135,6 +136,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
         slotIndex: worker.capacitySlotIndex,
         ownerSession: worker.targetId,
         workerSession: worker.reference.sessionHandle,
+        model: worker.actualModel,
       }).then(result => result.acquired)
     },
   })
