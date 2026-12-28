@@ -18,7 +18,7 @@ export function providerReady(model: string, availability: ModelAvailability): b
   const provider = providerOf(model)
   if (!availability.connectedProviders) return true
   if (!availability.connectedProviders.has(provider)) return false
-  return provider === "opencode" || !availability.credentialedProviders || availability.credentialedProviders.has(provider)
+  return provider === "opencode" || availability.credentialedProviders?.has(provider) === true
 }
 
 export function modelAvailable(slot: ModelSlot, snapshot: CapacitySnapshot, availability: ModelAvailability, now: number): boolean {
