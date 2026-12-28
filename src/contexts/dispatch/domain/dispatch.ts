@@ -49,7 +49,7 @@ export type DispatchResult =
   | { kind: "failed"; reason: string; attempts: Array<{ model: string; reason: string }> }
 
 export type DispatchStartResult =
-  | { kind: "rejected"; reason: string; cause: ModelFailureKind; retryAfterMs?: number }
+  | { kind: "rejected"; reason: string; cause: ModelFailureKind; retryable: boolean; retryAfterMs?: number }
   | { kind: "ambiguous"; reason: string }
   | {
       kind: "started"
