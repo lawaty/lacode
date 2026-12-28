@@ -29,7 +29,7 @@ export function createRunWorkerWatchdog(deps: {
         const decision = evaluateWorker(worker, timestamp, policy)
         if (decision.kind === "healthy") continue
         const reason = decision.kind === "retry-stop"
-          ? `watchdog abort pending; retry ${decision.attempts + 1}`
+          ? `${worker.terminalReason ?? "worker abort pending"}; retry attempt ${decision.attempts + 1}`
           : `watchdog ${decision.reason} hang after ${Math.round(decision.ageMs / 1000)}s (idle ${Math.round(decision.idleMs / 1000)}s; no progress ${Math.round(decision.noProgressMs / 1000)}s)`
         const result = await deps.lifecycle.stop(worker.id, reason)
         if (!result.stopped) {
@@ -38,13 +38,15 @@ export function createRunWorkerWatchdog(deps: {
           })
           continue
         }
-        await deps.lifecycle.recordFailure({
-          workerId: worker.id,
-          targetId: worker.targetId,
-          actualModel: worker.actualModel,
-          cause: "timeout",
-          occurredAt: timestamp,
-        })
+        if (worker.terminalReason?.includes("watchdog") || decision.kind === "stop") {
+          await deps.lifecycle.recordFailure({
+            workerId: worker.id,
+            targetId: worker.targetId,
+            actualModel: worker.actualModel,
+            cause: "timeout",
+            occurredAt: timestamp,
+          })
+        }
         await deps.onStop?.("Watchdog stopped a silent or stalled worker; its session reference is preserved.", {
           workerId: worker.id, reason, actualModel: worker.actualModel,
         })
