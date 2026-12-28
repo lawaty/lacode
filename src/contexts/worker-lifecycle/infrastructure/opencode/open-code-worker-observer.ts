@@ -10,7 +10,7 @@ type Client = PluginInput["client"]
 type Lifecycle = Awaited<ReturnType<typeof createWorkerLifecycle>>
 type SessionInfo = { id: string; parentID?: string; title?: string }
 type NotificationService = {
-  notifyPending(parentSessionId: string, parentKnownIdle?: boolean): Promise<void>
+  notifyPending(parentSessionId: string): Promise<void>
   notifyAllPending(): Promise<void>
 }
 
