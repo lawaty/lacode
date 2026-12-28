@@ -156,6 +156,7 @@ export async function createDispatchCoordinator(options: {
     } catch (error) {
       return { kind: "failed", reason: error instanceof Error ? error.message : String(error), attempts: [] }
     }
+    const resumeStartedAt = now()
     const result = await options.runtime.resume({ request, worker })
     if (result.kind === "rejected") {
       if (worker.capacityClaimId) await options.capacity.release(worker.capacityClaimId)
@@ -169,15 +170,59 @@ export async function createDispatchCoordinator(options: {
       }
       return { kind: "failed", reason: result.reason, attempts: [{ model: worker.actualModel, reason: result.reason }] }
     }
+    let started = result
     if (result.kind === "ambiguous") {
-      return { kind: "unresolved", attemptId: worker.id, reason: result.reason }
+      const attempt: DispatchAttemptRecord = {
+        id: request.id + ":resume:" + worker.id + ":" + resumeStartedAt,
+        requestId: request.id,
+        parentSessionId: request.parentSessionId,
+        slotIndex: worker.capacitySlotIndex ?? 0,
+        model: worker.actualModel,
+        status: "ambiguous",
+        createdAt: resumeStartedAt,
+        updatedAt: now(),
+        sessionHandle: reference.sessionHandle,
+        ...(reference.taskHandle ? { taskHandle: reference.taskHandle } : {}),
+        workerId: worker.id,
+        reason: result.reason,
+      }
+      let reconciliation
+      try {
+        reconciliation = await options.runtime.reconcile(attempt)
+      } catch (error) {
+        reconciliation = { kind: "unknown" as const, reason: error instanceof Error ? error.message : String(error) }
+      }
+      if (reconciliation.kind === "unknown") {
+        await options.workers.transition(worker.id, "unknown", "Resume start is ambiguous: " + reconciliation.reason)
+        return { kind: "unresolved", attemptId: attempt.id, reason: reconciliation.reason }
+      }
+      if (reconciliation.kind === "not-started") {
+        if (worker.capacityClaimId) await options.capacity.release(worker.capacityClaimId)
+        if (reconciliation.cause) {
+          await options.capacity.recordFailure({
+            model: worker.actualModel, kind: reconciliation.cause, reason: reconciliation.reason,
+          })
+          await options.workers.recordFailure({
+            workerId: worker.id, targetId: worker.targetId, actualModel: worker.actualModel,
+            cause: lifecycleCause(reconciliation.cause), occurredAt: now(),
+          })
+        }
+        return { kind: "failed", reason: reconciliation.reason, attempts: [{ model: worker.actualModel, reason: reconciliation.reason }] }
+      }
+      started = {
+        kind: "started",
+        reference: reconciliation.reference,
+        actualModel: reconciliation.actualModel,
+        meaningfulProgress: reconciliation.meaningfulProgress,
+        ...(reconciliation.output === undefined ? {} : { output: reconciliation.output }),
+      }
     }
-    if (result.actualModel && result.actualModel !== "unknown" && result.actualModel !== worker.actualModel) {
-      await options.workers.setActualModel(worker.id, result.actualModel)
+    if (started.actualModel && started.actualModel !== "unknown" && started.actualModel !== worker.actualModel) {
+      await options.workers.setActualModel(worker.id, started.actualModel)
     }
     let resumed = await options.workers.markResumed(worker.id)
-    if (result.meaningfulProgress) resumed = await options.workers.progress(worker.id, true)
-    return { kind: "resumed", receipt: receipt(resumed, worker.capacitySlotIndex ?? 0, worker.capacityClaimId ?? "", request.background, result.output) }
+    if (started.meaningfulProgress) resumed = await options.workers.progress(worker.id, true)
+    return { kind: "resumed", receipt: receipt(resumed, worker.capacitySlotIndex ?? 0, worker.capacityClaimId ?? "", request.background, started.output) }
   }
 
   async function dispatch(request: DispatchRequest): Promise<DispatchResult> {
