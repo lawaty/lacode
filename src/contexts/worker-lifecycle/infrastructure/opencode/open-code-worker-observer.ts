@@ -31,6 +31,7 @@ export class OpenCodeWorkerObserver {
     private repository: WorkerRepository,
     private lifecycle: Lifecycle,
     private log: (message: string, extra?: Record<string, unknown>) => Promise<void>,
+    private onModelSuccess: (model: string) => Promise<void> = async () => {},
   ) {}
 
   private workerId(sessionID: string) { return `opencode:${sessionID}` }
@@ -318,7 +319,7 @@ export class OpenCodeWorkerObserver {
               cause: "timeout", occurredAt: Date.now(),
             })
           } else {
-            await this.lifecycle.transition(worker.id, "stopped", "Recurrence abort confirmed by idle session event; context retained")
+            await this.lifecycle.confirmStopped(worker.id, "Recurrence abort confirmed by idle session event; context retained")
           }
           await this.log("Worker became idle after an abort request; marked stopped with its context retained", { workerId: worker.id })
         } else if (worker?.role === "delegated" && worker.status !== "stopped" && worker.status !== "completed" && worker.status !== "failed" && worker.status !== "unknown") {
@@ -326,7 +327,7 @@ export class OpenCodeWorkerObserver {
           const pendingChildWork = children.some(child =>
             child.targetId === worker.reference.sessionHandle &&
             (
-              child.status === "starting" || child.status === "running" || child.status === "handed-off" || child.status === "waiting" || child.status === "stopping" || child.status === "unknown" || child.status === "stopping" || child.status === "unknown" ||
+              child.status === "starting" || child.status === "running" || child.status === "handed-off" || child.status === "waiting" || child.status === "stopping" || child.status === "unknown" ||
               (child.handoff?.notifyOnCompletion && child.parentNotifiedAt === undefined &&
                 (child.status === "idle" || child.status === "completed" || child.status === "stopped" || child.status === "failed"))
             ),
