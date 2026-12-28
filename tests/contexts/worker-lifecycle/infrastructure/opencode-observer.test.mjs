@@ -12,8 +12,8 @@ test("OpenCode adapter tracks root and child sessions and stops only the recurri
   const directory = await mkdtemp(join(tmpdir(), "lacode-opencode-observer-"))
   try {
     const sessions = [
-      { id: "root-1", title: "Root session" },
-      { id: "child-1", parentID: "root-1", title: "Child worker" },
+      { id: "root-1", title: "Root session", agent: "build", model: { providerID: "provider", modelID: "root-model" } },
+      { id: "child-1", parentID: "root-1", title: "Child worker", agent: "coder", model: { providerID: "provider", modelID: "child-model" } },
     ]
     const aborted = []
     const client = {
@@ -38,8 +38,12 @@ test("OpenCode adapter tracks root and child sessions and stops only the recurri
     const child = await repository.findBySession("child-1")
     assert.equal(root.role, "root")
     assert.equal(root.status, "idle")
+    assert.equal(root.agent, "build")
+    assert.equal(root.actualModel, "provider/root-model")
     assert.equal(child.role, "delegated")
     assert.equal(child.status, "running")
+    assert.equal(child.agent, "coder")
+    assert.equal(child.actualModel, "provider/child-model")
 
     await observer.onEvent({ type: "session.status", properties: { sessionID: "root-1", status: { type: "busy" } } })
     assert.equal((await repository.findBySession("root-1")).status, "running")
