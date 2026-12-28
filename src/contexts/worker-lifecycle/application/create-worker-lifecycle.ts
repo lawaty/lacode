@@ -217,6 +217,9 @@ export async function createWorkerLifecycle(options: {
     if (current.status === "unknown" && current.terminalReason?.includes("abort pending")) {
       throw new Error("Worker abort is not confirmed; retry stop or reconcile the same session before resuming")
     }
+    if (current.status === "unknown" && current.terminalReason?.includes("Resume start is ambiguous")) {
+      throw new Error("The previous resume may already be running. Do not send another prompt; wait for OpenCode to reconcile this same session before retrying.")
+    }
     assertResumable(current)
     await assertResumeAllowed(current)
     if (current.capacityClaimId && current.capacitySlotIndex !== undefined) {
