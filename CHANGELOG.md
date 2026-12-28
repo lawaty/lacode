@@ -9,6 +9,16 @@ commit as the changelog entry it describes.
 
 ## [Unreleased]
 
+## [3.0.0-beta.10] — fresh-spawn handoff receipts and realistic cooldowns (2026-12-28)
+
+### Fixed
+
+- Mid-work rate-limit interruptions now direct the parent to spawn a FRESH sub-agent routed by LaCode to a healthy slot, seeded from the handoff document (objective, stop point, recent activity), instead of steering it back to the interrupted `task_id`. The pause receipt suppresses the resume option while the failed slot is still cooling; the parent time-box prompt and `/paused` description were updated, and the render goldens refreshed.
+- Rate-limit/quota strikes now enforce a 120s minimum cooldown floor on short provider-stated windows (honouring longer stated resets); a mid-work rate-limited slot is no longer immediately re-picked and re-cancelled.
+- `daily-quota` benching now requires genuine raw provider daily wording (`rawText` plumbed through failOver, session.status retry, session.error, message.updated and probe paths). Generic quota/rate-limit, timeout, DNS, credit, reset, empty-response and scan-kept failures no longer become computed midnight-scale benches, while legacy on-disk daily records remain honoured.
+- Compound provider-stated windows (`resets in ...`) now parse only the first contiguous descending h/m/s run, so trailing ids/counts no longer inflate the window.
+- Pool selection: standbys tolerate a standalone one-scan transient failure streak (still excluding current-failure rows and repeated streaks); probe failures only attach `retryAfter` for genuine rate-limited rows, so credit/timeout failures no longer become long rate-limit exclusions.
+
 ## [3.0.0-beta.9] — router failover attribution and parent safety (2026-12-28)
 
 ### Fixed
