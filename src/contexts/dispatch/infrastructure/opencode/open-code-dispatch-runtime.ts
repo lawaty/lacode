@@ -1,0 +1,316 @@
+import type { PluginInput } from "@opencode-ai/plugin"
+import type { ModelSlot } from "../../model-capacity/domain/slot.ts"
+import type { FailureCause } from "../../worker-lifecycle/domain/failure-recurrence.ts"
+import type { Worker } from "../../worker-lifecycle/domain/worker.ts"
+import type { DispatchRuntime } from "../application/ports.ts"
+import type { DispatchAttemptRecord, DispatchRequest, DispatchReconciliation, DispatchStartResult } from "../domain/dispatch.ts"
+import { deriveSubagentSessionPermission, isSubagentDepthAllowed, type PermissionRule } from "./subagent-permissions.ts"
+
+type Client = PluginInput["client"]
+type SessionInfo = {
+  id: string
+  parentID?: string
+  title?: string
+  metadata?: Record<string, unknown>
+  permission?: PermissionRule[]
+}
+type AgentInfo = {
+  name: string
+  mode: "primary" | "subagent" | "all"
+  permission: PermissionRule[]
+  model?: { providerID: string; modelID: string }
+  variant?: string
+}
+type ModelRef = { providerID: string; modelID: string }
+type MessagePart = { type: string; text?: string; state?: { status?: string } }
+type MessageInfo = {
+  id: string
+  role: "user" | "assistant"
+  providerID?: string
+  modelID?: string
+  variant?: string
+  tokens?: { output?: number }
+  error?: unknown
+}
+type MessageWithParts = { info: MessageInfo; parts: MessagePart[] }
+type Api = {
+  session: {
+    get(input: unknown): Promise<{ data?: SessionInfo; error?: unknown }>
+    create(input: unknown): Promise<{ data?: SessionInfo; error?: unknown }>
+    promptAsync(input: unknown): Promise<{ data?: unknown; error?: unknown }>
+    prompt(input: unknown): Promise<{ data?: MessageWithParts; error?: unknown }>
+    list(input: unknown): Promise<{ data?: SessionInfo[]; error?: unknown }>
+    messages(input: unknown): Promise<{ data?: MessageWithParts[]; error?: unknown }>
+    status(input: unknown): Promise<{ data?: Record<string, { type: string }>; error?: unknown }>
+    abort(input: unknown): Promise<{ data?: boolean; error?: unknown }>
+  }
+  app: { agents(input: unknown): Promise<{ data?: AgentInfo[]; error?: unknown }> }
+  config: { get(input: unknown): Promise<{ data?: Record<string, unknown>; error?: unknown }> }
+}
+
+const modelRef = (value: string): ModelRef => {
+  const [providerID, ...modelParts] = value.split("/")
+  return { providerID, modelID: modelParts.join("/") }
+}
+const actualModel = (info: MessageInfo | undefined, fallback: string) =>
+  info?.providerID && info.modelID ? `${info.providerID}/${info.modelID}` : fallback
+const meaningful = (message: MessageWithParts | undefined) =>
+  !!message && (message.parts.some(part => part.type === "tool" || (part.type === "text" && !!part.text?.trim())) || (message.info.tokens?.output ?? 0) > 0)
+const outputText = (message: MessageWithParts | undefined) =>
+  message?.parts.filter(part => part.type === "text" && part.text).map(part => part.text).join("\n") ?? ""
+
+function errorDetails(error: unknown): { message: string; status?: number } {
+  if (error instanceof Error) {
+    const value = error as Error & { status?: number; data?: { statusCode?: number; message?: string } }
+    return { message: value.data?.message ?? value.message, status: value.data?.statusCode ?? value.status }
+  }
+  if (error && typeof error === "object") {
+    const value = error as { message?: string; status?: number; statusCode?: number; data?: { message?: string; statusCode?: number } }
+    return { message: value.data?.message ?? value.message ?? "OpenCode request failed", status: value.data?.statusCode ?? value.statusCode ?? value.status }
+  }
+  return { message: String(error ?? "OpenCode request failed") }
+}
+
+function classify(error: unknown): { cause: FailureCause; modelCause: "rate-limit" | "quota" | "provider-error" | "timeout" | "empty-response" | "model-missing" | "auth" | "unavailable" | "context-overflow" | "protocol" | "unknown" } {
+  const detail = errorDetails(error)
+  const message = detail.message.toLowerCase()
+  if (detail.status === 429 || /rate.?limit|too many requests/.test(message)) return { cause: "rate-limit", modelCause: /quota|usage limit/.test(message) ? "quota" : "rate-limit" }
+  if (/quota|billing|insufficient credits|usage limit/.test(message)) return { cause: "quota-exhausted", modelCause: "quota" }
+  if (/model.*not found|unknown model/.test(message)) return { cause: "provider-error", modelCause: "model-missing" }
+  if (detail.status === 401 || detail.status === 403 || /unauthorized|authentication|invalid api key/.test(message)) return { cause: "provider-error", modelCause: "auth" }
+  if (/context length|context window|too many tokens/.test(message)) return { cause: "provider-error", modelCause: "context-overflow" }
+  if (/timeout|timed out/.test(message)) return { cause: "timeout", modelCause: "timeout" }
+  if (/empty response|no content/.test(message)) return { cause: "empty-response", modelCause: "empty-response" }
+  if (detail.status && detail.status >= 400 && detail.status < 500) return { cause: "provider-error", modelCause: "provider-error" }
+  return { cause: "provider-error", modelCause: "unknown" }
+}
+
+function confirmedClientRejection(error: unknown): boolean {
+  const status = errorDetails(error).status
+  return status !== undefined && status >= 400 && status < 500
+}
+
+export class OpenCodeDispatchRuntime implements DispatchRuntime {
+  private readonly api: Api
+  constructor(private client: Client, private directory: string) {
+    this.api = client as unknown as Api
+  }
+
+  private async parentContext(request: DispatchRequest) {
+    const parent = await this.api.session.get({ path: { id: request.parentSessionId }, query: { directory: this.directory } })
+    if (parent.error || !parent.data) throw new Error("Unable to read parent session permission context")
+    const agentResult = await this.api.app.agents({ query: { directory: this.directory } })
+    if (agentResult.error) throw agentResult.error
+    const agent = agentResult.data?.find(item => item.name === request.subagentType)
+    if (!agent) throw new Error(`Unknown subagent: ${request.subagentType}`)
+    const configResult = await this.api.config.get({ query: { directory: this.directory } })
+    if (configResult.error) throw configResult.error
+    const config = configResult.data ?? {}
+    const depthLimit = typeof config.subagent_depth === "number" ? config.subagent_depth : 1
+    let depth = 0
+    let cursor = parent.data
+    while (cursor.parentID) {
+      depth++
+      const ancestor = await this.api.session.get({ path: { id: cursor.parentID }, query: { directory: this.directory } })
+      if (ancestor.error || !ancestor.data) break
+      cursor = ancestor.data
+      if (depth > 64) throw new Error("Subagent ancestry exceeds the safety limit")
+    }
+    if (!isSubagentDepthAllowed(depth, depthLimit)) {
+      throw new Error(`Maximum subagent depth (${depthLimit}) reached; delegate from a shallower session.`)
+    }
+    const experimental = config.experimental && typeof config.experimental === "object"
+      ? config.experimental as Record<string, unknown> : {}
+    const primaryTools = Array.isArray(experimental.primary_tools)
+      ? experimental.primary_tools.filter((item): item is string => typeof item === "string") : []
+    const permission = deriveSubagentSessionPermission({
+      parentSessionPermission: parent.data.permission ?? [],
+      subagentPermission: agent.permission ?? [],
+      primaryTools,
+    })
+    return { parent: parent.data, agent, permission }
+  }
+
+  private async parentVariant(request: DispatchRequest): Promise<string | undefined> {
+    if (request.parentVariant) return request.parentVariant
+    const messages = await this.api.session.messages({
+      path: { id: request.parentSessionId }, query: { directory: this.directory },
+    })
+    if (messages.error) return
+    const message = messages.data?.find(item => item.info.id === request.parentMessageId)
+    return message?.info.role === "assistant" ? message.info.variant : undefined
+  }
+
+  private async sendPrompt(input: {
+    sessionHandle: string
+    agent: string
+    model: string
+    variant?: string
+    prompt: string
+    background: boolean
+  }): Promise<DispatchStartResult> {
+    const model = modelRef(input.model)
+    const body = {
+      agent: input.agent,
+      model,
+      ...(input.variant ? { variant: input.variant } : {}),
+      parts: [{ type: "text", text: input.prompt }],
+    }
+    if (input.background) {
+      const result = await this.api.session.promptAsync({
+        path: { id: input.sessionHandle },
+        query: { directory: this.directory },
+        body,
+      })
+      if (result.error) {
+        const abort = await this.api.session.abort({
+          path: { id: input.sessionHandle }, query: { directory: this.directory },
+        }).catch(() => ({ data: false }))
+        if (abort.data) {
+          const failure = classify(result.error)
+          return { kind: "rejected", reason: errorDetails(result.error).message, cause: failure.modelCause }
+        }
+        return { kind: "ambiguous", reason: errorDetails(result.error).message }
+      }
+      return {
+        kind: "started",
+        reference: { runtime: "opencode", sessionHandle: input.sessionHandle, taskHandle: input.sessionHandle },
+        actualModel: input.model,
+        meaningfulProgress: false,
+      }
+    }
+    const result = await this.api.session.prompt({
+      path: { id: input.sessionHandle },
+      query: { directory: this.directory },
+      body,
+    })
+    if (result.error) {
+      if (confirmedClientRejection(result.error)) {
+        const abort = await this.api.session.abort({
+          path: { id: input.sessionHandle }, query: { directory: this.directory },
+        }).catch(() => ({ data: false }))
+        if (abort.data) {
+          const failure = classify(result.error)
+          return { kind: "rejected", reason: errorDetails(result.error).message, cause: failure.modelCause }
+        }
+      }
+      return { kind: "ambiguous", reason: errorDetails(result.error).message }
+    }
+    const message = result.data
+    return {
+      kind: "started",
+      reference: { runtime: "opencode", sessionHandle: input.sessionHandle, taskHandle: input.sessionHandle },
+      actualModel: actualModel(message?.info, input.model),
+      meaningfulProgress: meaningful(message),
+      output: outputText(message),
+    }
+  }
+
+  async start(input: { request: DispatchRequest; slot: ModelSlot; attemptId: string }): Promise<DispatchStartResult> {
+    let context: Awaited<ReturnType<OpenCodeDispatchRuntime["parentContext"]>>
+    try {
+      context = await this.parentContext(input.request)
+    } catch (error) {
+      const detail = errorDetails(error)
+      const failure = classify(error)
+      if (confirmedClientRejection(error) || /unknown subagent|maximum subagent depth/.test(detail.message.toLowerCase())) {
+        return { kind: "rejected", reason: detail.message, cause: failure.modelCause }
+      }
+      return { kind: "rejected", reason: detail.message, cause: "provider-error" }
+    }
+    const variant = await this.parentVariant(input.request)
+    const model = modelRef(input.slot.model)
+    const title = `[lacode:${input.attemptId}] ${input.request.description} (@${input.request.subagentType} subagent)`
+    const created = await this.api.session.create({
+      query: { directory: this.directory },
+      body: {
+        parentID: input.request.parentSessionId,
+        title,
+        agent: input.request.subagentType,
+        model,
+        permission: context.permission,
+        metadata: {
+          lacodeAttemptId: input.attemptId,
+          parentSessionId: input.request.parentSessionId,
+          subagentType: input.request.subagentType,
+        },
+      },
+    })
+    if (created.error || !created.data) {
+      if (created.error && confirmedClientRejection(created.error)) {
+        const failure = classify(created.error)
+        return { kind: "rejected", reason: errorDetails(created.error).message, cause: failure.modelCause }
+      }
+      return { kind: "ambiguous", reason: errorDetails(created.error ?? "OpenCode did not return a created session").message }
+    }
+    return this.sendPrompt({
+      sessionHandle: created.data.id,
+      agent: input.request.subagentType,
+      model: input.slot.model,
+      variant,
+      prompt: input.request.prompt,
+      background: input.request.background,
+    })
+  }
+
+  async reconcile(attempt: DispatchAttemptRecord): Promise<DispatchReconciliation> {
+    const sessions = await this.api.session.list({ query: { directory: this.directory } })
+    if (sessions.error) return { kind: "unknown", reason: errorDetails(sessions.error).message }
+    const session = sessions.data?.find(item =>
+      item.metadata?.lacodeAttemptId === attempt.id || item.title?.includes(`[lacode:${attempt.id}]`),
+    )
+    if (!session) {
+      if (Date.now() - attempt.createdAt < 15_000) return { kind: "unknown", reason: "OpenCode has not yet made the attempted child session visible; retry reconciliation without starting another worker." }
+      return { kind: "not-started", reason: "No child session matching the durable dispatch attempt was found." }
+    }
+    const messages = await this.api.session.messages({
+      path: { id: session.id }, query: { directory: this.directory },
+    })
+    if (messages.error) return { kind: "unknown", reason: errorDetails(messages.error).message }
+    const statusResult = await this.api.session.status({ query: { directory: this.directory } })
+    if (statusResult.error) return { kind: "unknown", reason: errorDetails(statusResult.error).message }
+    const status = statusResult.data?.[session.id]?.type
+    const history = messages.data ?? []
+    const hasPrompt = history.some(message => message.info.role === "user")
+    if (!hasPrompt && status !== "busy") {
+      const abort = await this.api.session.abort({
+        path: { id: session.id }, query: { directory: this.directory },
+      }).catch(() => ({ data: false }))
+      return abort.data
+        ? { kind: "not-started", reason: "Child session was created but no prompt was accepted; the empty session was aborted." }
+        : { kind: "unknown", reason: "Child session exists but prompt acceptance is unknown; preserving the claim and session reference." }
+    }
+    const assistant = [...history].reverse().find(message => message.info.role === "assistant")
+    const progress = history.some(message => meaningful(message))
+    return {
+      kind: "started",
+      reference: { runtime: "opencode", sessionHandle: session.id, taskHandle: session.id },
+      actualModel: actualModel(assistant?.info, attempt.model),
+      meaningfulProgress: progress,
+      output: outputText(assistant),
+    }
+  }
+
+  async resume(input: { request: DispatchRequest; worker: Worker }): Promise<DispatchStartResult> {
+    const session = await this.api.session.get({
+      path: { id: input.worker.reference.sessionHandle },
+      query: { directory: this.directory },
+    })
+    if (session.error || !session.data) {
+      const error = session.error ?? new Error("Worker session no longer exists")
+      const failure = classify(error)
+      return { kind: "rejected", reason: errorDetails(error).message, cause: failure.modelCause }
+    }
+    if (session.data.parentID !== input.worker.targetId) {
+      return { kind: "rejected", reason: "The task_id does not belong to this parent session.", cause: "provider-error" }
+    }
+    return this.sendPrompt({
+      sessionHandle: input.worker.reference.sessionHandle,
+      agent: input.worker.agent,
+      model: input.worker.actualModel,
+      variant: input.request.parentVariant,
+      prompt: input.request.prompt,
+      background: input.request.background,
+    })
+  }
+}
