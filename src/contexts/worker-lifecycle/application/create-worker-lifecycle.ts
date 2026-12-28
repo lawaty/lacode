@@ -49,7 +49,7 @@ export async function createWorkerLifecycle(options: {
         ...(input.capacitySlotIndex !== undefined ? { capacitySlotIndex: input.capacitySlotIndex } : {}),
         ...(input.capacityModel ? { capacityModel: input.capacityModel } : {}),
         ...(input.handoff ? { handoff: input.handoff, parentNotifiedAt: undefined } : {}),
-        ...(input.actualModel && input.actualModel !== "unknown" ? { actualModel: input.actualModel } : {}),
+        ...(input.actualModel && input.actualModel !== "unknown" && existing.actualModel === "unknown" ? { actualModel: input.actualModel } : {}),
         ...(input.agent && input.agent !== "unknown" ? { agent: input.agent } : {}),
         updatedAt: Math.max(now(), existing.updatedAt),
       }
