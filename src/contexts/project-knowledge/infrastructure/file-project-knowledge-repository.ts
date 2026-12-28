@@ -36,16 +36,34 @@ export class FileProjectKnowledgeRepository implements ProjectKnowledgeRepositor
     if (rel.startsWith("..") || isAbsolute(rel)) throw new Error("Project map directory must remain inside the project root")
   }
 
+  private async safeMapDirectory(create: boolean): Promise<string | undefined> {
+    if (create) await mkdir(this.mapDirectory, { recursive: true })
+    try {
+      const [rootReal, mapReal] = await Promise.all([realpath(this.root), realpath(this.mapDirectory)])
+      const rel = relative(rootReal, mapReal)
+      if (rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel)) {
+        throw new Error("Project context map directory resolves outside the project root")
+      }
+      return mapReal
+    } catch (error) {
+      if (!create && (error as { code?: string }).code === "ENOENT") return undefined
+      throw error
+    }
+  }
+
   async readMap(file: string): Promise<string | undefined> {
     if (!this.allowed.has(file)) throw new Error("Cartographer may only read its six owned map files")
-    try { return await readFile(join(this.mapDirectory, file), "utf8") }
+    const directory = await this.safeMapDirectory(false)
+    if (!directory) return
+    try { return await readFile(join(directory, file), "utf8") }
     catch (error) { if ((error as { code?: string }).code === "ENOENT") return undefined; throw error }
   }
 
   async writeMap(file: string, content: string): Promise<void> {
     if (!this.allowed.has(file)) throw new Error("Cartographer may only write its six owned map files")
-    await mkdir(this.mapDirectory, { recursive: true })
-    const target = join(this.mapDirectory, file)
+    const directory = await this.safeMapDirectory(true)
+    if (!directory) throw new Error("Unable to create project context map directory")
+    const target = join(directory, file)
     const temporary = target + "." + process.pid + "." + randomUUID() + ".tmp"
     await writeFile(temporary, content, { encoding: "utf8", mode: 0o600 })
     await rename(temporary, target)
