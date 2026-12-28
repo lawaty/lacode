@@ -299,7 +299,11 @@ export class OpenCodeWorkerObserver {
       case "session.status": {
         if (event.properties.status.type !== "busy") break
         const worker = await this.find(event.properties.sessionID)
-        if (worker) await this.lifecycle.activate(worker.id)
+        if (worker?.role === "delegated" && (worker.status === "waiting" || worker.status === "idle")) {
+          await this.lifecycle.resumeForChildResult(worker.id)
+        } else if (worker) {
+          await this.lifecycle.activate(worker.id)
+        }
         break
       }
       case "session.idle": {
@@ -323,15 +327,15 @@ export class OpenCodeWorkerObserver {
             (
               child.status === "starting" || child.status === "running" || child.status === "handed-off" || child.status === "waiting" ||
               (child.handoff?.notifyOnCompletion && child.parentNotifiedAt === undefined &&
-                (child.status === "completed" || child.status === "stopped" || child.status === "failed"))
+                (child.status === "idle" || child.status === "completed" || child.status === "stopped" || child.status === "failed"))
             ),
           )
           if (pendingChildWork) {
             await this.lifecycle.waitForChild(worker.id)
             await this.log("Parent worker is waiting for delegated child results", { workerId: worker.id })
           } else {
-            await this.lifecycle.complete(worker.id)
-            await this.log("Worker completed", { workerId: worker.id })
+            await this.lifecycle.idle(worker.id)
+            await this.log("Worker turn completed; session remains resumable", { workerId: worker.id })
           }
         }
         await this.notifyPending(event.properties.sessionID, true)
