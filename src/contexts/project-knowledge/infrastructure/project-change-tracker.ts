@@ -1,5 +1,5 @@
 import { mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises"
-import { dirname, join, relative, resolve } from "node:path"
+import { dirname, join, relative, resolve, sep } from "node:path"
 import { randomUUID } from "node:crypto"
 
 const IGNORED = new Set([
@@ -46,7 +46,7 @@ export class ProjectChangeTracker {
         const path = join(directory, entry.name)
         try {
           const info = await stat(path)
-          result[relative(this.root, path).split("\\\\").join("/")] = info.size + ":" + info.mtimeMs
+          result[relative(this.root, path).split(sep).join("/")] = info.size + ":" + info.mtimeMs
           visited++
         } catch { /* a concurrent delete is harmless */ }
       }
