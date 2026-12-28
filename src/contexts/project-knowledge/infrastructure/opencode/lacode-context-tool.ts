@@ -6,7 +6,12 @@ import type { createDispatchCoordinator } from "../../../dispatch/application/cr
 type Client = PluginInput["client"]
 type Coordinator = Awaited<ReturnType<typeof createDispatchCoordinator>>
 
-export function createLaCodeContextTool(coordinator: Coordinator, client: Client, directory: string) {
+export function createLaCodeContextTool(
+  coordinator: Coordinator,
+  client: Client,
+  directory: string,
+  agentReady: () => boolean = () => true,
+) {
   return tool({
     description: "Initialize, update, or review the project's concise .lacode/context navigation map using the restricted Cartographer subagent.",
     args: {
@@ -14,6 +19,7 @@ export function createLaCodeContextTool(coordinator: Coordinator, client: Client
       focus: z.string().optional().describe("Optional area or changed files to focus the map review on."),
     },
     execute: async (args, ctx) => {
+      if (!agentReady()) return "<context_error>LaCode's restricted Cartographer agent could not be installed because the project already defines the reserved lacode-context agent name.</context_error>"
       const session = await client.session.get({ path: { id: ctx.sessionID }, query: { directory } })
       if (session.error || !session.data) return "<context_error>Unable to read the parent session context.</context_error>"
       const messages = await client.session.messages({ path: { id: ctx.sessionID }, query: { directory } })
