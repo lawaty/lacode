@@ -26,30 +26,41 @@ export function createRunWorkerWatchdog(deps: {
       const timestamp = now()
       const workers = await deps.workers.list()
       for (const worker of workers) {
-        const decision = evaluateWorker(worker, timestamp, policy)
-        if (decision.kind === "healthy") continue
-        const reason = decision.kind === "retry-stop"
-          ? `${worker.terminalReason ?? "worker abort pending"}; retry attempt ${decision.attempts + 1}`
-          : `watchdog ${decision.reason} hang after ${Math.round(decision.ageMs / 1000)}s (idle ${Math.round(decision.idleMs / 1000)}s; no progress ${Math.round(decision.noProgressMs / 1000)}s)`
-        const result = await deps.lifecycle.stop(worker.id, reason)
-        if (!result.stopped) {
-          await deps.onStop?.("Watchdog could not confirm worker abort; keeping its identity for another stop attempt.", {
-            workerId: worker.id, reason, detail: result.detail,
-          })
-          continue
-        }
-        if (worker.terminalReason?.includes("watchdog") || decision.kind === "stop") {
-          await deps.lifecycle.recordFailure({
+        try {
+          const decision = evaluateWorker(worker, timestamp, policy)
+          if (decision.kind === "healthy") continue
+          const reason = decision.kind === "retry-stop"
+            ? `${worker.terminalReason ?? "worker abort pending"}; retry attempt ${decision.attempts + 1}`
+            : `watchdog ${decision.reason} hang after ${Math.round(decision.ageMs / 1000)}s (idle ${Math.round(decision.idleMs / 1000)}s; no progress ${Math.round(decision.noProgressMs / 1000)}s)`
+          const result = await deps.lifecycle.stop(worker.id, reason)
+          if (!result.stopped) {
+            await deps.onStop?.("Could not confirm worker abort; retaining its identity for another stop attempt.", {
+              workerId: worker.id, reason, detail: result.detail,
+            })
+            continue
+          }
+          const watchdogOrigin = decision.kind === "stop" || worker.terminalReason?.includes("watchdog") === true
+          if (watchdogOrigin) {
+            await deps.lifecycle.recordFailure({
+              workerId: worker.id,
+              targetId: worker.targetId,
+              actualModel: worker.actualModel,
+              cause: "timeout",
+              occurredAt: timestamp,
+            })
+          }
+          await deps.onStop?.(
+            watchdogOrigin
+              ? "Watchdog stopped a silent or stalled worker; its session reference is preserved."
+              : "Previously unconfirmed recurrence abort is now confirmed; worker context is preserved.",
+            { workerId: worker.id, reason, actualModel: worker.actualModel },
+          )
+        } catch (error) {
+          await deps.onStop?.("Worker watchdog could not reconcile one worker; continuing with the remaining workers.", {
             workerId: worker.id,
-            targetId: worker.targetId,
-            actualModel: worker.actualModel,
-            cause: "timeout",
-            occurredAt: timestamp,
+            error: error instanceof Error ? error.message : String(error),
           })
         }
-        await deps.onStop?.("Watchdog stopped a silent or stalled worker; its session reference is preserved.", {
-          workerId: worker.id, reason, actualModel: worker.actualModel,
-        })
       }
     } finally {
       running = false
