@@ -74,7 +74,8 @@ export class OpenCodeWorkerObserver {
     const metadata = part.state.metadata ?? {}
     const taskHandle = typeof metadata.taskId === "string"
       ? metadata.taskId
-      : typeof metadata.task_id === "string" ? metadata.task_id : undefined
+      : typeof metadata.task_id === "string" ? metadata.task_id
+      : part.state.output.match(/<task\\b[^>]*\\bid="([^"]+)"/i)?.[1]
     const childSessionID = typeof metadata.sessionId === "string"
       ? metadata.sessionId
       : typeof metadata.sessionID === "string" ? metadata.sessionID
