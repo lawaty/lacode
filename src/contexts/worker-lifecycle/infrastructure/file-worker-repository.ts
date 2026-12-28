@@ -141,7 +141,7 @@ export class FileWorkerRepository implements WorkerRepository {
       const worker = state.workers[observation.workerId]
       if (worker && worker.status !== "completed" && worker.status !== "failed") {
         const next = worker.status === "stopped" ? worker : transitionWorker(worker, "stopped", Math.max(observation.occurredAt, worker.updatedAt), decision.reason ?? observation.cause).worker
-        state.workers[observation.workerId] = { ...next, lastFailureCause: observation.cause, terminalReason: decision.reason ?? observation.cause }
+        state.workers[observation.workerId] = { ...next, activeToolCalls: [], lastFailureCause: observation.cause, terminalReason: decision.reason ?? observation.cause }
       }
     })
   }
@@ -156,7 +156,7 @@ export class FileWorkerRepository implements WorkerRepository {
         : `${recurrence.kind} abort pending: ${detail ?? "OpenCode did not confirm the abort"}`
       const transition = transitionWorker(worker, next, Math.max(now, worker.updatedAt), reason)
       state.workers[workerId] = stopped
-        ? { ...transition.worker, stopAttempts: 0, stopRequestedAt: undefined }
+        ? { ...transition.worker, activeToolCalls: [], stopAttempts: 0, stopRequestedAt: undefined }
         : { ...transition.worker, stopAttempts: (worker.stopAttempts ?? 0) + 1, stopRequestedAt: now }
     })
   }
@@ -168,7 +168,7 @@ export class FileWorkerRepository implements WorkerRepository {
       const next = stopped ? "stopped" : "unknown"
       const updated = transitionWorker(worker, next, Math.max(now, worker.updatedAt), reason).worker
       state.workers[workerId] = stopped
-        ? { ...updated, stopAttempts: 0, stopRequestedAt: undefined }
+        ? { ...updated, activeToolCalls: [], stopAttempts: 0, stopRequestedAt: undefined }
         : { ...updated, stopAttempts: (worker.stopAttempts ?? 0) + 1, stopRequestedAt: now }
     })
   }
