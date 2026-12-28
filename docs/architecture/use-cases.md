@@ -25,7 +25,7 @@ Stop candidate iteration and prevent new attempts. If a worker has started, dele
 
 - Select candidates using availability, shared quota bucket, context/output limits, weighted capacity, ordered fallback, and paid-slot admission.
 - Acquire/release claims idempotently.
-- Attribute synchronous dispatch failures and asynchronous worker failures to the actual model and shared quota bucket before the next routing decision.
+- Attribute synchronous dispatch failures and asynchronous `session.error` events to the actual model and shared quota bucket before the next routing decision; duplicate runtime error events must not multiply cooldown strikes.
 - Keep capacity ownership for the full active LaCode-routed worker lifetime, not merely until dispatch returns.
 - Root and externally pinned sessions remain covered by Worker Lifecycle recurrence protection, but are not automatically admitted or counted by Model Capacity.
 
