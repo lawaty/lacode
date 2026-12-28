@@ -92,3 +92,31 @@ test("failed or stopped Cartographer runs release the scheduler slot without ack
   const retry = await scheduler.schedule("parent")
   assert.equal(retry.kind, "dispatched")
 })
+
+test("audit failures release the scheduler lease without acknowledging the snapshot", async () => {
+  const repo = repository()
+  const readMap = repo.readMap
+  let failAudit = false
+  repo.readMap = async file => {
+    if (failAudit) throw new Error("temporary audit read failure")
+    return readMap(file)
+  }
+  const dispatched = []
+  const scheduler = createCartographerScheduler({
+    repository: repo,
+    changes: {
+      capture: async () => ({ "src.ts": "changed" }),
+      changedFiles: async () => ["src.ts"],
+      markSnapshot: async () => { throw new Error("must not acknowledge failed audit") },
+    },
+    dispatcher: { dispatch: async () => { dispatched.push(true); return { kind: "dispatched", taskId: "child" } } },
+    workers: { hasActiveCartographer: async () => false },
+  })
+  await scheduler.schedule("parent")
+  failAudit = true
+  await assert.rejects(() => scheduler.complete("child", "failed"), /temporary audit read failure/)
+  failAudit = false
+  const retry = await scheduler.schedule("parent")
+  assert.equal(retry.kind, "dispatched")
+  assert.equal(dispatched.length, 2)
+})
