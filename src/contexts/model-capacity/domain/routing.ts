@@ -16,7 +16,7 @@ export const slotCeiling = (slot: ModelSlot) => slot.ceiling ?? slot.weight
 export function providerReady(model: string, availability: ModelAvailability): boolean {
   const provider = providerOf(model)
   if (!availability.connectedProviders) return true
-  return availability.connectedProviders.has(provider)
+  return provider === "opencode" || availability.connectedProviders.has(provider)
 }
 
 export function modelAvailable(slot: ModelSlot, snapshot: CapacitySnapshot, availability: ModelAvailability, now: number): boolean {
