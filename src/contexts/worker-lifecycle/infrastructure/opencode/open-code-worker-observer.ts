@@ -45,8 +45,8 @@ export class OpenCodeWorkerObserver {
     return this.repository.findBySession(sessionID)
   }
 
-  async notifyPending(parentSessionId: string, parentKnownIdle = false): Promise<void> {
-    await this.notifications?.notifyPending(parentSessionId, parentKnownIdle)
+  async notifyPending(parentSessionId: string): Promise<void> {
+    await this.notifications?.notifyPending(parentSessionId)
   }
 
   async notifyAllPending(): Promise<void> {
