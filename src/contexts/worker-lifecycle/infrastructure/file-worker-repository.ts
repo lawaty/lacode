@@ -138,6 +138,11 @@ export class FileWorkerRepository implements WorkerRepository {
     return this.transact(state => {
       state.failures.push({ observation, decision })
       if (state.failures.length > MAX_FAILURES) state.failures.splice(0, state.failures.length - MAX_FAILURES)
+      const worker = state.workers[observation.workerId]
+      if (worker && worker.status !== "completed" && worker.status !== "failed") {
+        const next = worker.status === "stopped" ? worker : transitionWorker(worker, "stopped", Math.max(Date.now(), worker.updatedAt), decision.reason ?? observation.cause).worker
+        state.workers[observation.workerId] = { ...next, lastFailureCause: observation.cause, terminalReason: decision.reason ?? observation.cause }
+      }
     })
   }
 
