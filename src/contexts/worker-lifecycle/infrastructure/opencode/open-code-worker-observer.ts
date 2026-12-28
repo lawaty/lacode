@@ -14,6 +14,17 @@ type NotificationService = {
   notifyAllPending(): Promise<void>
 }
 
+function failureMessage(error: unknown): string {
+  if (error instanceof Error) return error.message
+  if (error && typeof error === "object") {
+    const value = error as { message?: unknown; data?: { message?: unknown; responseBody?: unknown } }
+    if (typeof value.data?.message === "string") return value.data.message
+    if (typeof value.data?.responseBody === "string") return value.data.responseBody
+    if (typeof value.message === "string") return value.message
+  }
+  return String(error ?? "OpenCode session failed")
+}
+
 function classifyFailure(error: unknown): FailureCause {
   if (!error || typeof error !== "object") return "unknown"
   const value = error as { name?: string; data?: { message?: string; statusCode?: number; responseBody?: string } }
@@ -193,7 +204,7 @@ export class OpenCodeWorkerObserver {
       case "session.error": {
         if (!event.properties.sessionID) break
         const worker = await this.find(event.properties.sessionID)
-        if (worker) await this.fail(worker, classifyFailure(event.properties.error), event.properties.error instanceof Error ? event.properties.error.message : String(event.properties.error ?? "OpenCode session failed"))
+        if (worker) await this.fail(worker, classifyFailure(event.properties.error), failureMessage(event.properties.error))
         break
       }
       case "session.status": {
