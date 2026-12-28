@@ -49,7 +49,10 @@ test("ambiguous same-session resume cannot send a duplicate prompt until runtime
       () => lifecycle.resumeReference(worker.id),
       /previous resume may already be running/,
     )
-    assert.equal((await lifecycle.activate(worker.id)).status, "running")
+    const idle = await lifecycle.idle(worker.id)
+    assert.equal(idle.status, "idle")
+    assert.equal((await lifecycle.resumeReference(worker.id)).sessionHandle, "child-ambiguous")
+    assert.equal((await lifecycle.markResumed(worker.id)).status, "running")
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
