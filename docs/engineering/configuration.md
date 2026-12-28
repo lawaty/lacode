@@ -38,13 +38,11 @@ Standby slots are considered only after ordinary primary capacity is unavailable
 {
   "slots": [
     { "model": "provider/strong-model", "weight": 2, "bucket": "shared-provider" },
-    { "model": "provider/fast-model", "weight": 1, "context": 200000, "tpm": 50000 }
+    { "model": "provider/fast-model", "weight": 1, "context": 200000, "tpm": 50000 },
+    { "model": "provider/paid-model", "lastResort": true, "paidInput": 2.5, "paidOutput": 10 }
   ],
   "standbySlots": [
     { "model": "provider/standby-model", "weight": 1 }
-  ],
-  "slots": [
-    { "model": "provider/paid-model", "lastResort": true, "paidInput": 2.5, "paidOutput": 10 }
   ]
 }
 ```
