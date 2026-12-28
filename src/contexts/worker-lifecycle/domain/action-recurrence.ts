@@ -62,7 +62,7 @@ export class ActionRecurrenceDetector {
   }
   restore(snapshot: ActionDetectorSnapshot) {
     if (snapshot.version !== 1 || !Array.isArray(snapshot.history)) throw new Error("Unsupported action-detector snapshot")
-    this.history = new Map(snapshot.history.map(item => [item.workerId, item.signatures.slice(-this.policy.maxHistory)]))
-    this.calls = new Map(snapshot.history.map(item => [item.workerId, new Set(item.callIds.slice(-this.policy.maxHistory * 16))]))
+    this.history = new Map(snapshot.history.map(item => [item.workerId, item.signatures.slice(-this.policy.maxHistory)] as const))
+    this.calls = new Map(snapshot.history.map(item => [item.workerId, new Set(item.callIds.slice(-this.policy.maxHistory * 16))] as const))
   }
 }
