@@ -24,7 +24,7 @@ provider/paid-model 1 lastResort in:2.5 out:10
 - The first token is the exact `provider/model-id`.
 - A numeric token sets weight.
 - `b:` groups models that share a provider quota bucket.
-- `c:` sets the context window; `tpm:` sets the TPM capacity.
+- `c:` sets the context window; `tpm:` sets the TPM capacity; `ceil:` sets the slot's soft concurrent-claim ceiling.
 - `# standby` or `[standby]` begins the standby section.
 - `lastResort` marks a paid last-resort slot.
 - `in:` and `out:` are input/output USD prices per million tokens for measured paid usage.
