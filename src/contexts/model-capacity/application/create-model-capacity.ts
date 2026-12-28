@@ -15,7 +15,7 @@ export async function createModelCapacity(options: {
 }) {
   const now = options.now ?? Date.now
   const processId = options.processId ?? "opencode"
-  const paidPolicy = normalizePaidReserve(options.paidReserve)
+  let paidPolicy = normalizePaidReserve(options.paidReserve)
   const availability = async (): Promise<ModelAvailability> => options.availability ? options.availability() : {}
 
   async function prune(state: ModelCapacityState, timestamp: number) {
@@ -256,6 +256,10 @@ export async function createModelCapacity(options: {
     })
   }
 
+  async function updatePaidReserve(value: unknown) {
+    paidPolicy = normalizePaidReserve(value)
+  }
+
   async function replaceSlots(slots: ModelSlot[]) {
     return options.repository.transact(async state => {
       await prune(state, now())
@@ -271,5 +275,5 @@ export async function createModelCapacity(options: {
     })
   }
 
-  return { snapshot, candidates, claim, restoreClaim, release, releaseWithUsage, bindWorkerSession, heartbeat, recordFailure, authoritativeSuccess, recordPaidUsage, replaceSlots }
+  return { snapshot, candidates, claim, restoreClaim, release, releaseWithUsage, bindWorkerSession, heartbeat, recordFailure, authoritativeSuccess, recordPaidUsage, replaceSlots, updatePaidReserve }
 }
