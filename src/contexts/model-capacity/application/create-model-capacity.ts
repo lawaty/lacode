@@ -96,10 +96,18 @@ export async function createModelCapacity(options: {
       if (!slot) return { acquired: false, reason: "Selected model slot no longer exists." }
       const view = { claims: state.claims, cooldowns: new Map(Object.entries(state.quota.cooldowns)) }
       const routes = routingSlots(state.slots, view, { ...available, quarantined: new Set(state.quota.quarantined) }, timestamp)
+      const candidates = slot.lastResort ? routes.lastResort : routes.primary
       const currentlyRoutable = slot.lastResort
-        ? routes.primary.length === 0 && routes.lastResort.some(candidate => candidate.index === slot.index)
-        : routes.primary.some(candidate => candidate.index === slot.index)
+        ? routes.primary.length === 0 && candidates.some(candidate => candidate.index === slot.index)
+        : candidates.some(candidate => candidate.index === slot.index)
       if (!currentlyRoutable) return { acquired: false, reason: "Selected model slot is no longer routable." }
+      const slotLoad = state.claims.filter(claim => claim.slotIndex === slot.index).length
+      const hasOpenCapacity = candidates.some(candidate =>
+        state.claims.filter(claim => claim.slotIndex === candidate.index).length < (candidate.ceiling ?? candidate.weight),
+      )
+      if (hasOpenCapacity && slotLoad >= (slot.ceiling ?? slot.weight)) {
+        return { acquired: false, reason: "Selected model slot reached its weighted capacity ceiling." }
+      }
       if (slot.lastResort) {
         const ordinaryAvailable = routes.primary.length > 0
         const paidClaims = state.claims.filter(item => item.lastResort).length
