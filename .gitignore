@@ -11,6 +11,9 @@ dist/
 # Generated artifacts (VS Code Markdown HTML export, etc.) must not be committed.
 out/
 
+# MkDocs static build output (`mkdocs build`), never committed.
+site/
+
 # Playwright MCP scratch directory (browser automation artifacts).
 .playwright-mcp/
 
