@@ -54,3 +54,10 @@ test("validates a flat bounded vocabulary", () => {
   const tooMany = "# Vocabulary\n" + Array.from({ length: 41 }, (_, i) => "- term" + i).join("\n")
   assert.ok(validateVocabulary(tooMany).some(issue => issue.kind === "budget"))
 })
+
+test("does not expire provisional entries with malformed verification dates", () => {
+  const text = "# Workflows\n\n- [provisional] Keep for manual review. — See `src/index.ts` (verified 2026-99-99)\n"
+  const result = expireProvisionalEntries("workflows.md", text, Date.parse("2026-12-01T00:00:00Z"), () => true)
+  assert.equal(result.removed, 0)
+  assert.match(result.text, /Keep for manual review/)
+})
