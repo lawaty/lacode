@@ -175,6 +175,7 @@ export async function createWorkerLifecycle(options: {
     const current = await options.workers.find(workerId)
     if (!current) throw new Error(`Unknown worker: ${workerId}`)
     if (current.status === "completed" || current.status === "failed") return { worker: current, stopped: false, detail: "Worker is already terminal." }
+    if (current.status === "stopped") return { worker: current, stopped: true, detail: "Worker is already stopped." }
     let result: { stopped: boolean; detail?: string }
     try { result = await options.runtime.stop(current.reference) }
     catch (error) { result = { stopped: false, detail: error instanceof Error ? error.message : String(error) } }
@@ -186,6 +187,14 @@ export async function createWorkerLifecycle(options: {
     return { worker, ...result }
   }
 
+  async function assertResumeAllowed(current: Worker): Promise<void> {
+    if (!current.lastFailureCause) return
+    const latestDecision = await options.workers.loadPolicySnapshots()
+    if (latestDecision.failures) failures.restore(latestDecision.failures)
+    const decision = failures.decisionFor(current.targetId, current.actualModel, current.lastFailureCause as FailureObservation["cause"])
+    if (decision.kind === "block") throw new Error(decision.reason ?? "Repeated identical failure blocks unchanged resume")
+  }
+
   async function resumeReference(workerId: string): Promise<WorkerReference> {
     const current = await options.workers.find(workerId)
     if (!current) throw new Error(`Unknown worker: ${workerId}`)
@@ -194,12 +203,7 @@ export async function createWorkerLifecycle(options: {
       throw new Error("Worker abort is not confirmed; retry stop or reconcile the same session before resuming")
     }
     assertResumable(current)
-    const latestDecision = await options.workers.loadPolicySnapshots()
-    if (latestDecision.failures) failures.restore(latestDecision.failures)
-    if (current.lastFailureCause) {
-      const decision = failures.decisionFor(current.targetId, current.actualModel, current.lastFailureCause as FailureObservation["cause"])
-      if (decision.kind === "block") throw new Error(decision.reason ?? "Repeated identical failure blocks unchanged resume")
-    }
+    await assertResumeAllowed(current)
     if (current.capacityClaimId && current.capacitySlotIndex !== undefined) {
       const acquired = await options.capacityReacquire?.(current)
       if (!acquired) throw new Error("No model capacity is available to resume this worker")
@@ -238,6 +242,7 @@ export async function createWorkerLifecycle(options: {
     const current = await options.workers.find(workerId)
     if (!current) throw new Error(`Unknown worker: ${workerId}`)
     if (current.status !== "waiting" && !(current.role === "delegated" && current.status === "idle")) return current
+    await assertResumeAllowed(current)
     if (current.capacityClaimId && current.capacitySlotIndex !== undefined) {
       const acquired = await options.capacityReacquire?.(current)
       if (!acquired) throw new Error("Unable to reacquire the parent worker's model-capacity claim for child-result delivery")
