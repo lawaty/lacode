@@ -70,3 +70,16 @@ test("rolling-hour paid usage expires without a lifetime spend cap", async () =>
   const candidates = await capacity.candidates()
   assert.equal(candidates.paidReserve, undefined)
 })
+
+test("restores an already-running worker claim even after its model enters cooldown", async () => {
+  const state = emptyModelCapacityState()
+  state.slots = parseSlots({ slots: [{ model: "provider/a" }] }).slots
+  const repository = memoryRepository(state)
+  const capacity = await createModelCapacity({ repository, now: () => 100 })
+  await capacity.recordFailure({ model: "provider/a", kind: "quota", reason: "quota", retryAfterMs: 60_000 })
+  const restored = await capacity.restoreClaim({
+    id: "existing-worker-claim", slotIndex: 1, ownerSession: "parent", workerSession: "child",
+  })
+  assert.equal(restored.acquired, true)
+  assert.equal(restored.claim.model, "provider/a")
+})
