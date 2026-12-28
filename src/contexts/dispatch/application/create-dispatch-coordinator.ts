@@ -155,7 +155,14 @@ export async function createDispatchCoordinator(options: {
     try {
       reference = await options.workers.resumeReference(worker.id)
     } catch (error) {
-      return { kind: "failed", reason: error instanceof Error ? error.message : String(error), attempts: [] }
+      const reason = error instanceof Error ? error.message : String(error)
+      if (worker.status === "unknown" && (
+        worker.terminalReason?.includes("abort pending") ||
+        worker.terminalReason?.includes("Resume start is ambiguous")
+      )) {
+        return { kind: "unresolved", attemptId: "resume:" + worker.id, reason }
+      }
+      return { kind: "failed", reason, attempts: [] }
     }
     const resumeStartedAt = now()
     const result = await options.runtime.resume({ request, worker })
