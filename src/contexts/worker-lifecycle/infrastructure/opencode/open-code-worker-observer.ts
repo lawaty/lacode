@@ -149,7 +149,9 @@ export class OpenCodeWorkerObserver {
         if (part.type === "tool") {
           const worker = await this.find(part.sessionID)
           if (worker && (part.state.status === "pending" || part.state.status === "running")) {
-            await this.lifecycle.progress(worker.id, false)
+            await this.lifecycle.toolStarted(worker.id, part.callID)
+          } else if (worker) {
+            await this.lifecycle.toolFinished(worker.id, part.callID)
           }
           await this.observeToolPart(part)
         } else if (part.type === "text" || part.type === "reasoning") {
@@ -243,8 +245,13 @@ export class OpenCodeWorkerObserver {
           await this.updateModel(worker, message.info.providerID, message.info.modelID)
         }
         for (const part of message.parts) {
-          if (part.type !== "tool" || part.state.status !== "completed") continue
-          await this.observeToolPart({ type: "message.part.updated", properties: { part } } as Event)
+          if (part.type !== "tool") continue
+          if (part.state.status === "pending" || part.state.status === "running") {
+            await this.lifecycle.toolStarted(worker.id, part.callID)
+          } else {
+            await this.lifecycle.toolFinished(worker.id, part.callID)
+            await this.observeToolPart({ type: "message.part.updated", properties: { part } } as Event)
+          }
         }
       }
       const status = (statuses as Record<string, { type: string }>)[session.id]
