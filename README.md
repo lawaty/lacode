@@ -173,7 +173,7 @@ option is optional:
 | `contextAutoUpdate` | `true` | Automatic context-map refresh when a session that edited files goes idle. `false` turns the automatic update off; the `/context-init` and `/context-update` commands still work. |
 | `timeline` | enabled | Per-session timeline summary. `false` disables it (`LACODE_TIMELINE=0` does the same); an object sets `intervalMs`, `maxEntries`, `retryMs` and `maxBackoffMs`. Legacy `timeline: false` / `{ enabled: false }` also hides the Timeline sidebar section. |
 | `reviewFiles` | enabled | "Files under review" sidebar section listing the session's changed files. `false` — or `{ enabled: false }` — disables it. Legacy flag; also hides the `review-files` sidebar section. |
-| `sidebar` | — | TUI sidebar layout. `false` hides all LaCode sidebar content sections. An object (or `sidebarConfig` path) configures section order/visibility; see [Configuration](docs/CONFIGURATION.md#tui-sidebar). |
+| `sidebar` | — | TUI sidebar layout. `false` hides LaCode sidebar content (and built-in content panels while LaCode manages the sidebar). An object (or `sidebarConfig` path) configures section order/visibility; see [Configuration](docs/CONFIGURATION.md#tui-sidebar). |
 | `yolo` | `false` | YOLO mode: filesystem/file-directory permission requests (`read`, `glob`, `grep`, `list`, `edit`, `write`, `apply_patch`, `external_directory`) and `bash` requests (including git) that would `ask` are auto-approved. `task`, `webfetch`, `websearch`, and `question` still prompt. An explicit `deny` still wins. The TUI writes this option when you run `/yolo`. |
 | `watchMs` | `1000` | How often the pool files are checked for changes. `0` disables live reload. |
 | `watchDebounceMs` | `250` | Collapse a burst of editor writes into one reload. |
@@ -182,7 +182,7 @@ option is optional:
 ### TUI sidebar
 
 When the LaCode TUI plugin is loaded, it manages the sidebar content sections as LaCode accordions and deactivates OpenCode's built-in sidebar content panels for that session (Context, MCP, LSP, Todo, Modified Files). The plugin restores the persisted `plugin_enabled` state immediately after deactivation, so the next launch or an uninstall still has the built-ins enabled. Built-in content panels are replaced/hidden whenever LaCode manages the sidebar, including when no sections are enabled/visible (the title/footer remain unmanaged).
-Sections are configured via `~/.config/lacode/sidebar.json` (XDG config dir), overridable with `LACODE_SIDEBAR_CONFIG`, an inline `sidebar` plugin option in `tui.json`, or a `sidebarConfig` path. `sidebar:false` hides all LaCode sidebar content sections. The config is read at TUI plugin startup — restart opencode to apply changes.
+Sections are configured via `~/.config/lacode/sidebar.json` (XDG config dir), overridable with `LACODE_SIDEBAR_CONFIG`, an inline `sidebar` plugin option in `tui.json`, or a `sidebarConfig` path. `sidebar:false` hides LaCode sidebar content; when LaCode manages the sidebar, built-in content panels are also hidden for that session (title/footer remain unmanaged). The config is read at TUI plugin startup — restart opencode to apply changes.
 
 Default section order/labels/open state:
 
@@ -732,7 +732,7 @@ want it.
 | [Remote hosts and notifications](docs/TUNNEL.md) | The SSH notification hop, payload format, receiver contract, and holding the forward open. |
 | [Benchmarks](docs/BENCHMARKS.md) | How the cost harness works, and why it deliberately publishes no savings number. |
 | [User stories](docs/USER-STORIES.md) | The behavioural contracts behind all of the above, written so a test can assert them. |
-| [Operations runbook](OPERATIONS.md) | Maintainer-facing: what runs where, what needs a restart, how the pieces are distributed across machines. |
+| [Configuration](docs/CONFIGURATION.md) | Plugin options, sidebar, provider manifest, and runtime config. |
 | [Changelog](CHANGELOG.md) | What changed in each release. |
 
 ## Development

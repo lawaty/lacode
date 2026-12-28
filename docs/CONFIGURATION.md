@@ -149,7 +149,7 @@ Config is read at TUI plugin startup (restart opencode to apply changes). Resolu
 4. `LACODE_SIDEBAR_CONFIG`
 5. `~/.config/lacode/sidebar.json` (or `$XDG_CONFIG_HOME/lacode/sidebar.json`)
 
-`sidebar:false` hides all LaCode sidebar content sections. Missing files fall back to defaults; malformed JSON falls back to defaults with a warning.
+`sidebar:false` (or an empty/disabled section list) hides LaCode sidebar content; because built-in content panels are replaced whenever LaCode manages the sidebar, this also leaves the built-in content panels hidden for that session (title/footer remain unmanaged). Missing files fall back to defaults; malformed JSON falls back to defaults with a warning.
 
 Schema:
 
