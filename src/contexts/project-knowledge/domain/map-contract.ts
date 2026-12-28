@@ -34,6 +34,10 @@ export type KnowledgeIssue = {
 const ENTRY = /^[-*+]\s+\[(binding|provisional|disputed)\]\s+(.*)$/i
 const POINTER = /(?:—|–|→|->)\s*See\s+`([^`\n]+)`(?:\s*§\s*([^()\n]+?))?\s*\(verified\s+(\d{4}-\d{2}-\d{2})\)\s*$/i
 const DAY = 86_400_000
+const isCalendarDate = (value: string) => {
+  const parsed = new Date(value + "T00:00:00Z")
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value
+}
 const normalize = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()
 
 export function parseMapEntries(text: string): MapEntry[] {
@@ -92,7 +96,7 @@ export function validateMap(input: {
     if (entry.endLine - entry.startLine > 3) add("schema", "An entry may occupy at most three lines", line)
     if (!entry.pointer) { add("schema", "Entry needs a source pointer", line); continue }
     if (/\.md$/i.test(entry.pointer) && !entry.section) add("schema", "Markdown page pointers require a §section", line)
-    if (!entry.verified || !Number.isFinite(Date.parse(entry.verified + "T00:00:00Z"))) {
+    if (!entry.verified || !isCalendarDate(entry.verified)) {
       add("schema", "Entry needs a valid (verified YYYY-MM-DD) date", line); continue
     }
     const verifiedAt = Date.parse(entry.verified + "T00:00:00Z")
