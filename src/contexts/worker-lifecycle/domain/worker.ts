@@ -1,7 +1,87 @@
-export type WorkerReference = { runtime: string; sessionHandle: string; taskHandle?: string }
-export type WorkerStatus = "requested"|"starting"|"running"|"handed-off"|"stopping"|"stopped"|"completed"|"failed"|"unknown"
-export type Worker = { id:string; targetId:string; reference:WorkerReference; actualModel:string; status:WorkerStatus }
-export function assertResumable(worker:Worker):WorkerReference {
-  if(!worker.reference.runtime || !worker.reference.sessionHandle) throw new Error("Worker has no resumable runtime reference")
-  return worker.reference
+export type WorkerReference = {
+  runtime: string
+  sessionHandle: string
+  taskHandle?: string
+}
+export type WorkerStatus =
+  | "starting" | "running" | "handed-off" | "stopping"
+  | "stopped" | "completed" | "failed" | "unknown"
+export type Worker = {
+  id: string
+  targetId: string
+  reference: WorkerReference
+  agent: string
+  actualModel: string
+  status: WorkerStatus
+  createdAt: number
+  updatedAt: number
+  lastActivityAt: number
+  lastProgressAt?: number
+  terminalReason?: string
+}
+export type WorkerTransition = { worker: Worker; previous: WorkerStatus; next: WorkerStatus }
+
+const transitions: Record<WorkerStatus, readonly WorkerStatus[]> = {
+  starting: ["running", "stopping", "stopped", "failed", "unknown"],
+  running: ["handed-off", "stopping", "stopped", "completed", "failed", "unknown"],
+  "handed-off": ["running", "stopping", "stopped", "completed", "failed", "unknown"],
+  stopping: ["stopped", "completed", "failed", "unknown"],
+  stopped: ["starting", "running", "completed", "failed", "unknown"],
+  completed: [],
+  failed: [],
+  unknown: ["starting", "running", "stopping", "stopped", "completed", "failed"],
+}
+
+export function createWorker(input: Omit<Worker, "status" | "createdAt" | "updatedAt" | "lastActivityAt"> & { now: number }): Worker {
+  if (!input.id.trim() || !input.targetId.trim()) throw new Error("Worker and target IDs are required")
+  if (!input.reference.runtime.trim() || !input.reference.sessionHandle.trim()) throw new Error("Worker runtime reference is incomplete")
+  if (!Number.isFinite(input.now) || input.now < 0) throw new Error("Worker timestamp must be a non-negative finite number")
+  return {
+    id: input.id,
+    targetId: input.targetId,
+    reference: { ...input.reference },
+    agent: input.agent,
+    actualModel: input.actualModel || "unknown",
+    status: "starting",
+    createdAt: input.now,
+    updatedAt: input.now,
+    lastActivityAt: input.now,
+    ...(input.lastProgressAt === undefined ? {} : { lastProgressAt: input.lastProgressAt }),
+  }
+}
+
+export function transitionWorker(worker: Worker, next: WorkerStatus, now: number, reason?: string): WorkerTransition {
+  if (!Number.isFinite(now) || now < worker.updatedAt) throw new Error("Worker transitions require monotonic timestamps")
+  if (worker.status !== next && !transitions[worker.status].includes(next)) {
+    throw new Error(`Invalid worker transition: ${worker.status} -> ${next}`)
+  }
+  const updated: Worker = {
+    ...worker,
+    status: next,
+    updatedAt: now,
+    lastActivityAt: now,
+    ...(reason ? { terminalReason: reason } : next === "running" || next === "starting" ? { terminalReason: undefined } : {}),
+  }
+  return { worker: updated, previous: worker.status, next }
+}
+
+export function recordWorkerActivity(worker: Worker, now: number, meaningfulProgress = false): Worker {
+  if (!Number.isFinite(now) || now < worker.updatedAt) throw new Error("Worker activity requires monotonic timestamps")
+  if (["completed", "failed"].includes(worker.status)) return worker
+  return {
+    ...worker,
+    updatedAt: now,
+    lastActivityAt: now,
+    ...(meaningfulProgress ? { lastProgressAt: now } : {}),
+  }
+}
+
+export function isTerminal(worker: Worker): boolean {
+  return worker.status === "stopped" || worker.status === "completed" || worker.status === "failed"
+}
+
+export function assertResumable(worker: Worker): WorkerReference {
+  if (!worker.reference.runtime || !worker.reference.sessionHandle) throw new Error("Worker has no resumable runtime reference")
+  if (worker.status === "completed" || worker.status === "failed") throw new Error("Terminal worker cannot be resumed")
+  return { ...worker.reference }
 }
