@@ -23,7 +23,7 @@ The product and architecture are documented with [MkDocs](https://www.mkdocs.org
 
 ## Development direction
 
-We work model-first and test-first: context boundaries → domain model and invariants → application use cases → contracts → infrastructure adapters → delivery surfaces. LaCode is a modular monolith. OpenCode-specific behavior stays at the infrastructure boundary, while project knowledge remains portable.
+We work model-first and test-first: context boundaries → domain model and invariants → application use cases → contracts → infrastructure adapters → delivery surfaces. LaCode is a feature-first modular monolith: each bounded context owns its domain, application, and infrastructure adapters; there is no shared infrastructure layer. OpenCode-specific behavior stays inside the owning feature's adapter, while project knowledge remains portable.
 
 See [retained capabilities](docs/capabilities/retained-capabilities.md) for behavior carried forward from the previous implementation.
 
