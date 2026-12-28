@@ -109,3 +109,37 @@ test("records asynchronous provider failures once and exposes them for shared qu
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+test("post-abort session.error does not overwrite an existing recurrence stop reason", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "lacode-opencode-abort-"))
+  try {
+    const repository = new FileWorkerRepository(directory, "/project")
+    const worker = {
+      id: "recurrence-stopped", targetId: "parent", role: "delegated",
+      reference: { runtime: "opencode", sessionHandle: "child-aborted" },
+      agent: "build", actualModel: "provider/model", status: "stopped",
+      createdAt: 1, runStartedAt: 1, updatedAt: 2, lastActivityAt: 2,
+      activeToolCalls: [], terminalReason: "Action recurrence detected: identical-action",
+    }
+    await repository.create(worker)
+    const lifecycle = await createWorkerLifecycle({
+      workers: repository, runtime: { stop: async () => ({ stopped: true }) },
+    })
+    const failures = []
+    const observer = new OpenCodeWorkerObserver(
+      { session: {} }, "/project", repository, lifecycle, async () => {},
+      async () => {}, async (...args) => failures.push(args),
+    )
+    await observer.onEvent({
+      type: "session.error",
+      properties: { sessionID: "child-aborted", error: { name: "MessageAbortedError", message: "aborted" } },
+    })
+    const saved = await repository.find(worker.id)
+    assert.equal(saved.status, "stopped")
+    assert.equal(saved.terminalReason, "Action recurrence detected: identical-action")
+    assert.equal(saved.lastFailureCause, undefined)
+    assert.equal(failures.length, 0)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
