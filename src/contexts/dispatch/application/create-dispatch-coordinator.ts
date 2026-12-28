@@ -1,4 +1,5 @@
 import type { ModelFailureKind } from "../../model-capacity/domain/quota.ts"
+import type { FailureCause } from "../../worker-lifecycle/domain/failure-recurrence.ts"
 import type { ModelSlot } from "../../model-capacity/domain/slot.ts"
 import type { Worker } from "../../worker-lifecycle/domain/worker.ts"
 import type { DispatchCapacity, DispatchRepository, DispatchRuntime, DispatchWorkerLifecycle } from "./ports.ts"
@@ -15,6 +16,23 @@ export async function createDispatchCoordinator(options: {
 
   function claimId(requestId: string, slotIndex: number) {
     return `lacode:${requestId}:${slotIndex}`
+  }
+
+  function lifecycleCause(cause: ModelFailureKind): FailureCause {
+    switch (cause) {
+      case "rate-limit": return "rate-limit"
+      case "quota":
+      case "daily-quota": return "quota-exhausted"
+      case "timeout": return "timeout"
+      case "empty-response": return "empty-response"
+      case "unavailable": return "no-capacity"
+      case "provider-error":
+      case "auth":
+      case "model-missing":
+      case "context-overflow":
+      case "protocol": return "provider-error"
+      default: return "unknown"
+    }
   }
 
   function receipt(worker: Worker, slotIndex: number, claim: string, background: boolean, output?: string): WorkerReceipt {
@@ -123,7 +141,7 @@ export async function createDispatchCoordinator(options: {
       await options.capacity.recordFailure({ model: worker.actualModel, kind: result.cause, reason: result.reason, retryAfterMs: result.retryAfterMs })
       await options.workers.recordFailure({
         workerId: worker.id, targetId: worker.targetId, actualModel: worker.actualModel,
-        cause: result.cause === "quota" ? "quota-exhausted" : result.cause === "rate-limit" ? "rate-limit" : result.cause,
+        cause: lifecycleCause(result.cause),
         occurredAt: now(),
       })
       return { kind: "failed", reason: result.reason, attempts: [{ model: worker.actualModel, reason: result.reason }] }
@@ -164,7 +182,16 @@ export async function createDispatchCoordinator(options: {
       if (existing) {
         if (existing.status === "started" && existing.sessionHandle) {
           const worker = await options.workers.findBySession(existing.sessionHandle)
-          if (worker) return { kind: "dispatched", receipt: receipt(worker, slot.index, claimId(request.id, slot.index), request.background) }
+          if (worker) {
+            if (worker.status === "running" || worker.status === "starting" || worker.status === "handed-off" || worker.status === "unknown") {
+              const restored = await options.capacity.restoreClaim({
+                id: claimId(request.id, slot.index), slotIndex: slot.index,
+                ownerSession: request.parentSessionId, workerSession: existing.sessionHandle,
+              })
+              if (!restored.acquired) return { kind: "unresolved", attemptId: existing.id, reason: restored.reason ?? "Active worker capacity could not be restored." }
+            }
+            return { kind: "dispatched", receipt: receipt(worker, slot.index, claimId(request.id, slot.index), request.background) }
+          }
         }
         if (existing.status === "started" || existing.status === "starting" || existing.status === "ambiguous") {
           const result = await reconcileExisting(request, slot, existing)
