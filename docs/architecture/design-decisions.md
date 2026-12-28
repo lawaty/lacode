@@ -1,75 +1,91 @@
 # Design decisions
 
-This page records accepted direction. Revisit a decision when new evidence demonstrates a material problem; do not reopen it merely to pursue abstraction for its own sake.
+Revisit a decision when evidence demonstrates a material problem; avoid abstraction for its own sake.
 
 ## D-001 — OpenCode-specific runtime, portable knowledge
 
-**Decision:** OpenCode is the supported runtime. Project knowledge formats and agent-facing knowledge remain runtime-agnostic.
-
-**Reason:** Core delegation depends on OpenCode's primary-agent/subagent model. Supporting every runtime would dilute the product. Repository context has independent value across agents.
+OpenCode is the supported runtime. Project knowledge formats remain runtime-agnostic.
 
 ## D-002 — Modular monolith
 
-**Decision:** One plugin/package with bounded contexts, application use cases, contracts, and infrastructure adapters.
-
-**Reason:** This is a single-user developer tool, not a distributed system. Explicit modules solve the current maintainability problem without operational overhead.
+One plugin/package with bounded contexts, use cases, contracts, and infrastructure adapters.
 
 ## D-003 — Model-first, TDD development
 
-**Decision:** Define context ownership, domain concepts/invariants, use cases, and contracts before implementation. Write failing behavioral tests before production code.
-
-**Reason:** The current risk is hidden coupling and lifecycle ambiguity, not a lack of abstractions.
+Define context ownership, domain invariants, use cases, and contracts before implementation. Write failing behavioral tests first.
 
 ## D-004 — Retry only before meaningful progress
 
-**Decision:** Dispatch may advance to another candidate only after a confirmed pre-start failure. Once meaningful progress begins, return a durable receipt and hand lifecycle responsibility to Worker Lifecycle. Ambiguous starts are reconciled before retry.
-
-**Reason:** This avoids duplicate work and conflicting edits while still solving provider startup failures.
+Dispatch advances candidates only after confirmed pre-start failure. After meaningful progress, Worker Lifecycle owns recovery. Ambiguous starts are reconciled.
 
 ## D-005 — Distinct LaCode dispatch tool
 
-**Decision:** A custom dispatch capability must have a unique tool identity and must not impersonate or shadow native OpenCode `task`.
+A custom dispatch tool has a unique identity and never shadows native OpenCode `task`. Native Task remains available until lifecycle/permission parity is proven.
 
-**Reason:** Native Task has host lifecycle semantics. Keep it available until the custom path proves equivalent permissions, cancellation, resume, parent-child discoverability, and observability.
+## D-006 — Ordered capacity policy
 
-## D-006 — Ordered capacity policy, not tier framework
-
-**Decision:** Preserve ordinary, standby, and paid last-resort semantics using ordered candidate policy. Do not create explicit tier bucket objects unless a concrete invariant requires them.
-
-**Reason:** The existing ordered-slot approach already expresses the behavior. New abstractions must earn their cost.
+Preserve ordinary, standby, and paid last-resort semantics through ordered policy, not a tier framework.
 
 ## D-007 — Operational suitability is not intelligence
 
-**Decision:** Model pool scoring may use availability, quota, context/output limits, latency, and observed reliability. It must not be described as reasoning/coding quality.
-
-**Reason:** Those are the signals the system can measure honestly.
+Pool scoring measures availability, quota, limits, latency, and operational reliability—not reasoning quality.
 
 ## D-008 — Lifecycle authority is separate from experience projections
 
-**Decision:** Worker state and capacity claims are authoritative. Timeline, notifications, and TUI sections are derived projections.
+Worker state and claims are authoritative. Timeline and notifications are projections.
 
-**Reason:** A missed notification or broken timeline must never change worker truth.
+## D-009 — Preserve Cartographer outcomes, redesign internals
 
-## D-009 — Preserve proven Cartographer behavior, redesign its internals
-
-**Decision:** Retain concise project maps, validation, drift awareness, and explicit uncertainty. Do not preserve old prompt/code structure merely for compatibility.
-
-**Reason:** This capability demonstrably reduces repeated exploration; its current implementation can still be simplified.
+Retain concise maps, validation, drift awareness, and uncertainty markers.
 
 ## D-010 — Smallest adequate persistence
 
-**Decision:** Start with versioned file/host persistence where it satisfies concurrency and restart guarantees. Introduce a database only with evidence.
-
-**Reason:** Avoid operational complexity for a personal plugin while protecting critical state.
+Start with versioned persistence that meets concurrency/restart guarantees; add a database only with evidence.
 
 ## D-011 — No blind retry of non-idempotent operations
 
-**Decision:** Runtime starts, stop/resume, and persistence transitions require idempotency or reconciliation before retry.
+Runtime starts, stop/resume, and persistence transitions require idempotency or reconciliation.
 
-**Reason:** Ambiguous network/runtime outcomes are not equivalent to failure.
+## D-012 — Greenfield implementation, selective reuse
 
-## D-012 — No compatibility as an end in itself
+Replace old internals and docs. Reuse only behavior and data formats that prove valuable.
 
-**Decision:** Greenfield implementation may replace old internals and remove obsolete docs. Reuse only behavior, data formats, and utilities that prove valuable.
+## D-013 — Deterministic recurrence protection across all sessions
 
-**Reason:** The legacy tag is the recovery reference; the new design should not inherit accidental complexity.
+Worker Lifecycle detects repeated tool-action patterns and repeated identical failures for root, pooled, pinned, free, and paid sessions. It is not limited to pool claims or paid models.
+
+**Rationale:** Activity-based reapers can be defeated by a worker that completes the same tool call every few seconds. Repetition must be measured as a sequence of normalized actions and failure fingerprints.
+
+**Constraints:**
+- Detect consecutive identical actions and short cycles (initially periods 2–3).
+- Deduplicate streamed tool-part updates by call ID.
+- Use deterministic observation counts, not elapsed time, to trip recurrence.
+- Keep silent-hang timeouts as a separate backstop.
+- Preserve worker identity/context after abort; never auto-spawn replacement work.
+- Do not persist raw secrets or unbounded arguments in signatures.
+
+Thresholds and exemptions remain test-driven policy, not hard-coded assumptions from one incident.
+
+## D-014 — Failure attribution is a lifecycle prerequisite
+
+Every failure/abort path, including resumed sessions and no-claim paths, must preserve actual worker, actual model, and normalized cause. Unknown is used only when evidence is genuinely unavailable.
+
+**Rationale:** A breaker cannot detect identical failures if the system records them as unrelated or unknown. A routed model must not be confused with the model that actually executed the resumed session.
+
+## D-015 — Repeated identical failure blocks unchanged retry
+
+Permit one retry where policy allows; if the same target/model/cause fingerprint fails again consecutively, block another unchanged retry/resume and return an actionable reason. Different causes/models/targets do not trip this specific breaker.
+
+A broader mixed-cause parent thrash guard is deferred until evidence justifies it.
+
+## D-016 — No dollar cap; preserve paid-slot admission policy
+
+Do not add per-session or global dollar/cost caps. Keep the existing paid-slot `paidReserve` admission policy unchanged. It must be described accurately as an admission control, not a lifetime spend ceiling. Recurrence protection is generic execution safety, not a hidden spend cap.
+
+## D-017 — No pool recheck capability
+
+Do not reintroduce the old `pool_recheck` tool. Cooldown release requires fresh authoritative evidence through the internal availability policy; an agent-triggered probe must not re-arm an exhausted shared account quota.
+
+## D-018 — Claims and accounting cover every execution path
+
+Pinned/root execution and cancelled/aborted workers must not escape lifecycle attribution or terminal accounting merely because they bypass the ordinary pool hook or happy-path after-hook. Separate capacity ownership from model selection: not every session needs pool routing, but every governed execution needs accurate lifecycle observation.

@@ -1,54 +1,66 @@
 # Testing strategy
 
-Testing follows the architecture: pure domain policy first, application behavior with fakes, then contract and runtime integration.
+Test pure domain policies first, application sequencing with fakes second, then runtime contracts and integration.
 
 ## Test layers
 
-| Layer | What it proves | Typical dependencies |
-|---|---|---|
-| Domain unit | Invariants, state transitions, candidate ordering, retry classification | None; pure inputs |
-| Application | Use-case sequencing and outcomes | In-memory repositories, fake ports, fake clock |
-| Contract | Adapters honor ports and serialization rules | Adapter test doubles, fixtures |
-| Infrastructure integration | OpenCode SDK, filesystem, process, OS behavior | Controlled host/test fixtures |
-| End-to-end | Critical user workflows across plugin boundaries | Minimal host harness; no real provider required for normal CI |
+| Layer | What it proves |
+|---|---|
+| Domain unit | Invariants, state transitions, routing, normalized signatures, recurrence/failure policies |
+| Application | Use-case sequencing, retries, claim ownership, terminal accounting |
+| Contract | Runtime adapter attribution, event deduplication, abort/resume and permission semantics |
+| Infrastructure integration | OpenCode SDK, filesystem, process, and host behavior |
+| End-to-end | Critical workflows across plugin boundaries |
 
-## Critical dispatch scenarios
+## Dispatch regressions
 
-- Candidate ordering and exclusion reasons.
-- Shared quota bucket accounting across model IDs.
-- Claim acquisition before start and exactly-once release.
-- Confirmed pre-start failure advances to the next candidate.
-- Session creation or async acceptance alone does not count as progress.
-- Meaningful progress returns a receipt and ends dispatch retries.
-- Ambiguous start is reconciled before another attempt.
+- Candidate ordering and shared quota buckets.
+- Claim acquired before start and released exactly once.
+- Confirmed pre-start failure advances; meaningful progress ends dispatch retry.
+- Session creation/async acceptance alone is not progress.
+- Ambiguous start reconciles before another candidate.
 - All candidates fail -> one consolidated failure.
 - Cancellation prevents further attempts.
-- Late/duplicate/out-of-order events do not corrupt state.
 
-## Critical lifecycle scenarios
+## Action recurrence regressions
 
-- Capacity remains claimed after handoff while the worker is active.
-- Completion or confirmed stop releases capacity exactly once.
-- Watcher stops a stalled worker without destroying resumable identity.
-- Resume continues the same worker/session context.
-- Worker failure after handoff does not trigger automatic dispatch retry.
-- User abort/pause is respected during observation and recovery.
+- Identical completed tool action repeated beyond threshold trips.
+- Period-2 alternating action cycle trips.
+- Period-3 cycle trips.
+- Similar tool calls with different normalized arguments do not collapse incorrectly.
+- Streamed updates for one call ID count once.
+- Incomplete tool calls do not count as completed actions.
+- Legitimate repeated polling with changing output/state does not false-positive under the chosen policy.
+- Root, pinned, pooled, free, and paid sessions are all observed.
+- Trip stops the worker, records explicit cause, preserves resume reference, and does not auto-dispatch replacement work.
+- Silent no-activity hang remains covered independently by time-based policy.
 
-## Cross-cutting scenarios
+## Failure recurrence regressions
 
-- Paid last-resort routing obeys explicit enablement and budget.
-- Permission behavior matches the intended subagent policy and never broadens silently.
-- Timeline/notification failure does not mutate authoritative state.
-- Knowledge updates are validated before application.
-- Context-map drift and uncertainty are represented explicitly.
-- Persistence migration handles old/unknown schema versions safely.
-- Multiple concurrent sessions cannot over-claim shared capacity.
+- First failure is recorded with actual session/model/cause.
+- Resumed worker retains actual model attribution even without a new session-created event.
+- No-claim abort path records cause and terminal outcome.
+- Same target/model/cause repeated consecutively blocks the next unchanged retry/resume.
+- Different cause, model, or target does not trip the identical-failure breaker.
+- Unknown cause remains unknown only when evidence is absent.
+- Probe/cooldown refresh cannot clear shared quota exhaustion without fresh authoritative evidence.
+- Pause receipt communicates actionable cause and does not instruct blind infinite resume.
+
+## Accounting and lifecycle regressions
+
+- Capacity remains claimed after handoff while worker is active.
+- Completion, abort, cancellation, and failed start release claims exactly once.
+- Aborted/cancelled execution is reconciled even if normal after-hook never runs.
+- Pinned/root workers are observed by generic recurrence guard.
+- Paid-slot admission remains unchanged; no cost cap is introduced.
+- Recurrence protection applies equally to free and paid sessions.
+- Timeline/notification failures do not mutate authoritative state.
 
 ## Test design
 
-- No real model-provider calls in ordinary unit/application CI.
-- Avoid wall-clock sleeps; control time and event order.
-- Use deterministic IDs and isolated temporary state.
-- Assert externally observable outcomes and invariants.
-- Add regression tests for every production incident.
-- A green build is necessary but not sufficient: review failure modes and runtime semantics.
+- No real provider calls in normal unit/application tests.
+- Avoid wall-clock sleeps; control event order and time.
+- Use deterministic IDs and isolated state.
+- Assert outcomes/invariants, not private implementation details.
+- Add a regression test for every incident.
+- A green build is necessary, not sufficient.

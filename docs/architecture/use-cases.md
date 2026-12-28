@@ -1,70 +1,82 @@
 # Application use cases
 
-Application use cases coordinate domain policies and ports. They should express user-visible outcomes and remain independent of OpenCode SDK classes.
+Application use cases coordinate domain policies and ports. They remain independent of OpenCode SDK classes.
 
 ## Dispatch
 
 ### Dispatch delegated work
 
-**Input:** DispatchRequest.
-
-**Flow:**
 1. Validate request and parent/runtime context.
 2. Ask Model Capacity for ordered eligible candidates.
-3. For each candidate, acquire a capacity claim.
-4. Ask Runtime Integration to start the worker.
-5. Observe startup until meaningful progress, confirmed failure, or ambiguity/timeout.
-6. On confirmed pre-start failure: release claim, record a strike/cooldown as policy dictates, and continue.
-7. On meaningful progress: persist WorkerReference, retain claim, return WorkerReceipt.
-8. On ambiguous outcome: reconcile before any further attempt.
-9. If all candidates fail: return one consolidated DispatchFailure with attempted candidates and reasons.
+3. Acquire a claim for each candidate before starting it.
+4. Ask Runtime Integration to start the worker and observe startup.
+5. On confirmed pre-start failure, record the actual cause/model, release the claim, and continue.
+6. On meaningful progress, persist WorkerReference, retain the claim, and return WorkerReceipt.
+7. On ambiguous outcome, reconcile before another attempt.
+8. If all candidates fail, return one consolidated failure.
 
-**Not responsible for:** retrying work after handoff, deciding whether worker output is correct, or decomposing the task.
+Dispatch does not retry after handoff and does not decide whether worker output is correct.
 
 ### Cancel dispatch
 
-Stop candidate iteration and prevent new attempts. If a worker has already started, delegate to Worker Lifecycle's stop use case. Cancellation must be idempotent.
+Stop candidate iteration and prevent new attempts. If a worker has started, delegate to Worker Lifecycle stop. Cancellation is idempotent.
 
 ## Model Capacity
 
-- **Select candidates:** apply availability, quota bucket, context/output constraints, task capability, ordering, weighted capacity, and paid-budget rules.
-- **Acquire claim:** atomically reserve capacity for a dispatch/worker identity.
-- **Release claim:** release exactly once after confirmed terminal conditions.
-- **Record provider outcome:** update cooldown/quarantine and quota state from classified evidence.
-- **Refresh availability:** probe only when policy says the result can change routing and probing is worth its cost.
+- Select candidates using availability, shared quota bucket, context/output limits, weighted capacity, ordered fallback, and paid-slot admission.
+- Acquire/release claims idempotently.
+- Attribute provider outcomes to the actual model and shared quota bucket.
+- Keep capacity ownership for the full active worker lifetime, not merely until dispatch returns.
+- Ensure governed capacity accounting includes pinned/root execution where applicable; bypass paths must not silently escape lifecycle/accounting.
 
 ## Worker Lifecycle
 
-- **Observe worker:** correlate runtime events and update authoritative lifecycle state.
-- **Stop stalled worker:** stop execution while preserving resumable identity and context.
-- **Resume worker:** continue the same worker/session; do not create a replacement.
-- **Complete worker:** record terminal outcome, release capacity, and publish experience events.
-- **User pause/resume/abort:** apply explicit controls with clear state transitions.
+### Observe execution
 
-The watcher detects and stops pathological execution; the spawner or primary agent decides whether and how to continue. LaCode must not silently restart arbitrary work.
+Consume correlated runtime events and maintain authoritative worker state. Deduplicate tool-part updates by runtime call identity so streaming updates do not inflate recurrence counts.
+
+### Detect recurring actions
+
+Normalize completed tool actions into bounded signatures. Detect consecutive repetition and short periodic cycles using deterministic counts. On trip:
+- stop the affected execution through the verified abort path;
+- persist an explicit recurrence reason;
+- retain the runtime reference and context for deliberate continuation;
+- notify the parent/user with an actionable explanation;
+- do not automatically spawn a replacement.
+
+### Break repeated failure/resume cycles
+
+1. Record the real failure cause and actual model/session before formatting a pause receipt.
+2. Normalize the failure fingerprint for the same target/model/cause.
+3. Permit a bounded first retry where policy allows.
+4. If the same fingerprint recurs consecutively, block another unchanged resume/retry and return a clear reason/action.
+5. A different failure fingerprint is not blocked by this rule.
+6. Do not let a probe or manual availability refresh silently clear a provider-wide cooldown without fresh, authoritative evidence.
+
+### Stop and resume worker
+
+Stop while preserving the same worker identity and resumable context. Resume the same worker only after checking the failure breaker and current provider/capacity evidence. The primary agent/spawner decides whether to alter the task/model or wait; LaCode does not blindly restart arbitrary work.
+
+### Time-based stall backstop
+
+Keep silent-hang/stall detection separate from deterministic recurrence detection. Time-based detection addresses lack of observable activity; recurrence detection addresses repeated activity without useful progress. Neither policy should erase the other's evidence.
+
+### Complete worker
+
+Record terminal outcome, release capacity exactly once, and publish experience events. Every terminal path—including cancellation and abort—must reconcile claims and accounting; do not rely solely on a happy-path after-hook.
 
 ## Project Knowledge
 
-- **Initialize knowledge:** inspect repository and create the agreed concise map when absent.
-- **Propose update:** derive a change from observed repository evidence.
-- **Validate update:** check structure, budgets, references, uncertainty markers, and drift constraints.
-- **Apply update:** persist only validated changes.
-- **Review knowledge:** expose stale/disputed/provisional state and support deliberate correction.
-
-The Cartographer's successful behavior is a capability to preserve, but its implementation and prompt architecture are not sacred.
+Initialize, propose, validate, apply, and review concise evidence-based project maps. Validate structure, budgets, references, uncertainty markers, and drift before applying updates.
 
 ## Session Experience
 
-- **Build timeline projection:** derive a compact chronological view from authoritative events.
-- **Notify user:** deliver completion, failure, question, permission, or intervention events.
-- **Control worker:** expose pause/resume/abort through application use cases.
-- **Inspect status:** explain active workers, model choice, capacity, and current lifecycle state.
+Build timeline projections, notify users, expose status, and invoke pause/resume/abort use cases. Delivery is at-least-once/possibly delayed; it is not authoritative state.
 
-Read models and notification adapters must tolerate duplicate, delayed, and failed delivery.
+## Cross-cutting rules
 
-## Cross-cutting use-case rules
-
-- Use typed expected outcomes rather than parsing arbitrary strings at every layer.
-- Inject clock, IDs, persistence, and runtime ports.
-- Correlate all operations with stable IDs.
-- Do not retry non-idempotent runtime operations without idempotency or reconciliation.
+- Typed expected outcomes, not repeated string parsing.
+- Inject clock, IDs, persistence, and runtime clients.
+- Correlate every operation and attribute observed facts to the actual runtime worker/model.
+- Non-idempotent operations require idempotency or reconciliation.
+- Never present a quota/provider failure as an unexplained generic cancellation when the cause is observable.

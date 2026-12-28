@@ -1,12 +1,14 @@
 # Contracts
 
-Contracts are the stable boundaries between application/domain behavior and infrastructure. They should be small, typed, versioned where persisted, and defined from use cases—not from an SDK's generated types.
+Contracts define runtime-independent boundaries from use cases, not from generated SDK types.
 
-## Core application contracts
-
-Illustrative TypeScript shapes; implementation may refine names while preserving semantics.
+## Core DTOs
 
 ```ts
+type FailureCause =
+  | "rate_limit" | "quota" | "no_capacity" | "provider_error"
+  | "timeout" | "aborted" | "tool_error" | "empty_response" | "unknown";
+
 type DispatchRequest = {
   dispatchId: string;
   parent: ParentReference;
@@ -24,61 +26,85 @@ type WorkerReceipt = {
   handedOffAt: string;
 };
 
-type DispatchFailure = {
-  dispatchId: string;
-  code: "NO_CANDIDATE" | "ALL_STARTS_FAILED" | "CANCELLED" | "START_AMBIGUOUS";
-  attempts: AttemptFailure[];
-  message: string;
-};
-
 type WorkerReference = {
   runtime: "opencode";
   sessionId: string;
   taskId?: string;
   parentSessionId: string;
 };
+
+type ObservedToolAction = {
+  workerId: string;
+  callId: string;
+  toolName: string;
+  normalizedArguments: unknown;
+  completed: boolean;
+  resultFingerprint?: string;
+};
+
+type ObservedWorkerFailure = {
+  workerId: string;
+  targetId: string;
+  actualModel: string;
+  cause: FailureCause;
+  occurredAt: string;
+  runtimeReference: WorkerReference;
+};
 ```
 
-These are semantic examples, not permission to expose OpenCode SDK objects. Runtime identifiers are opaque strings at the contract boundary.
+The shapes are semantic examples. Runtime identifiers remain opaque strings.
 
 ## Ports
 
 ### RuntimeWorkerPort
 
-Responsibilities:
-- create child worker session with parent relationship;
-- apply the intended agent/model and subagent permission policy;
-- start work and expose a correlated event stream;
-- distinguish confirmed pre-start failure, meaningful progress, and ambiguous start;
-- stop and resume the same worker;
-- retrieve/reconcile runtime references.
+- Create child session with parent relationship and intended agent/model.
+- Apply the intended subagent permission policy.
+- Start work and expose correlated events/tool actions.
+- Report actual model/session identity and classified failures, including resumed sessions.
+- Stop and resume the same worker.
+- Reconcile ambiguous runtime outcomes.
 
 ### ModelCapacityPort
 
-Responsibilities:
-- return ordered eligible candidates and exclusion reasons;
-- acquire/release capacity claims idempotently;
-- record provider/model outcomes and cooldowns;
-- report paid budget and shared quota state.
+- Return ordered eligible candidates and exclusion reasons.
+- Acquire/release claims idempotently.
+- Attribute outcomes to model and shared quota bucket.
+- Report paid-slot admission state and quota/cooldown evidence.
 
 ### WorkerRepository
 
-Responsibilities:
-- persist worker identity, references, state, and version;
-- atomically transition state and claim ownership where required;
-- reconcile duplicate/out-of-order observations.
-
-### KnowledgeRepository
-
-Responsibilities:
-- read/write versioned project knowledge artifacts;
-- persist validated updates;
-- expose health/drift metadata.
+- Persist identity, references, state, recurrence counters/fingerprints, and version.
+- Atomically transition state and claim ownership where required.
+- Deduplicate event/call IDs and reconcile duplicate/out-of-order observations.
+- Retain recurrence trip reason and resumable reference.
 
 ### EventPublisher / Clock / IdGenerator
 
-- Publish domain/application events for projections without making delivery authoritative.
-- Supply deterministic time and identity dependencies for tests.
+Publish correlated events and supply deterministic time/identity dependencies. Event delivery is not authoritative.
+
+## Recurrence detector contract
+
+```ts
+type RecurrenceDecision =
+  | { kind: "continue"; observedCount: number }
+  | { kind: "trip"; pattern: "identical" | "cycle"; period: number; repetitions: number; reason: string };
+
+interface ActionRecurrencePolicy {
+  observe(action: ObservedToolAction): RecurrenceDecision;
+}
+
+interface FailureRecurrencePolicy {
+  observe(failure: ObservedWorkerFailure): {
+    blocked: boolean;
+    fingerprint: string;
+    consecutiveCount: number;
+    reason?: string;
+  };
+}
+```
+
+Implementations must be deterministic for the same ordered observations and configuration. Raw prompts, secrets, and unbounded tool arguments must not be persisted as fingerprints.
 
 ## Event envelope
 
@@ -93,12 +119,13 @@ type AppEvent<T> = {
 };
 ```
 
-Consumers must tolerate duplicate and out-of-order delivery. Include only information required by consumers; never place credentials or full private prompts in event metadata.
+Consumers tolerate duplicate and out-of-order delivery. Persisted contracts are versioned.
 
 ## Contract rules
 
-- Application owns the meaning of a contract; infrastructure owns serialization to host APIs.
-- Persisted contracts are versioned and have explicit migration/default behavior.
-- Expected failures are discriminated outcomes, not unstructured exceptions.
-- Unknown host states map to an explicit unknown/ambiguous outcome.
-- Never treat tool output text as the authoritative lifecycle protocol.
+- Application owns contract meaning; infrastructure owns host serialization.
+- Unknown host state maps to explicit unknown/ambiguous.
+- Expected failures are discriminated outcomes.
+- Cause attribution must survive abort, cancellation, resumed-session, and no-capacity paths.
+- A terminal worker path must emit/reconcile claim release even if the normal after-hook is skipped.
+- Tool output text is not the authoritative lifecycle protocol.
