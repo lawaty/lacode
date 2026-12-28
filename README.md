@@ -17,6 +17,7 @@ The product and architecture are documented with [MkDocs](https://www.mkdocs.org
 - [Contracts](docs/architecture/contracts.md)
 - [Development method](docs/engineering/development.md)
 - [Testing strategy](docs/engineering/testing.md)
+- [Configuration](docs/engineering/configuration.md)
 - [Quota-burn incident analysis](docs/architecture/incidents/quota-burn-2026-12-25.md)
 - [Original quota-burn report](docs/architecture/incidents/quota-burn-source-report.md)
 
