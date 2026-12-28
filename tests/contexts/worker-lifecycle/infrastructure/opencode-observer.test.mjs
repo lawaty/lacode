@@ -52,13 +52,13 @@ test("OpenCode adapter tracks root and child sessions and stops only the recurri
       id: "task-part", sessionID: "root-1", messageID: "root-message",
       type: "tool", callID: "task-call", tool: "task",
       state: {
-        status: "completed", input: { prompt: "do work" }, output: '<task id="task-abc"><task_result>done</task_result></task>',
-        title: "delegated", metadata: { sessionId: "child-1", taskId: "task-abc" },
+        status: "completed", input: { prompt: "do work" }, output: '<task id="child-1"><task_result>done</task_result></task>',
+        title: "delegated", metadata: { sessionId: "child-1", jobId: "child-1" },
         time: { start: 1, end: 2 },
       },
     }
     await observer.onEvent({ type: "message.part.updated", properties: { part: nativeTask } })
-    assert.equal((await repository.findBySession("child-1")).reference.taskHandle, "task-abc")
+    assert.equal((await repository.findBySession("child-1")).reference.taskHandle, "child-1")
 
     const part = (callID) => ({
       id: "part-" + callID, sessionID: "child-1", messageID: "message-1",
