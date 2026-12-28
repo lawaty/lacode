@@ -11,9 +11,15 @@ export async function auditProjectKnowledge(repository: ProjectKnowledgeReposito
       issues.push({ file: spec.file, kind: "missing", message: "Required navigation map is missing" })
       continue
     }
+    const entries = parseMapEntries(text)
+    const resolved = new Map<string, Awaited<ReturnType<ProjectKnowledgeRepository["resolveSource"]>>>()
+    await Promise.all(entries.filter(entry => entry.pointer).map(async entry => {
+      const key = entry.pointer + "\\0" + (entry.section ?? "")
+      resolved.set(key, await repository.resolveSource(entry.pointer!, entry.section))
+    }))
     const result = validateMap({
       file: spec.file, text, now,
-      resolve: (pointer, section) => repository.resolveSource(pointer, section),
+      resolve: (pointer, section) => resolved.get(pointer + "\\0" + (section ?? "")) ?? { exists: false },
     })
     issues.push(...result)
     const entries = parseMapEntries(text)
