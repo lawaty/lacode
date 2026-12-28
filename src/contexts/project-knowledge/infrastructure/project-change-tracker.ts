@@ -21,7 +21,7 @@ export class ProjectChangeTracker {
     return createHash("sha256").update(this.root).digest("hex").slice(0, 24)
   }
   async capture(): Promise<ProjectSnapshot> {
-    const result: Snapshot = {}
+    const result: ProjectSnapshot = {}
     let visited = 0
     const walk = async (directory: string, depth: number): Promise<void> => {
       if (depth > 12 || visited >= 20_000) return
