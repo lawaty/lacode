@@ -86,7 +86,12 @@ export async function createModelCapacity(options: {
     return options.repository.transact(async state => {
       await prune(state, timestamp)
       const existing = state.claims.find(item => item.id === input.id)
-      if (existing) return { acquired: existing.slotIndex === input.slotIndex, claim: existing, reason: existing.slotIndex === input.slotIndex ? undefined : "Claim ID already belongs to another slot." }
+      if (existing) {
+        const matches = existing.slotIndex === input.slotIndex && existing.ownerSession === input.ownerSession &&
+          (!input.workerSession || !existing.workerSession || existing.workerSession === input.workerSession)
+        if (matches && input.workerSession) existing.workerSession = input.workerSession
+        return { acquired: matches, claim: existing, reason: matches ? undefined : "Claim ID already belongs to another owner, worker, or slot." }
+      }
       const slot = state.slots.find(item => item.index === input.slotIndex)
       if (!slot) return { acquired: false, reason: "Selected model slot no longer exists." }
       const view = { claims: state.claims, cooldowns: new Map(Object.entries(state.quota.cooldowns)) }
@@ -134,8 +139,12 @@ export async function createModelCapacity(options: {
     return options.repository.transact(async state => {
       const existing = state.claims.find(item => item.id === input.id)
       if (existing) {
-        const matches = existing.slotIndex === input.slotIndex && existing.ownerSession === input.ownerSession
-        if (matches) existing.heartbeatAt = timestamp
+        const matches = existing.slotIndex === input.slotIndex && existing.ownerSession === input.ownerSession &&
+          (!input.workerSession || !existing.workerSession || existing.workerSession === input.workerSession)
+        if (matches) {
+          existing.heartbeatAt = timestamp
+          if (input.workerSession) existing.workerSession = input.workerSession
+        }
         return { acquired: matches, claim: existing, reason: matches ? undefined : "Existing claim identity conflicts with the worker being reconciled." }
       }
       await prune(state, timestamp)
@@ -213,7 +222,7 @@ export async function createModelCapacity(options: {
   async function bindWorkerSession(claimId: string, workerSession: string): Promise<boolean> {
     return options.repository.transact(state => {
       const claim = state.claims.find(item => item.id === claimId)
-      if (!claim) return false
+      if (!claim || (claim.workerSession && claim.workerSession !== workerSession)) return false
       claim.workerSession = workerSession
       claim.heartbeatAt = now()
       return true
