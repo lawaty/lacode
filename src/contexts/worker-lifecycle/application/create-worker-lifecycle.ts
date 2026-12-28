@@ -72,7 +72,8 @@ export async function createWorkerLifecycle(options: {
     let result: { stopped: boolean; detail?: string }
     try { result = await options.runtime.stop(current.reference) }
     catch (error) { result = { stopped: false, detail: error instanceof Error ? error.message : String(error) } }
-    await options.workers.recordStop(workerId, result.stopped, now(), result.detail ?? reason)
+    const persistedReason = result.stopped ? reason : `${reason}; watchdog abort pending: ${result.detail ?? "OpenCode did not confirm the abort"}`
+    await options.workers.recordStop(workerId, result.stopped, now(), persistedReason)
     const worker = await options.workers.find(workerId)
     if (!worker) throw new Error("Worker disappeared after stop operation")
     return { worker, ...result }
