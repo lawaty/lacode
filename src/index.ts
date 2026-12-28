@@ -31,7 +31,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     modelsFile?: string
     paidReserve?: unknown
     watchdog?: Partial<typeof DEFAULT_WATCHDOG_POLICY>
-    cartographer?: { enabled?: boolean; agent?: string }
+    cartographer?: { enabled?: boolean }
   }
   const paths = await client.path.get({ query: { directory } })
   if (paths.error) throw paths.error
@@ -147,7 +147,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
   const dispatchTool = createLaCodeDispatchTool(dispatchCoordinator, client, directory)
   const contextTool = createLaCodeContextTool(dispatchCoordinator, client, directory)
   const workerControlTool = createWorkerControlTool(lifecycle, dispatchCoordinator, client, directory)
-  const cartographerAgentName = settings.cartographer?.agent?.trim() || "context"
+  const cartographerAgentName = "lacode-context"
   const notifications = createWorkerNotificationService({
     workers: {
       list: () => workerRepository.list(),
