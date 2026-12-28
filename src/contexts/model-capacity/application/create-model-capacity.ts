@@ -25,7 +25,7 @@ export async function createModelCapacity(options: {
     const activeIds = new Set(active.map(claim => claim.id))
     const expiredPaid = state.claims.filter(claim => !activeIds.has(claim.id) && claim.lastResort)
     if (expiredPaid.length) {
-      const fallbackCharge = expiredPaid.length * paidPolicy.centsPerSlotPerHour
+      const fallbackCharge = expiredPaid.reduce((total, claim) => total + (claim.paidAllowanceCents ?? paidPolicy.centsPerSlotPerHour), 0)
       state.paidSpendEvents.push({ at: timestamp, cents: fallbackCharge })
     }
     state.paidSpend = currentPaidSpend(state, timestamp)
@@ -130,6 +130,7 @@ export async function createModelCapacity(options: {
         heartbeatAt: timestamp,
         processId,
         lastResort: slot.lastResort === true,
+        ...(slot.lastResort ? { paidAllowanceCents: paidPolicy.centsPerSlotPerHour } : {}),
       }
       state.claims.push(record)
       return { acquired: true, claim: record }
@@ -168,6 +169,7 @@ export async function createModelCapacity(options: {
         heartbeatAt: timestamp,
         processId,
         lastResort: slot.lastResort === true,
+        ...(slot.lastResort ? { paidAllowanceCents: paidPolicy.centsPerSlotPerHour } : {}),
       }
       state.claims.push(claim)
       return { acquired: true, claim }
@@ -213,7 +215,7 @@ export async function createModelCapacity(options: {
               })
             : undefined)
           : undefined
-        chargedCents = cost ?? paidPolicy.centsPerSlotPerHour
+        chargedCents = cost ?? (claim.paidAllowanceCents ?? paidPolicy.centsPerSlotPerHour)
         const timestamp = now()
         state.paidSpendEvents ??= []
         state.paidSpendEvents.push({ at: timestamp, cents: chargedCents })
