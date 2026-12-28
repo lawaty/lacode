@@ -4,7 +4,7 @@ import { OpenCodeWorkerRuntime } from "./contexts/worker-lifecycle/infrastructur
 import { OpenCodeWorkerObserver } from "./contexts/worker-lifecycle/infrastructure/opencode/open-code-worker-observer.ts"
 import { createWorkerLifecycle } from "./contexts/worker-lifecycle/application/create-worker-lifecycle.ts"
 import { createRunWorkerWatchdog } from "./contexts/worker-lifecycle/application/run-watchdog.ts"
-import { DEFAULT_WATCHDOG_POLICY } from "./contexts/worker-lifecycle/domain/watchdog.ts"
+import { DEFAULT_WATCHDOG_POLICY, normalizeWatchdogPolicy } from "./contexts/worker-lifecycle/domain/watchdog.ts"
 import { FileModelCapacityRepository } from "./contexts/model-capacity/infrastructure/file-model-capacity-repository.ts"
 import { resolveModelSlots } from "./contexts/model-capacity/infrastructure/resolve-model-slots.ts"
 import { createOpenCodeModelAvailabilityLoader } from "./contexts/model-capacity/infrastructure/opencode/open-code-model-availability.ts"
@@ -186,7 +186,14 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     },
     notifications,
   )
-  const watchdogPolicy = { ...DEFAULT_WATCHDOG_POLICY, ...settings.watchdog }
+  let watchdogPolicy = DEFAULT_WATCHDOG_POLICY
+  try {
+    watchdogPolicy = normalizeWatchdogPolicy(settings.watchdog)
+  } catch (error) {
+    await log("Invalid watchdog policy; using safe defaults.", {
+      error: error instanceof Error ? error.message : String(error),
+    })
+  }
   const watchdog = createRunWorkerWatchdog({
     workers: workerRepository,
     lifecycle,
