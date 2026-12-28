@@ -6,9 +6,9 @@ The OpenCode adapter injects a restricted context subagent and schedules it afte
 
 Start with:
 - `domain/map-contract.ts` — entry schema, budgets, vocabulary, validation, safe provisional expiry.
-- `application/audit-project-knowledge.ts` and `maintain-project-knowledge.ts` — deterministic policy orchestration.
+- `application/audit-project-knowledge.ts`, `maintain-project-knowledge.ts`, and `create-cartographer-scheduler.ts` — deterministic validation, lifecycle, and scheduling policy.
 - `infrastructure/file-project-knowledge-repository.ts` — project-contained map persistence and citation resolution.
 - `infrastructure/project-change-tracker.ts` — bounded source-change snapshot, excluding generated maps and payloads.
-- `infrastructure/opencode/` — Cartographer prompt, explicit tool, and runtime-specific agent configuration.
+- `infrastructure/opencode/` — Cartographer prompt, explicit tool, dispatch adapter, and runtime-specific agent configuration.
 
 Map content is a navigation index, never an archive or source of truth. A missing source is reported and preserved; it is not silently deleted.
