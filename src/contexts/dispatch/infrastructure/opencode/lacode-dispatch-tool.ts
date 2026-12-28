@@ -30,6 +30,7 @@ export function createLaCodeDispatchTool(coordinator: Coordinator, client: Clien
         if (!worker) return "<task_error>No LaCode worker is registered for this task_id.</task_error>"
         if (worker.targetId !== ctx.sessionID) return "<task_error>This worker belongs to a different parent session.</task_error>"
         if (!worker.handoff) return "<task_native_control>This is an OpenCode native Task child. Resume it with the native Task tool and its original task_id; LaCode will not send a duplicate prompt.</task_native_control>"
+        if (args.subagent_type !== worker.agent) return "<task_error>Resuming a LaCode worker must keep its original subagent_type: " + worker.agent + ".</task_error>"
       }
       const allowed = await ctx.ask({
         permission: "task",
