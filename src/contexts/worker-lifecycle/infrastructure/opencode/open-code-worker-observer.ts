@@ -47,16 +47,34 @@ export class OpenCodeWorkerObserver {
     try {
       if (!parentKnownIdle) {
         const status = await this.client.session.status({ query: { directory: this.directory } })
-        if (status.error) return
-        if (status.data?.[parentSessionId]?.type === "busy") return
+        if (status.error || status.data?.[parentSessionId]?.type === "busy") return
       }
       const all = await this.repository.list()
-      const pending = all.filter(worker =>
+      const terminal = all.filter(worker =>
         worker.targetId === parentSessionId &&
         worker.handoff?.notifyOnCompletion &&
         worker.parentNotifiedAt === undefined &&
         (worker.status === "completed" || worker.status === "stopped" || worker.status === "failed"),
       )
+      if (!terminal.length) return
+
+      const parentMessages = await this.client.session.messages({
+        path: { id: parentSessionId }, query: { directory: this.directory },
+      })
+      if (parentMessages.error) return
+      const parentText = (parentMessages.data ?? []).flatMap(message =>
+        message.parts.filter(part => part.type === "text" && part.text).map(part => part.text),
+      ).join("\n")
+      const pending: Worker[] = []
+      for (const worker of terminal) {
+        const marker = "[lacode-notification:" + worker.id + "]"
+        if (parentText.includes(marker)) {
+          await this.lifecycle.markParentNotified(worker.id)
+          continue
+        }
+        if (worker.parentNotificationAttemptedAt !== undefined && Date.now() - worker.parentNotificationAttemptedAt < 30_000) continue
+        pending.push(worker)
+      }
       if (!pending.length) return
 
       const parentWorker = await this.find(parentSessionId)
@@ -78,6 +96,7 @@ export class OpenCodeWorkerObserver {
 
       const sections: string[] = []
       for (const worker of pending) {
+        await this.lifecycle.markParentNotificationAttempt(worker.id)
         let output = ""
         try {
           const messages = await this.client.session.messages({
@@ -93,6 +112,7 @@ export class OpenCodeWorkerObserver {
           // Terminal reason is still useful when the session history is unavailable.
         }
         sections.push([
+          "[lacode-notification:" + worker.id + "]",
           "Delegated worker " + worker.status + ": " + worker.handoff!.description,
           "task_id: " + worker.reference.sessionHandle,
           "model: " + worker.actualModel,
@@ -115,6 +135,7 @@ export class OpenCodeWorkerObserver {
         },
       })
       if (delivered.error) {
+        if (parentWorker?.role === "delegated") await this.lifecycle.waitForChild(parentWorker.id, "Parent result delivery is pending")
         await this.log("Unable to deliver delegated worker results to the parent session", {
           parentSessionId,
           error: String(delivered.error),
@@ -129,6 +150,15 @@ export class OpenCodeWorkerObserver {
     } finally {
       this.notificationsInFlight.delete(parentSessionId)
     }
+  }
+
+  async notifyAllPending(): Promise<void> {
+    const workers = await this.repository.list()
+    const parents = new Set(workers
+      .filter(worker => worker.handoff?.notifyOnCompletion && worker.parentNotifiedAt === undefined &&
+        (worker.status === "completed" || worker.status === "stopped" || worker.status === "failed"))
+      .map(worker => worker.targetId))
+    for (const parent of parents) await this.notifyPending(parent)
   }
 
   private async register(info: SessionInfo): Promise<Worker | undefined> {
