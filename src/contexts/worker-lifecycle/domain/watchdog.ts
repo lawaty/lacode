@@ -35,8 +35,10 @@ export function evaluateWorker(worker: Worker, now: number, policy = DEFAULT_WAT
       : { kind: "healthy" }
   }
   if (worker.status !== "starting" && worker.status !== "running" && worker.status !== "handed-off") return { kind: "healthy" }
-  if ((worker.activeToolCalls?.length ?? 0) > 0) return { kind: "healthy" }
+  // A tool call suppresses idle/no-progress alarms while legitimate work is in flight,
+  // but it must never exempt a worker from the absolute run-duration ceiling.
   if (ageMs >= maxRunMs) return { kind: "stop", reason: "overran", ageMs, idleMs, noProgressMs }
+  if ((worker.activeToolCalls?.length ?? 0) > 0) return { kind: "healthy" }
   if (ageMs < policy.minimumAgeMs) return { kind: "healthy" }
   if (idleMs >= policy.silentIdleMs) return { kind: "stop", reason: "silent", ageMs, idleMs, noProgressMs }
   if (noProgressMs >= policy.noProgressMs) return { kind: "stop", reason: "stalled", ageMs, idleMs, noProgressMs }
