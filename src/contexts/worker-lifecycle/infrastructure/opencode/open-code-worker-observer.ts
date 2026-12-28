@@ -69,8 +69,24 @@ export class OpenCodeWorkerObserver {
     await this.log("Worker paused after execution failure", { workerId: current.id, cause, model: current.actualModel })
   }
 
+  private async correlateNativeTask(part: Extract<Event, { type: "message.part.updated" }>["properties"]["part"]) {
+    if (part.type !== "tool" || part.tool !== "task" || part.state.status !== "completed") return
+    const metadata = part.state.metadata ?? {}
+    const taskHandle = typeof metadata.taskId === "string"
+      ? metadata.taskId
+      : typeof metadata.task_id === "string" ? metadata.task_id : undefined
+    const childSessionID = typeof metadata.sessionId === "string"
+      ? metadata.sessionId
+      : typeof metadata.sessionID === "string" ? metadata.sessionID
+      : part.state.output.match(/\\bses_[A-Za-z0-9]+\\b/)?.[0]
+    if (!childSessionID || !taskHandle) return
+    const child = await this.find(childSessionID)
+    if (child) await this.lifecycle.attachTaskHandle(child.id, taskHandle)
+  }
+
   private async observeToolPart(part: Extract<Event, { type: "message.part.updated" }>["properties"]["part"]) {
     if (part.type !== "tool") return
+    await this.correlateNativeTask(part)
     const worker = await this.find(part.sessionID)
     if (!worker) return
     if (part.state.status === "completed") {
