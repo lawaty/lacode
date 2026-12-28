@@ -1,0 +1,14 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import { CARTOGRAPHER_AGENT_NAME, createCartographerAgentDefinition } from "../../../../src/contexts/project-knowledge/infrastructure/opencode/cartographer-agent.ts"
+
+test("Cartographer is a restricted single-writer subagent", () => {
+  const agent = createCartographerAgentDefinition()
+  assert.equal(CARTOGRAPHER_AGENT_NAME, "lacode-context")
+  assert.equal(agent.mode, "subagent")
+  assert.equal(agent.permission.edit["*"], "deny")
+  assert.equal(agent.permission.edit[".lacode/context/**"], "allow")
+  assert.equal(agent.permission.task["*"], "deny")
+  assert.equal(agent.permission.external_directory["*"], "deny")
+  assert.equal(agent.permission.read["**/.env*"], "deny")
+})
