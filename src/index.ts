@@ -196,6 +196,11 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     if (!cartographerEnabled || cartographerInFlight) return
     cartographerInFlight = true
     try {
+      const existingCartographer = (await workerRepository.list()).find(worker =>
+        worker.targetId === sessionId && worker.agent === cartographerAgentName &&
+        (worker.status === "starting" || worker.status === "running" || worker.status === "handed-off" || worker.status === "waiting" || worker.status === "unknown"),
+      )
+      if (existingCartographer) return
       const changedFiles = await projectChanges.changedFiles()
       if (!changedFiles.length) return
       const session = await client.session.get({ path: { id: sessionId }, query: { directory } })
@@ -216,7 +221,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
         description: "Refresh the project context map",
         prompt: [
           "Maintain the six-file project navigation map under .lacode/context/ using the Cartographer instructions.",
-          "Mode: " + (changedFiles.some(file => file.startsWith(".lacode/context/")) ? "review" : "update"),
+          "Mode: " + ((await Promise.all(["architecture.md", "contexts.md", "conventions.md", "workflows.md", "decisions.md", "vocab.md"].map(file => knowledgeRepository.readMap(file)))).some(value => value === undefined) ? "initialize" : "update"),
           "Files changed since the last successful map run:",
           ...changedFiles.map(file => "- " + file),
           "Inspect only relevant files and immediate neighbors. Do not modify source or project documentation.",
