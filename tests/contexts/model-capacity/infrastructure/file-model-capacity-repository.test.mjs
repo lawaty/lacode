@@ -1,9 +1,8 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { writeFile } from "node:fs/promises"
 import { FileModelCapacityRepository } from "../../../../src/contexts/model-capacity/infrastructure/file-model-capacity-repository.ts"
 import { parseSlots } from "../../../../src/contexts/model-capacity/domain/slot.ts"
 
