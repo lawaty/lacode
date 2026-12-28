@@ -40,3 +40,16 @@ export async function loadOpenCodeModelAvailability(
     return {}
   }
 }
+
+export function createOpenCodeModelAvailabilityLoader(client: Client, directory: string) {
+  let lastKnown: ModelAvailability = {}
+  return async (slots: readonly ModelSlot[] = []): Promise<ModelAvailability> => {
+    const fresh = await loadOpenCodeModelAvailability(client, directory, slots)
+    if (fresh.connectedProviders) {
+      lastKnown = fresh
+      return fresh
+    }
+    // A transient provider API failure must not erase a previously authoritative disconnected state.
+    return lastKnown
+  }
+}
