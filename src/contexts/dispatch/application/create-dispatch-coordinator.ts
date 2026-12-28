@@ -172,6 +172,9 @@ export async function createDispatchCoordinator(options: {
     if (result.kind === "ambiguous") {
       return { kind: "unresolved", attemptId: worker.id, reason: result.reason }
     }
+    if (result.actualModel && result.actualModel !== "unknown" && result.actualModel !== worker.actualModel) {
+      await options.workers.setActualModel(worker.id, result.actualModel)
+    }
     let resumed = await options.workers.markResumed(worker.id)
     if (result.meaningfulProgress) resumed = await options.workers.progress(worker.id, true)
     return { kind: "resumed", receipt: receipt(resumed, worker.capacitySlotIndex ?? 0, worker.capacityClaimId ?? "", request.background, result.output) }
