@@ -103,7 +103,7 @@ test("records asynchronous provider failures once and exposes them for shared qu
     assert.equal((await repository.findBySession("child-failure")).status, "stopped")
     assert.equal(failures.length, 1)
     assert.deepEqual(failures[0], {
-      model: "provider/model", cause: "rate-limit", reason: "rate limit exceeded",
+      model: "provider/model", cause: "rate-limit", reason: "HTTP 429: rate limit exceeded",
     })
   } finally {
     await rm(directory, { recursive: true, force: true })
