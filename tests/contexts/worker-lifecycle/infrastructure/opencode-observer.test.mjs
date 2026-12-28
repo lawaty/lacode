@@ -72,3 +72,40 @@ test("OpenCode adapter tracks root and child sessions and stops only the recurri
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+test("records asynchronous provider failures once and exposes them for shared quota cooldowns", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "lacode-opencode-failure-"))
+  try {
+    const repository = new FileWorkerRepository(directory, "/project")
+    const lifecycle = await createWorkerLifecycle({
+      workers: repository,
+      runtime: { stop: async () => ({ stopped: true }) },
+    })
+    await lifecycle.register({
+      id: "worker-failure", targetId: "parent",
+      reference: { runtime: "opencode", sessionHandle: "child-failure" },
+      agent: "build", actualModel: "provider/model", role: "delegated",
+    })
+    const failures = []
+    const observer = new OpenCodeWorkerObserver(
+      { session: {} }, "/project", repository, lifecycle, async () => {},
+      async () => {}, async (model, cause, reason) => failures.push({ model, cause, reason }),
+    )
+    const event = {
+      type: "session.error",
+      properties: {
+        sessionID: "child-failure",
+        error: { name: "APIError", data: { statusCode: 429, message: "rate limit exceeded" } },
+      },
+    }
+    await observer.onEvent(event)
+    await observer.onEvent(event)
+    assert.equal((await repository.findBySession("child-failure")).status, "stopped")
+    assert.equal(failures.length, 1)
+    assert.deepEqual(failures[0], {
+      model: "provider/model", cause: "rate-limit", reason: "rate limit exceeded",
+    })
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
