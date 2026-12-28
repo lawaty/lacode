@@ -96,8 +96,7 @@ export async function createDispatchCoordinator(options: {
       const earlyFailure = worker.status === "stopped" && !madeProgress &&
         worker.lastFailureCause !== undefined &&
         worker.lastFailureCause !== "aborted" &&
-        worker.lastFailureCause !== "tool-error" &&
-        worker.lastFailureCause !== "no-capacity"
+        worker.lastFailureCause !== "tool-error"
       if (earlyFailure) {
         const reason = worker.terminalReason ?? "Worker failed before meaningful progress."
         if (worker.handoff) {
