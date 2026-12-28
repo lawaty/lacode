@@ -42,8 +42,10 @@ export function recordModelFailure(
   state: QuotaState,
   input: { model: string; kind: ModelFailureKind; reason: string; now: number; retryAfterMs?: number },
 ): { state: QuotaState; decision: CooldownDecision } {
-  const affectedModels = affectedByBucket(slots, input.model)
-  const bucketIds = new Set(slots.filter(slot => affectedModels.includes(slot.model)).map(quotaBucket))
+  const bucketIds = new Set(slots.filter(slot => slot.model === input.model).map(quotaBucket))
+  const affectedModels = bucketIds.size
+    ? [...new Set(slots.filter(slot => bucketIds.has(quotaBucket(slot))).map(slot => slot.model))]
+    : [input.model]
   const bucketKey = [...bucketIds].sort().join("|") || input.model
   const previous = state.strikes[bucketKey]
   const countable = input.kind !== "unavailable"
@@ -54,7 +56,12 @@ export function recordModelFailure(
     : Math.min(CAP[input.kind], BASE[input.kind] * 2 ** Math.max(0, strikes - 1))
   const stated = input.retryAfterMs !== undefined && input.retryAfterMs > 0 && input.retryAfterMs <= 24 * 60 * 60_000
     ? input.retryAfterMs : undefined
-  const until = input.now + (stated ?? duration)
+  const nextUtcMidnight = Date.UTC(
+    new Date(input.now).getUTCFullYear(),
+    new Date(input.now).getUTCMonth(),
+    new Date(input.now).getUTCDate() + 1,
+  )
+  const until = input.now + (stated ?? (input.kind === "daily-quota" ? nextUtcMidnight - input.now : duration))
   const quarantined = countable && strikes >= QUARANTINE_AT && input.now - (previous?.lastFailureAt ?? input.now) < STRIKE_DECAY_MS
   const next: QuotaState = {
     cooldowns: { ...state.cooldowns },
@@ -83,7 +90,8 @@ export function clearCooldownAfterAuthoritativeSuccess(
   for (const key of affected) delete cooldowns[key]
   const bucketIds = new Set(slots.filter(slot => affected.has(slot.model)).map(quotaBucket))
   const strikes = { ...state.strikes }
-  for (const bucket of bucketIds) delete strikes[[...bucketIds].sort().join("|")]
+  const bucketKey = [...bucketIds].sort().join("|") || model
+  delete strikes[bucketKey]
   return {
     cooldowns,
     strikes,
