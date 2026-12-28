@@ -19,6 +19,7 @@ import { createWorkerNotificationService } from "./contexts/session-experience/a
 import { OpenCodeNotificationRuntime } from "./contexts/session-experience/infrastructure/opencode/open-code-notification-runtime.ts"
 import { CARTOGRAPHER_PROMPT } from "./contexts/project-knowledge/infrastructure/opencode/cartographer-prompt.ts"
 import { ProjectChangeTracker } from "./contexts/project-knowledge/infrastructure/project-change-tracker.ts"
+import { createLaCodeContextTool } from "./contexts/project-knowledge/infrastructure/opencode/lacode-context-tool.ts"
 
 const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {}) => {
   const settings = pluginOptions as {
@@ -138,6 +139,8 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     runtime: dispatchRuntime,
   })
   const dispatchTool = createLaCodeDispatchTool(dispatchCoordinator, client, directory)
+  const contextTool = createLaCodeContextTool(dispatchCoordinator, client, directory)
+  const cartographerAgentName = settings.cartographer?.agent?.trim() || "context"
   const notifications = createWorkerNotificationService({
     workers: {
       list: () => workerRepository.list(),
@@ -196,7 +199,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
       if (messages.error) return
       const parentMessage = [...(messages.data ?? [])].reverse().find(message => message.info.role === "assistant")
       if (!parentMessage) return
-      const agent = settings.cartographer?.agent ?? "context"
+      const agent = cartographerAgentName
       const requestId = "cartographer:" + sessionId + ":" + parentMessage.info.id
       const result = await dispatchCoordinator.dispatch({
         id: requestId,
@@ -244,8 +247,8 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     config: async config => {
       const mutable = config as unknown as { agent?: Record<string, unknown> }
       mutable.agent ??= {}
-      if (!mutable.agent.context) {
-        mutable.agent.context = {
+      if (!mutable.agent[cartographerAgentName]) {
+        mutable.agent[cartographerAgentName] = {
           description: "LaCode Cartographer. Maintains the project's concise, validated .lacode/context navigation map.",
           mode: "subagent",
           temperature: 0.1,
@@ -266,7 +269,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
         }
       }
     },
-    tool: { lacode_dispatch: dispatchTool },
+    tool: { lacode_dispatch: dispatchTool, lacode_context: contextTool },
     event: async ({ event }) => {
       try {
         await observer.onEvent(event)
