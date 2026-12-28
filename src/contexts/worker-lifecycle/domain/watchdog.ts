@@ -25,7 +25,7 @@ export function evaluateWorker(worker: Worker, now: number, policy = DEFAULT_WAT
   const ageMs = now - worker.createdAt
   const idleMs = now - worker.lastActivityAt
   const noProgressMs = now - (worker.lastProgressAt ?? worker.createdAt)
-  if (worker.status === "unknown" && worker.terminalReason?.includes("watchdog abort pending")) {
+  if (worker.status === "unknown" && worker.terminalReason?.includes("abort pending")) {
     const sinceStop = now - (worker.stopRequestedAt ?? worker.updatedAt)
     return sinceStop >= policy.intervalMs
       ? { kind: "retry-stop", ageMs, attempts: worker.stopAttempts ?? 1 }
