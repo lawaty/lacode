@@ -10,11 +10,19 @@ export interface ProjectKnowledgeRepository {
   resolveSource(pointer: string, section?: string): Promise<SourceReference>
   ensureVocabulary(): Promise<boolean>
 }
-export interface CartographerRuntime {
-  update(input: {
-    root: string
-    mapDirectory: string
+export interface ProjectChangePort {
+  capture(): Promise<Record<string, string>>
+  changedFiles(limit?: number, captured?: Record<string, string>): Promise<string[]>
+  markSnapshot(snapshot: Record<string, string>): Promise<void>
+}
+export interface CartographerDispatchPort {
+  dispatch(input: {
+    parentSessionId: string
     changedFiles: string[]
     mode: "initialize" | "update" | "review"
-  }): Promise<{ sessionId?: string; changed: boolean; summary?: string }>
+    findings: string[]
+  }): Promise<{ kind: "dispatched" | "resumed" | "failed" | "unresolved"; taskId?: string; reason?: string }>
+}
+export interface CartographerWorkerPort {
+  hasActiveCartographer(): Promise<boolean>
 }
