@@ -128,6 +128,11 @@ export async function createWorkerLifecycle(options: {
     return updated
   }
 
+  async function heartbeat(workerId: string): Promise<void> {
+    const current = await options.workers.find(workerId)
+    if (current?.capacityClaimId) await options.capacityHeartbeat?.(current.capacityClaimId, now())
+  }
+
   async function setActualModel(workerId: string, model: string): Promise<Worker> {
     if (!model.trim()) throw new Error("Actual model cannot be empty")
     const current = await options.workers.find(workerId)
@@ -189,6 +194,7 @@ export async function createWorkerLifecycle(options: {
     progress,
     toolStarted,
     toolFinished,
+    heartbeat,
     activate,
     idle,
     resetActionHistory,
