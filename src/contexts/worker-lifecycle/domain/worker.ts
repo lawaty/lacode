@@ -16,6 +16,7 @@ export type Worker = {
   actualModel: string
   status: WorkerStatus
   createdAt: number
+  runStartedAt: number
   updatedAt: number
   lastActivityAt: number
   lastProgressAt?: number
@@ -54,6 +55,7 @@ export function createWorker(input: Omit<Worker, "status" | "createdAt" | "updat
     status: (input.role ?? "delegated") === "root" ? "idle" : "starting",
     activeToolCalls: [],
     createdAt: input.now,
+    runStartedAt: input.now,
     updatedAt: input.now,
     lastActivityAt: input.now,
     ...(input.lastProgressAt === undefined ? {} : { lastProgressAt: input.lastProgressAt }),
@@ -68,6 +70,7 @@ export function transitionWorker(worker: Worker, next: WorkerStatus, now: number
   const updated: Worker = {
     ...worker,
     status: next,
+    ...(next === "running" && worker.status !== "running" ? { runStartedAt: now } : {}),
     updatedAt: now,
     lastActivityAt: now,
     ...(reason ? { terminalReason: reason } : next === "running" || next === "starting" ? { terminalReason: undefined } : {}),
