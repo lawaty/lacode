@@ -56,7 +56,6 @@ export function createCartographerAgentDefinition() {
         "wc *": "allow",
         "stat *": "allow",
         "git status*": "allow",
-        "git log*": "allow",
         "git ls-files*": "allow",
       },
       task: { "*": "deny" },
