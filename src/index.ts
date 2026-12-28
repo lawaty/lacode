@@ -62,6 +62,16 @@ const LaCode: Plugin = async ({ client, directory, worktree }) => {
     workers: workerRepository,
     runtime,
     capacityHeartbeat: (claimId, timestamp) => modelCapacity.heartbeat(claimId, timestamp),
+    capacityRelease: claimId => modelCapacity.release(claimId),
+    capacityReacquire: worker => {
+      if (!worker.capacityClaimId || worker.capacitySlotIndex === undefined) return Promise.resolve(true)
+      return modelCapacity.claim({
+        id: worker.capacityClaimId,
+        slotIndex: worker.capacitySlotIndex,
+        ownerSession: worker.targetId,
+        workerSession: worker.reference.sessionHandle,
+      }).then(result => result.acquired)
+    },
   })
   const observer = new OpenCodeWorkerObserver(client, directory, workerRepository, lifecycle, log)
   const watchdog = createRunWorkerWatchdog({
