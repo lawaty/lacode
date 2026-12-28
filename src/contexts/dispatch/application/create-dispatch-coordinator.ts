@@ -138,12 +138,14 @@ export async function createDispatchCoordinator(options: {
     const result = await options.runtime.resume({ request, worker })
     if (result.kind === "rejected") {
       if (worker.capacityClaimId) await options.capacity.release(worker.capacityClaimId)
-      await options.capacity.recordFailure({ model: worker.actualModel, kind: result.cause, reason: result.reason, retryAfterMs: result.retryAfterMs })
-      await options.workers.recordFailure({
-        workerId: worker.id, targetId: worker.targetId, actualModel: worker.actualModel,
-        cause: lifecycleCause(result.cause),
-        occurredAt: now(),
-      })
+      if (result.retryable) {
+        await options.capacity.recordFailure({ model: worker.actualModel, kind: result.cause, reason: result.reason, retryAfterMs: result.retryAfterMs })
+        await options.workers.recordFailure({
+          workerId: worker.id, targetId: worker.targetId, actualModel: worker.actualModel,
+          cause: lifecycleCause(result.cause),
+          occurredAt: now(),
+        })
+      }
       return { kind: "failed", reason: result.reason, attempts: [{ model: worker.actualModel, reason: result.reason }] }
     }
     if (result.kind === "ambiguous") {
@@ -253,13 +255,16 @@ export async function createDispatchCoordinator(options: {
         cause: result.cause,
       })
       await options.capacity.release(claim)
+      failures.push({ model: slot.model, reason: result.reason })
+      if (!result.retryable) {
+        return { kind: "failed", reason: result.reason, attempts: failures }
+      }
       await options.capacity.recordFailure({
         model: slot.model,
         kind: result.cause as ModelFailureKind,
         reason: result.reason,
         retryAfterMs: result.retryAfterMs,
       })
-      failures.push({ model: slot.model, reason: result.reason })
     }
     return { kind: "failed", reason: "Dispatch exhausted its bounded candidate set.", attempts: failures }
   }
