@@ -3,6 +3,7 @@ import type { ActionObservation } from "../domain/action.ts"
 import { FailureRecurrencePolicy, type FailureObservation } from "../domain/failure-recurrence.ts"
 import { createObserveAction } from "./observe-action.ts"
 import { createRecordFailure } from "./record-failure.ts"
+import { createWorker, recordWorkerActivity, transitionWorker, assertResumable, type Worker, type WorkerReference, type WorkerStatus } from "../domain/worker.ts"
 import type { RuntimeWorkerControl, WorkerRepository } from "./ports.ts"
 
 export async function createWorkerLifecycle(options: {
@@ -21,7 +22,87 @@ export async function createWorkerLifecycle(options: {
   const persistSnapshot = () => options.workers.savePolicySnapshots({ actions: actions.snapshot(), failures: failures.snapshot() })
   const observeAction = createObserveAction({ detector: actions, workers: options.workers, runtime: options.runtime, now, persistSnapshot })
   const recordFailure = createRecordFailure({ policy: failures, workers: options.workers, persistSnapshot })
+
+  async function register(input: {
+    id: string; targetId: string; reference: WorkerReference; agent: string; actualModel?: string
+  }): Promise<Worker> {
+    const existing = await options.workers.findBySession(input.reference.sessionHandle)
+    if (existing) return existing
+    const worker = createWorker({ ...input, actualModel: input.actualModel ?? "unknown", now: now() })
+    await options.workers.create(worker)
+    return worker
+  }
+
+  async function progress(workerId: string, meaningful = true): Promise<Worker> {
+    const current = await options.workers.find(workerId)
+    if (!current) throw new Error(`Unknown worker: ${workerId}`)
+    const updated = recordWorkerActivity(current, now(), meaningful)
+    await options.workers.save(updated)
+    if (meaningful) {
+      failures.recordSuccessfulProgress(updated.targetId, updated.actualModel)
+      await persistSnapshot()
+    }
+    return updated
+  }
+
+  async function setActualModel(workerId: string, model: string): Promise<Worker> {
+    if (!model.trim()) throw new Error("Actual model cannot be empty")
+    const current = await options.workers.find(workerId)
+    if (!current) throw new Error(`Unknown worker: ${workerId}`)
+    const updated = { ...current, actualModel: model.trim(), updatedAt: Math.max(now(), current.updatedAt) }
+    await options.workers.save(updated)
+    return updated
+  }
+
+  async function transition(workerId: string, status: WorkerStatus, reason?: string): Promise<Worker> {
+    const current = await options.workers.find(workerId)
+    if (!current) throw new Error(`Unknown worker: ${workerId}`)
+    const updated = transitionWorker(current, status, Math.max(now(), current.updatedAt), reason).worker
+    await options.workers.save(updated)
+    return updated
+  }
+
+  async function stop(workerId: string, reason: string): Promise<{ worker: Worker; stopped: boolean; detail?: string }> {
+    const current = await options.workers.find(workerId)
+    if (!current) throw new Error(`Unknown worker: ${workerId}`)
+    if (current.status === "completed" || current.status === "failed") return { worker: current, stopped: false, detail: "Worker is already terminal." }
+    let result: { stopped: boolean; detail?: string }
+    try { result = await options.runtime.stop(current.reference) }
+    catch (error) { result = { stopped: false, detail: error instanceof Error ? error.message : String(error) } }
+    await options.workers.recordStop(workerId, result.stopped, now(), result.detail ?? reason)
+    const worker = await options.workers.find(workerId)
+    if (!worker) throw new Error("Worker disappeared after stop operation")
+    return { worker, ...result }
+  }
+
+  async function resumeReference(workerId: string): Promise<WorkerReference> {
+    const current = await options.workers.find(workerId)
+    if (!current) throw new Error(`Unknown worker: ${workerId}`)
+    if (current.status !== "stopped" && current.status !== "unknown") throw new Error(`Worker cannot be resumed from ${current.status}`)
+    assertResumable(current)
+    const latestDecision = await options.workers.loadPolicySnapshots()
+    if (latestDecision.failures) failures.restore(latestDecision.failures)
+    return current.reference
+  }
+
+  async function markResumed(workerId: string): Promise<Worker> {
+    return transition(workerId, "running", "Resumed by the owning agent/spawner in the same session")
+  }
+
+  async function terminal(workerId: string, status: "completed" | "failed", reason?: string): Promise<Worker> {
+    return transition(workerId, status, reason)
+  }
+
   return {
+    register,
+    progress,
+    setActualModel,
+    transition,
+    stop,
+    resumeReference,
+    markResumed,
+    complete: (workerId: string) => terminal(workerId, "completed"),
+    fail: (workerId: string, reason: string) => terminal(workerId, "failed", reason),
     observeAction,
     recordFailure,
     recordSuccessfulProgress: async (targetId: string, model: string) => {
