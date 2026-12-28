@@ -9,8 +9,18 @@ import { FileModelCapacityRepository } from "./contexts/model-capacity/infrastru
 import { resolveModelSlots } from "./contexts/model-capacity/infrastructure/resolve-model-slots.ts"
 import { loadOpenCodeModelAvailability } from "./contexts/model-capacity/infrastructure/opencode/open-code-model-availability.ts"
 import { createModelCapacity } from "./contexts/model-capacity/application/create-model-capacity.ts"
+import { FileDispatchRepository } from "./contexts/dispatch/infrastructure/file-dispatch-repository.ts"
+import { OpenCodeDispatchRuntime } from "./contexts/dispatch/infrastructure/opencode/open-code-dispatch-runtime.ts"
+import { createLaCodeDispatchTool } from "./contexts/dispatch/infrastructure/opencode/lacode-dispatch-tool.ts"
+import { createDispatchCoordinator } from "./contexts/dispatch/application/create-dispatch-coordinator.ts"
 
-const LaCode: Plugin = async ({ client, directory, worktree }) => {
+const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {}) => {
+  const settings = pluginOptions as {
+    models?: unknown
+    modelsFile?: string
+    paidReserve?: unknown
+    watchdog?: Partial<typeof DEFAULT_WATCHDOG_POLICY>
+  }
   const paths = await client.path.get({ query: { directory } })
   if (paths.error) throw paths.error
 
@@ -28,7 +38,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }) => {
   const capacityRepository = new FileModelCapacityRepository(paths.data.state)
   let modelSource
   try {
-    modelSource = await resolveModelSlots()
+    modelSource = await resolveModelSlots({ models: settings.models, modelsFile: settings.modelsFile })
     for (const problem of modelSource.problems) await log("Model capacity configuration: " + problem)
   } catch (error) {
     modelSource = { slots: [], problems: [], origin: "configuration error", paidReserve: undefined }
@@ -40,7 +50,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }) => {
   const modelCapacity = await createModelCapacity({
     repository: capacityRepository,
     availability: () => loadOpenCodeModelAvailability(client, directory),
-    paidReserve: modelSource.paidReserve,
+    paidReserve: settings.paidReserve ?? modelSource.paidReserve,
   })
   if (modelSource.slots.length) {
     try {
@@ -72,12 +82,32 @@ const LaCode: Plugin = async ({ client, directory, worktree }) => {
         workerSession: worker.reference.sessionHandle,
       }).then(result => result.acquired)
     },
+    capacityRelease: claimId => modelCapacity.release(claimId),
+    capacityReacquire: worker => {
+      if (!worker.capacityClaimId || worker.capacitySlotIndex === undefined) return Promise.resolve(true)
+      return modelCapacity.claim({
+        id: worker.capacityClaimId,
+        slotIndex: worker.capacitySlotIndex,
+        ownerSession: worker.targetId,
+        workerSession: worker.reference.sessionHandle,
+      }).then(result => result.acquired)
+    },
   })
+  const dispatchRepository = new FileDispatchRepository(paths.data.state, worktree || directory)
+  const dispatchRuntime = new OpenCodeDispatchRuntime(client, directory)
+  const dispatchCoordinator = await createDispatchCoordinator({
+    repository: dispatchRepository,
+    capacity: modelCapacity,
+    workers: lifecycle,
+    runtime: dispatchRuntime,
+  })
+  const dispatchTool = createLaCodeDispatchTool(dispatchCoordinator, client, directory)
   const observer = new OpenCodeWorkerObserver(client, directory, workerRepository, lifecycle, log)
+  const watchdogPolicy = { ...DEFAULT_WATCHDOG_POLICY, ...settings.watchdog }
   const watchdog = createRunWorkerWatchdog({
     workers: workerRepository,
     lifecycle,
-    policy: DEFAULT_WATCHDOG_POLICY,
+    policy: watchdogPolicy,
     onStop: log,
   })
 
@@ -95,10 +125,11 @@ const LaCode: Plugin = async ({ client, directory, worktree }) => {
     void watchdog().catch(error => log("Worker watchdog sweep failed", {
       error: error instanceof Error ? error.message : String(error),
     }))
-  }, DEFAULT_WATCHDOG_POLICY.intervalMs)
+  }, watchdogPolicy.intervalMs)
   watchdogTimer.unref?.()
 
   return {
+    tool: { lacode_dispatch: dispatchTool },
     event: async ({ event }) => {
       try {
         await observer.onEvent(event)
