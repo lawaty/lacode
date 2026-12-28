@@ -188,6 +188,25 @@ export class OpenCodeDispatchRuntime implements DispatchRuntime {
     return message?.info.role === "assistant" ? message.info.variant : undefined
   }
 
+  private async progressAfter(sessionHandle: string, startedAt: number, fallbackModel: string) {
+    const messages = await this.api.session.messages({
+      path: { id: sessionHandle }, query: { directory: this.directory },
+    })
+    if (messages.error) return { kind: "unknown" as const, reason: errorDetails(messages.error).message }
+    const relevant = (messages.data ?? []).filter(message =>
+      message.info.role === "assistant" &&
+      typeof message.info.time?.created === "number" &&
+      message.info.time.created >= startedAt,
+    )
+    const message = [...relevant].reverse().find(meaningful)
+    if (!message) return { kind: "none" as const }
+    return {
+      kind: "progress" as const,
+      actualModel: actualModel(message.info, fallbackModel),
+      output: outputText(message),
+    }
+  }
+
   private async sendPrompt(input: {
     sessionHandle: string
     agent: string
@@ -197,31 +216,50 @@ export class OpenCodeDispatchRuntime implements DispatchRuntime {
     background: boolean
   }): Promise<DispatchStartResult> {
     const model = modelRef(input.model)
+    const startedAt = Date.now()
     const body = {
       agent: input.agent,
       model,
       ...(input.variant ? { variant: input.variant } : {}),
       parts: [{ type: "text", text: input.prompt }],
     }
+    const reference = { runtime: "opencode" as const, sessionHandle: input.sessionHandle, taskHandle: input.sessionHandle }
+    const rejected = async (error: unknown): Promise<DispatchStartResult> => {
+      const progress = await this.progressAfter(input.sessionHandle, startedAt, input.model)
+      if (progress.kind === "progress") {
+        return {
+          kind: "started",
+          reference,
+          actualModel: progress.actualModel,
+          meaningfulProgress: true,
+          output: progress.output,
+        }
+      }
+      if (progress.kind === "unknown") {
+        return { kind: "ambiguous", reason: progress.reason }
+      }
+      if (confirmedClientRejection(error)) {
+        const abort = await this.api.session.abort({
+          path: { id: input.sessionHandle }, query: { directory: this.directory },
+        }).catch(() => ({ data: false }))
+        if (abort.data) {
+          const failure = classify(error)
+          return { kind: "rejected", reason: errorDetails(error).message, cause: failure.modelCause, retryable: retryableModelFailure(error) }
+        }
+      }
+      return { kind: "ambiguous", reason: errorDetails(error).message }
+    }
+
     if (input.background) {
       const result = await this.api.session.promptAsync({
         path: { id: input.sessionHandle },
         query: { directory: this.directory },
         body,
       })
-      if (result.error) {
-        const abort = await this.api.session.abort({
-          path: { id: input.sessionHandle }, query: { directory: this.directory },
-        }).catch(() => ({ data: false }))
-        if (abort.data) {
-          const failure = classify(result.error)
-          return { kind: "rejected", reason: errorDetails(result.error).message, cause: failure.modelCause, retryable: retryableModelFailure(result.error) }
-        }
-        return { kind: "ambiguous", reason: errorDetails(result.error).message }
-      }
+      if (result.error) return rejected(result.error)
       return {
         kind: "started",
-        reference: { runtime: "opencode", sessionHandle: input.sessionHandle, taskHandle: input.sessionHandle },
+        reference,
         actualModel: input.model,
         meaningfulProgress: false,
       }
@@ -231,22 +269,11 @@ export class OpenCodeDispatchRuntime implements DispatchRuntime {
       query: { directory: this.directory },
       body,
     })
-    if (result.error) {
-      if (confirmedClientRejection(result.error)) {
-        const abort = await this.api.session.abort({
-          path: { id: input.sessionHandle }, query: { directory: this.directory },
-        }).catch(() => ({ data: false }))
-        if (abort.data) {
-          const failure = classify(result.error)
-          return { kind: "rejected", reason: errorDetails(result.error).message, cause: failure.modelCause, retryable: retryableModelFailure(result.error) }
-        }
-      }
-      return { kind: "ambiguous", reason: errorDetails(result.error).message }
-    }
+    if (result.error) return rejected(result.error)
     const message = result.data
     return {
       kind: "started",
-      reference: { runtime: "opencode", sessionHandle: input.sessionHandle, taskHandle: input.sessionHandle },
+      reference,
       actualModel: actualModel(message?.info, input.model),
       meaningfulProgress: meaningful(message),
       output: outputText(message),
