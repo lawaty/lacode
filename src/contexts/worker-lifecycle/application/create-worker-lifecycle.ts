@@ -36,7 +36,10 @@ export async function createWorkerLifecycle(options: {
   async function progress(workerId: string, meaningful = true): Promise<Worker> {
     const current = await options.workers.find(workerId)
     if (!current) throw new Error(`Unknown worker: ${workerId}`)
-    const updated = recordWorkerActivity(current, now(), meaningful)
+    const observed = recordWorkerActivity(current, now(), meaningful)
+    const updated = meaningful && (observed.status === "starting" || observed.status === "stopped" || observed.status === "unknown")
+      ? transitionWorker(observed, "running", Math.max(now(), observed.updatedAt)).worker
+      : observed
     await options.workers.save(updated)
     if (meaningful) {
       failures.recordSuccessfulProgress(updated.targetId, updated.actualModel)
@@ -82,6 +85,10 @@ export async function createWorkerLifecycle(options: {
     assertResumable(current)
     const latestDecision = await options.workers.loadPolicySnapshots()
     if (latestDecision.failures) failures.restore(latestDecision.failures)
+    if (current.lastFailureCause) {
+      const decision = failures.decisionFor(current.targetId, current.actualModel, current.lastFailureCause as FailureObservation["cause"])
+      if (decision.kind === "block") throw new Error(decision.reason ?? "Repeated identical failure blocks unchanged resume")
+    }
     return current.reference
   }
 
