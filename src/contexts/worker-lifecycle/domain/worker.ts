@@ -4,6 +4,13 @@ export type WorkerReference = {
   taskHandle?: string
 }
 export type WorkerRole = "root" | "delegated"
+export type WorkerHandoff = {
+  attemptId: string
+  description: string
+  parentAgent: string
+  parentVariant?: string
+  notifyOnCompletion: boolean
+}
 export type WorkerStatus =
   | "idle" | "starting" | "running" | "handed-off" | "stopping"
   | "stopped" | "completed" | "failed" | "unknown"
@@ -23,6 +30,8 @@ export type Worker = {
   terminalReason?: string
   capacityClaimId?: string
   capacitySlotIndex?: number
+  handoff?: WorkerHandoff
+  parentNotifiedAt?: number
   activeToolCalls: string[]
   lastFailureCause?: string
   stopAttempts?: number
