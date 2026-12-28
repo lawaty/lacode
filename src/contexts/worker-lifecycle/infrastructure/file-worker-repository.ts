@@ -140,18 +140,18 @@ export class FileWorkerRepository implements WorkerRepository {
       if (state.failures.length > MAX_FAILURES) state.failures.splice(0, state.failures.length - MAX_FAILURES)
       const worker = state.workers[observation.workerId]
       if (worker && worker.status !== "completed" && worker.status !== "failed") {
-        const next = worker.status === "stopped" ? worker : transitionWorker(worker, "stopped", Math.max(Date.now(), worker.updatedAt), decision.reason ?? observation.cause).worker
+        const next = worker.status === "stopped" ? worker : transitionWorker(worker, "stopped", Math.max(observation.occurredAt, worker.updatedAt), decision.reason ?? observation.cause).worker
         state.workers[observation.workerId] = { ...next, lastFailureCause: observation.cause, terminalReason: decision.reason ?? observation.cause }
       }
     })
   }
 
-  recordRecurrenceStop(workerId: string, reference: WorkerReference, recurrence: ActionRecurrence, stopped: boolean, detail?: string) {
+  recordRecurrenceStop(workerId: string, reference: WorkerReference, recurrence: ActionRecurrence, stopped: boolean, now: number, detail?: string) {
     return this.transact(state => {
       const worker = state.workers[workerId]
       if (!worker || worker.reference.sessionHandle !== reference.sessionHandle) return
       const next = stopped ? "stopped" : "unknown"
-      const transition = transitionWorker(worker, next, Math.max(Date.now(), worker.updatedAt), detail ?? `Action recurrence detected: ${recurrence.kind}`)
+      const transition = transitionWorker(worker, next, Math.max(now, worker.updatedAt), detail ?? `Action recurrence detected: ${recurrence.kind}`)
       state.workers[workerId] = transition.worker
     })
   }
