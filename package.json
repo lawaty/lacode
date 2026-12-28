@@ -1,7 +1,7 @@
 {
   "name": "@lawaty/lacode",
-  "version": "3.0.0-beta.7",
-  "description": "Ultimate opencode setup for Go users — cost-controlled pooled subagents, hang recovery, and notifications for opencode.",
+  "version": "4.0.0-alpha.1",
+  "description": "Reliable orchestration, lifecycle control, and project knowledge for OpenCode agent workflows.",
   "license": "MIT",
   "type": "module",
   "author": {
@@ -30,44 +30,20 @@
   "main": "./dist/index.js",
   "exports": {
     ".": "./dist/index.js",
-    "./server": "./dist/index.js",
-    "./pool": "./dist/pool.js",
-    "./agents": "./dist/agents.js",
-    "./commands": "./dist/commands.js",
-    "./tui": "./dist/tui.js",
-    "./tunnel": "./dist/tunnel.js",
     "./package.json": "./package.json"
-  },
-  "bin": {
-    "lacode": "dist/lacode.js",
-    "lacode-voice": "dist/lacode-voice.js"
   },
   "files": [
     "dist",
-    "presets",
-    "sounds",
-    "LICENSE",
-    "CHANGELOG.md",
     "README.md",
+    "LICENSE",
     "docs",
-    "providers/",
-    "scripts/agent-pool.mjs",
-    "scripts/probe-result.mjs",
-    "scripts/score-models.mjs",
-    "scripts/pool-selection.mjs",
-    "scripts/cli-display.mjs",
-    "scripts/provider-status.mjs",
-    "scripts/provider-manifest.mjs",
-    "scripts/refresh-pool.mjs"
+    "presets",
+    "providers"
   ],
   "scripts": {
     "build": "node scripts/build.mjs",
     "prepack": "npm run build",
-    "postpublish": "node scripts/sync-hosts.mjs && ./bin/oc-sync",
-    "test": "node --test tests/",
-    "benchmark": "node tests/benchmark/run.mjs",
-    "score": "node scripts/score-models.mjs",
-    "refresh-pool": "node scripts/refresh-pool.mjs"
+    "test": "node --test tests/domain/"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"

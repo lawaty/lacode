@@ -22,6 +22,7 @@ nav:
       - Application Use Cases: architecture/use-cases.md
       - Contracts: architecture/contracts.md
       - Design Decisions: architecture/design-decisions.md
+      - Incident Analysis: architecture/incidents/quota-burn-2026-12-25.md
   - Engineering:
       - Development Method: engineering/development.md
       - Testing Strategy: engineering/testing.md
