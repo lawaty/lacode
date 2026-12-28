@@ -2,17 +2,23 @@ import { actionSignature, type ActionObservation, type ActionSignature } from ".
 export type ActionRecurrencePolicy = { identicalActionThreshold: number; cycleRepeatThreshold: number; maxHistory: number; cyclePeriods: readonly number[] }
 export const DEFAULT_ACTION_RECURRENCE_POLICY: ActionRecurrencePolicy = { identicalActionThreshold: 6, cycleRepeatThreshold: 3, maxHistory: 24, cyclePeriods: [2,3] }
 export type ActionRecurrence = { kind: "identical-action" | "action-cycle"; period: number; repetitions: number; signature: ActionSignature[] }
-
 const key = (s: ActionSignature) => JSON.stringify(s)
+
 export class ActionRecurrenceDetector {
   private history = new Map<string, ActionSignature[]>()
   private calls = new Map<string, Set<string>>()
-  constructor(private policy = DEFAULT_ACTION_RECURRENCE_POLICY) {\n    if (policy.identicalActionThreshold < 2 || policy.cycleRepeatThreshold < 2 || policy.maxHistory < 3 || policy.cyclePeriods.some(p => p < 2 || p > 3)) throw new Error("Invalid action recurrence policy")\n  }
+  constructor(private policy = DEFAULT_ACTION_RECURRENCE_POLICY) {
+    if (policy.identicalActionThreshold < 2 || policy.cycleRepeatThreshold < 2 || policy.maxHistory < 3 || policy.cyclePeriods.some(p => p < 2 || p > 3)) {
+      throw new Error("Invalid action recurrence policy")
+    }
+  }
   observe(action: ActionObservation): ActionRecurrence | undefined {
     if (!action.completed) return
     const calls = this.calls.get(action.workerId) ?? new Set<string>()
     if (calls.has(action.callId)) return
-    calls.add(action.callId); if (calls.size > this.policy.maxHistory * 16) calls.delete(calls.values().next().value!); this.calls.set(action.workerId,calls)
+    calls.add(action.callId)
+    if (calls.size > this.policy.maxHistory * 16) calls.delete(calls.values().next().value!)
+    this.calls.set(action.workerId,calls)
     const history = this.history.get(action.workerId) ?? []
     history.push(actionSignature(action))
     if (history.length > this.policy.maxHistory) history.shift()
