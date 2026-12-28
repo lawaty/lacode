@@ -18,25 +18,29 @@ export function createCartographerScheduler(options: {
   const snapshots = new Map<string, Record<string, string>>()
   let inFlight = false
 
-  async function schedule(parentSessionId: string) {
-    if (options.enabled === false || inFlight) return { kind: "skipped" as const }
+  async function run(parentSessionId: string, requestedMode?: "initialize" | "update" | "review", focus?: string) {
+    if (inFlight) return { kind: "skipped" as const, reason: "A Cartographer scheduling operation is already in progress." }
     inFlight = true
     try {
-      if (await options.workers.hasActiveCartographer()) return { kind: "skipped" as const, reason: "A Cartographer is already active for this project." }
+      if (await options.workers.hasActiveCartographer()) {
+        return { kind: "skipped" as const, reason: "A Cartographer is already active for this project." }
+      }
       const snapshot = await options.changes.capture()
       const changedFiles = await options.changes.changedFiles(250, snapshot)
       const audit = await auditProjectKnowledge(options.repository)
-      if (!changedFiles.length && audit.ok) return { kind: "skipped" as const, reason: "Project knowledge is current." }
+      if (!requestedMode && !changedFiles.length && audit.ok) {
+        return { kind: "skipped" as const, reason: "Project knowledge is current." }
+      }
       const missingMaps = (await Promise.all([
         ...MAP_SPECS.map(spec => options.repository.readMap(spec.file)),
         options.repository.readMap("vocab.md"),
       ])).some(value => value === undefined)
-      const mode = missingMaps ? "initialize" : changedFiles.length ? "update" : "review"
+      const mode = requestedMode ?? (missingMaps ? "initialize" : changedFiles.length ? "update" : "review")
       const findings = audit.issues.slice(0, 30).map(issue =>
         issue.file + (issue.line ? ":" + issue.line : "") + " [" + issue.kind + "] " + issue.message,
       )
       const result = await options.dispatcher.dispatch({
-        parentSessionId, changedFiles, mode, findings,
+        parentSessionId, changedFiles, mode, findings, ...(focus ? { focus } : {}),
       })
       if ((result.kind === "dispatched" || result.kind === "resumed") && result.taskId) {
         snapshots.set(result.taskId, snapshot)
@@ -45,6 +49,15 @@ export function createCartographerScheduler(options: {
     } finally {
       inFlight = false
     }
+  }
+
+  async function schedule(parentSessionId: string) {
+    if (options.enabled === false) return { kind: "skipped" as const, reason: "Automatic Cartographer updates are disabled." }
+    return run(parentSessionId)
+  }
+
+  async function manual(parentSessionId: string, mode: "initialize" | "update" | "review", focus?: string) {
+    return run(parentSessionId, mode, focus)
   }
 
   async function complete(sessionId: string, status: string) {
@@ -60,5 +73,5 @@ export function createCartographerScheduler(options: {
     return { lifecycle, audit }
   }
 
-  return { schedule, complete }
+  return { schedule, manual, complete }
 }
