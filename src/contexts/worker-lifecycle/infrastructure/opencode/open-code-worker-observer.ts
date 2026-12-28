@@ -380,6 +380,8 @@ export class OpenCodeWorkerObserver {
         if (!current) continue
         if (current.role === "root" && current.status === "running") {
           await this.lifecycle.idle(current.id)
+        } else if (current.role === "delegated" && current.status === "unknown" && current.terminalReason?.includes("Resume start is ambiguous")) {
+          await this.lifecycle.idle(current.id)
         } else if (current.role === "delegated" &&
           current.status !== "stopped" && current.status !== "completed" && current.status !== "failed" && current.status !== "unknown") {
           const pendingChildWork = allWorkers.some(child =>
