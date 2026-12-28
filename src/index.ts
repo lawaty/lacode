@@ -63,11 +63,12 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     })
   }
 
+  const loadAvailability = createOpenCodeModelAvailabilityLoader(client, directory)
   const modelCapacity = await createModelCapacity({
     repository: capacityRepository,
     availability: async () => {
       const capacityState = await capacityRepository.load()
-      return loadOpenCodeModelAvailability(client, directory, capacityState.slots)
+      return loadAvailability(capacityState.slots)
     },
     paidReserve: settings.paidReserve ?? modelSource.paidReserve,
   })
