@@ -13,6 +13,7 @@ export type CapacityClaim = {
   heartbeatAt: number
   processId: string
   lastResort: boolean
+  paidAllowanceCents?: number
 }
 export type PaidSpendWindow = { windowStart: number; cents: number }
 export type PaidSpendEvent = { at: number; cents: number }
