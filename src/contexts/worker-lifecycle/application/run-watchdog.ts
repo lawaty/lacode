@@ -3,6 +3,7 @@ import type { WorkerRepository } from "./ports.ts"
 
 type Lifecycle = {
   stop(workerId: string, reason: string): Promise<{ worker: { id: string }; stopped: boolean; detail?: string }>
+  heartbeat?(workerId: string): Promise<void>
   recordFailure(observation: {
     workerId: string; targetId: string; actualModel: string
     cause: "timeout"; occurredAt: number
@@ -27,6 +28,9 @@ export function createRunWorkerWatchdog(deps: {
       const workers = await deps.workers.list()
       for (const worker of workers) {
         try {
+          if (worker.status === "starting" || worker.status === "running" || worker.status === "handed-off") {
+            await deps.lifecycle.heartbeat?.(worker.id)
+          }
           const decision = evaluateWorker(worker, timestamp, policy)
           if (decision.kind === "healthy") continue
           const reason = decision.kind === "retry-stop"
