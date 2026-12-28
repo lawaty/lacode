@@ -3,12 +3,14 @@ export type WorkerReference = {
   sessionHandle: string
   taskHandle?: string
 }
+export type WorkerRole = "root" | "delegated"
 export type WorkerStatus =
-  | "starting" | "running" | "handed-off" | "stopping"
+  | "idle" | "starting" | "running" | "handed-off" | "stopping"
   | "stopped" | "completed" | "failed" | "unknown"
 export type Worker = {
   id: string
   targetId: string
+  role: WorkerRole
   reference: WorkerReference
   agent: string
   actualModel: string
@@ -25,27 +27,29 @@ export type Worker = {
 export type WorkerTransition = { worker: Worker; previous: WorkerStatus; next: WorkerStatus }
 
 const transitions: Record<WorkerStatus, readonly WorkerStatus[]> = {
+  idle: ["running", "stopping", "stopped", "completed", "failed", "unknown"],
   starting: ["running", "stopping", "stopped", "failed", "unknown"],
   running: ["handed-off", "stopping", "stopped", "completed", "failed", "unknown"],
   "handed-off": ["running", "stopping", "stopped", "completed", "failed", "unknown"],
   stopping: ["stopped", "completed", "failed", "unknown"],
-  stopped: ["starting", "running", "completed", "failed", "unknown"],
+  stopped: ["starting", "running", "idle", "completed", "failed", "unknown"],
   completed: [],
   failed: [],
   unknown: ["starting", "running", "stopping", "stopped", "completed", "failed"],
 }
 
-export function createWorker(input: Omit<Worker, "status" | "createdAt" | "updatedAt" | "lastActivityAt"> & { now: number }): Worker {
+export function createWorker(input: Omit<Worker, "status" | "createdAt" | "updatedAt" | "lastActivityAt" | "role"> & { now: number; role?: WorkerRole }): Worker {
   if (!input.id.trim() || !input.targetId.trim()) throw new Error("Worker and target IDs are required")
   if (!input.reference.runtime.trim() || !input.reference.sessionHandle.trim()) throw new Error("Worker runtime reference is incomplete")
   if (!Number.isFinite(input.now) || input.now < 0) throw new Error("Worker timestamp must be a non-negative finite number")
   return {
     id: input.id,
     targetId: input.targetId,
+    role: input.role ?? "delegated",
     reference: { ...input.reference },
     agent: input.agent,
     actualModel: input.actualModel || "unknown",
-    status: "starting",
+    status: (input.role ?? "delegated") === "root" ? "idle" : "starting",
     createdAt: input.now,
     updatedAt: input.now,
     lastActivityAt: input.now,
