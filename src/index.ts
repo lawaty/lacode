@@ -18,6 +18,7 @@ import { createDispatchCoordinator } from "./contexts/dispatch/application/creat
 import { createWorkerNotificationService } from "./contexts/session-experience/application/create-worker-notification-service.ts"
 import { OpenCodeNotificationRuntime } from "./contexts/session-experience/infrastructure/opencode/open-code-notification-runtime.ts"
 import { createWorkerControlTool } from "./contexts/session-experience/infrastructure/opencode/worker-control-tool.ts"
+import { createWorkerStatusTool } from "./contexts/session-experience/infrastructure/opencode/worker-status-tool.ts"
 import { CARTOGRAPHER_PROMPT } from "./contexts/project-knowledge/infrastructure/opencode/cartographer-prompt.ts"
 import { ProjectChangeTracker } from "./contexts/project-knowledge/infrastructure/project-change-tracker.ts"
 import { createLaCodeContextTool } from "./contexts/project-knowledge/infrastructure/opencode/lacode-context-tool.ts"
@@ -32,6 +33,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     paidReserve?: unknown
     watchdog?: Partial<typeof DEFAULT_WATCHDOG_POLICY>
     cartographer?: { enabled?: boolean }
+    sessionExperience?: { notifications?: boolean; includeWorkerOutput?: boolean; maxOutputCharacters?: number }
   }
   const paths = await client.path.get({ query: { directory } })
   if (paths.error) throw paths.error
@@ -148,6 +150,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
   let cartographerAgentReady = false
   const contextTool = createLaCodeContextTool(dispatchCoordinator, client, directory, () => cartographerAgentReady)
   const workerControlTool = createWorkerControlTool(lifecycle, dispatchCoordinator, client, directory)
+  const workerStatusTool = createWorkerStatusTool(workerRepository)
   const cartographerAgentName = "lacode-context"
   const notifications = createWorkerNotificationService({
     workers: {
@@ -159,6 +162,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
       waitForChild: (workerId, reason) => lifecycle.waitForChild(workerId, reason).then(() => undefined),
     },
     runtime: new OpenCodeNotificationRuntime(client, directory),
+    preferences: { read: async () => settings.sessionExperience ?? {}, write: async () => {} },
     log,
   })
   const observer = new OpenCodeWorkerObserver(
@@ -288,7 +292,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
         }
       cartographerAgentReady = true
     },
-    tool: { lacode_dispatch: dispatchTool, lacode_context: contextTool, lacode_worker_control: workerControlTool },
+    tool: { lacode_dispatch: dispatchTool, lacode_context: contextTool, lacode_worker_control: workerControlTool, lacode_status: workerStatusTool },
     event: async ({ event }) => {
       try {
         await observer.onEvent(event)
@@ -300,7 +304,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
             const audit = await auditProjectKnowledge(knowledgeRepository)
             await log("Cartographer map validation completed", {
               sessionId: event.properties.sessionID,
-              removedProvisionalEntries: lifecycle.removed.reduce((sum, item) => sum + item.lines, 0),
+              removedProvisionalLines: lifecycle.removed.reduce((sum, item) => sum + item.lines, 0),
               issues: audit.issues.length,
               ok: audit.ok,
               ...(audit.issues.length ? { findings: audit.issues.slice(0, 20).map(issue => issue.file + (issue.line ? ":" + issue.line : "") + " [" + issue.kind + "] " + issue.message) } : {}),
