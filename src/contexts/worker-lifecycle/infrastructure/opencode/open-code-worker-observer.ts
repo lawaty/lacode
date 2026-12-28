@@ -24,14 +24,12 @@ function sanitizeFailureMessage(value: string): string {
 }
 
 function failureMessage(error: unknown): string {
-  if (error instanceof Error) return sanitizeFailureMessage(error.message)
   if (error && typeof error === "object") {
-    const value = error as { message?: unknown; data?: { message?: unknown; responseBody?: unknown } }
+    const value = error as { message?: unknown; data?: { message?: unknown; responseBody?: unknown; statusCode?: unknown } }
     const message = typeof value.data?.message === "string" ? value.data.message
       : typeof value.data?.responseBody === "string" ? value.data.responseBody
       : typeof value.message === "string" ? value.message : "OpenCode session failed"
-    const status = typeof (value.data as { statusCode?: unknown } | undefined)?.statusCode === "number"
-      ? (value.data as { statusCode: number }).statusCode : undefined
+    const status = typeof value.data?.statusCode === "number" ? value.data.statusCode : undefined
     return sanitizeFailureMessage(status === undefined ? message : "HTTP " + status + ": " + message)
   }
   return sanitizeFailureMessage(String(error ?? "OpenCode session failed"))
