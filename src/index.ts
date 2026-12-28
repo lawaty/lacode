@@ -173,9 +173,12 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     client, directory, workerRepository, lifecycle, log,
     model => modelCapacity.authoritativeSuccess(model).then(() => undefined),
     (model, cause: FailureCause, reason) => {
+      const detail = reason.toLowerCase()
       const kind: ModelFailureKind | undefined = cause === "rate-limit" ? "rate-limit"
-        : cause === "quota-exhausted" ? "quota"
-        : cause === "provider-error" ? "provider-error"
+        : cause === "quota-exhausted" ? (/daily|per.?day|day limit/.test(detail) ? "daily-quota" : "quota")
+        : cause === "provider-error" ? (/unauthorized|authentication|invalid api key|forbidden/.test(detail) ? "auth"
+          : /model.*not found|unknown model/.test(detail) ? "model-missing"
+          : /context length|context window|too many tokens/.test(detail) ? "context-overflow" : "provider-error")
         : cause === "timeout" ? "timeout"
         : cause === "empty-response" ? "empty-response"
         : cause === "unknown" ? "unknown" : undefined
