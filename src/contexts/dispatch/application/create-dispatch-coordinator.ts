@@ -301,7 +301,12 @@ export async function createDispatchCoordinator(options: {
         createdAt: now(),
         updatedAt: now(),
       }
-      await options.repository.saveAttempt(attempt)
+      try {
+        await options.repository.saveAttempt(attempt)
+      } catch (error) {
+        await options.capacity.release(claim)
+        throw error
+      }
 
       let result: DispatchStartResult
       try {
@@ -320,6 +325,7 @@ export async function createDispatchCoordinator(options: {
         continue
       }
 
+      await options.capacity.release(claim)
       await options.repository.saveAttempt({
         ...attempt,
         status: "rejected",
@@ -327,7 +333,6 @@ export async function createDispatchCoordinator(options: {
         reason: result.reason,
         cause: result.cause,
       })
-      await options.capacity.release(claim)
       failures.push({ model: slot.model, reason: result.reason })
       if (!result.retryable) {
         return { kind: "failed", reason: result.reason, attempts: failures }
