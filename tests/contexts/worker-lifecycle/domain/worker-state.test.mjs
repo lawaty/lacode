@@ -53,3 +53,14 @@ test("root sessions persist as idle between user turns", () => {
   const idle = transitionWorker(running, "idle", 120).worker
   assert.equal(idle.status, "idle")
 })
+
+test("root execution age restarts for each new user turn", () => {
+  const root = createWorker({
+    id: "root-1", targetId: "root-1",
+    reference: { runtime: "opencode", sessionHandle: "root-1" },
+    agent: "primary", actualModel: "provider/model", role: "root", now: 100,
+  })
+  const active = transitionWorker(root, "running", 10_000).worker
+  assert.equal(active.createdAt, 100)
+  assert.equal(active.runStartedAt, 10_000)
+})
