@@ -20,6 +20,7 @@ export function createCartographerScheduler(options: {
 
   async function run(parentSessionId: string, requestedMode?: "initialize" | "update" | "review", focus?: string) {
     if (inFlight) return { kind: "skipped" as const, reason: "A Cartographer scheduling operation is already in progress." }
+    if (snapshots.size > 0) return { kind: "skipped" as const, reason: "The previous Cartographer run is awaiting completion and audit." }
     inFlight = true
     try {
       if (await options.workers.hasActiveCartographer()) {
