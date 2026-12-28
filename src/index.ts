@@ -25,6 +25,7 @@ import { CARTOGRAPHER_AGENT_NAME, createCartographerAgentDefinition } from "./co
 import { ProjectChangeTracker } from "./contexts/project-knowledge/infrastructure/project-change-tracker.ts"
 import { createCartographerScheduler } from "./contexts/project-knowledge/application/create-cartographer-scheduler.ts"
 import { OpenCodeCartographerDispatcher } from "./contexts/project-knowledge/infrastructure/opencode/open-code-cartographer-dispatcher.ts"
+import { OpenCodeCartographerObserver } from "./contexts/project-knowledge/infrastructure/opencode/open-code-cartographer-observer.ts"
 import { createLaCodeContextTool } from "./contexts/project-knowledge/infrastructure/opencode/lacode-context-tool.ts"
 import { FileProjectKnowledgeRepository } from "./contexts/project-knowledge/infrastructure/file-project-knowledge-repository.ts"
 
@@ -233,20 +234,9 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     enabled: settings.cartographer?.enabled !== false,
   })
   const contextTool = createLaCodeContextTool(cartographerScheduler, () => cartographerAgentReady)
-  const completeCartographer = async (sessionId: string) => {
-    const worker = await workerRepository.findBySession(sessionId)
-    if (worker?.role !== "delegated" || worker.agent !== cartographerAgentName) return
-    if (worker.status !== "idle" && worker.status !== "completed" && worker.status !== "stopped" && worker.status !== "failed") return
-    const { lifecycle: knowledgeLifecycle, audit } = await cartographerScheduler.complete(sessionId, worker.status)
-    await log("Cartographer map validation completed", {
-      sessionId,
-      workerStatus: worker.status,
-      removedProvisionalLines: knowledgeLifecycle.removed.reduce((sum, item) => sum + item.lines, 0),
-      issues: audit.issues.length,
-      ok: audit.ok,
-      ...(audit.issues.length ? { findings: audit.issues.slice(0, 20).map(issue => issue.file + (issue.line ? ":" + issue.line : "") + " [" + issue.kind + "] " + issue.message) } : {}),
-    })
-  }
+  const cartographerObserver = new OpenCodeCartographerObserver(
+    workerRepository, cartographerScheduler, cartographerAgentName, () => cartographerAgentReady, log,
+  )
 
   const watchdogTimer = setInterval(() => {
     void watchdog().then(() => observer.notifyAllPending()).catch(error => log("Worker watchdog sweep failed", {
@@ -272,28 +262,9 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     event: async ({ event }) => {
       try {
         await observer.onEvent(event)
-        if (event.type === "session.idle") {
-          const worker = await workerRepository.findBySession(event.properties.sessionID)
-          if (worker?.role === "root" && cartographerAgentReady) {
-            void cartographerScheduler.schedule(event.properties.sessionID).then(result => {
-              if (result.kind !== "skipped") return log("Cartographer scheduling result", {
-                kind: result.kind,
-                ...("taskId" in result && result.taskId ? { taskId: result.taskId } : {}),
-                ...("reason" in result && result.reason ? { reason: result.reason } : {}),
-              })
-            }).catch(error => log("Cartographer scheduling failed", {
-              error: error instanceof Error ? error.message : String(error),
-            }))
-          }
-          await completeCartographer(event.properties.sessionID)
-        }
-        if (event.type === "session.error" && event.properties.sessionID) {
-          await completeCartographer(event.properties.sessionID)
-        } else if (event.type === "session.deleted") {
-          await completeCartographer(event.properties.info.id)
-        }
+        await cartographerObserver.onEvent(event)
       } catch (error) {
-        await log("Worker lifecycle event processing failed", {
+        await log("LaCode runtime event processing failed", {
           eventType: event.type,
           error: error instanceof Error ? error.message : String(error),
         })
