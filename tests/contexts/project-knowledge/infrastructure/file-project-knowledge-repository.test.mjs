@@ -34,3 +34,18 @@ test("rejects citations that escape the project through paths or symlinks", asyn
     await rm(outside, { recursive: true, force: true })
   }
 })
+
+test("refuses a context-map directory that is a symlink outside the project", async () => {
+  const root = await mkdtemp(join(tmpdir(), "lacode-map-link-"))
+  const outside = await mkdtemp(join(tmpdir(), "lacode-map-target-"))
+  try {
+    await mkdir(join(root, ".lacode"), { recursive: true })
+    await symlink(outside, join(root, ".lacode", "context"))
+    const repository = new FileProjectKnowledgeRepository(root)
+    await assert.rejects(() => repository.writeMap("architecture.md", "outside"))
+    await assert.rejects(() => repository.readMap("architecture.md"))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+    await rm(outside, { recursive: true, force: true })
+  }
+})
