@@ -24,7 +24,7 @@ export async function createWorkerLifecycle(options: {
   const recordFailure = createRecordFailure({ policy: failures, workers: options.workers, persistSnapshot })
 
   async function register(input: {
-    id: string; targetId: string; reference: WorkerReference; agent: string; actualModel?: string
+    id: string; targetId: string; reference: WorkerReference; agent: string; actualModel?: string; role?: "root" | "delegated"
   }): Promise<Worker> {
     const existing = await options.workers.findBySession(input.reference.sessionHandle)
     if (existing) return existing
@@ -37,15 +37,45 @@ export async function createWorkerLifecycle(options: {
     const current = await options.workers.find(workerId)
     if (!current) throw new Error(`Unknown worker: ${workerId}`)
     const observed = recordWorkerActivity(current, now(), meaningful)
-    const updated = meaningful && (observed.status === "starting" || observed.status === "stopped" || observed.status === "unknown")
+    const activated = meaningful && (observed.status === "starting" || observed.status === "stopped" || observed.status === "unknown" || observed.status === "idle")
       ? transitionWorker(observed, "running", Math.max(now(), observed.updatedAt)).worker
       : observed
+    const updated = meaningful ? { ...activated, lastFailureCause: undefined } : activated
     await options.workers.save(updated)
     if (meaningful) {
       failures.recordSuccessfulProgress(updated.targetId, updated.actualModel)
       await persistSnapshot()
     }
     return updated
+  }
+
+  async function activate(workerId: string): Promise<Worker> {
+    const current = await options.workers.find(workerId)
+    if (!current) throw new Error(`Unknown worker: ${workerId}`)
+    if (current.status === "running") return current
+    if (current.status !== "starting" && current.status !== "idle" && current.status !== "handed-off") return current
+    const updated = transitionWorker(current, "running", Math.max(now(), current.updatedAt)).worker
+    await options.workers.save(updated)
+    return updated
+  }
+
+  async function idle(workerId: string): Promise<Worker> {
+    const current = await options.workers.find(workerId)
+    if (!current) throw new Error(`Unknown worker: ${workerId}`)
+    if (current.role !== "root" || current.status !== "running") return current
+    const updated = transitionWorker(current, "idle", Math.max(now(), current.updatedAt)).worker
+    await options.workers.save(updated)
+    return updated
+  }
+
+  async function resetActionHistory(workerId: string): Promise<void> {
+    actions.forget(workerId)
+    await persistSnapshot()
+  }
+
+  async function clearFailureStreak(targetId: string): Promise<void> {
+    failures.clear(targetId)
+    await persistSnapshot()
   }
 
   async function setActualModel(workerId: string, model: string): Promise<Worker> {
@@ -107,6 +137,10 @@ export async function createWorkerLifecycle(options: {
   return {
     register,
     progress,
+    activate,
+    idle,
+    resetActionHistory,
+    clearFailureStreak,
     setActualModel,
     transition,
     stop,
