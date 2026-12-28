@@ -156,3 +156,15 @@ test("claim identity cannot be reused by a different owner or worker", async () 
     id: "claim-identity", slotIndex: 1, ownerSession: "parent-a", workerSession: "child-b",
   })).acquired, false)
 })
+
+test("paid spend expires per charge timestamp rather than at a fixed hour boundary", async () => {
+  const state = emptyModelCapacityState()
+  const repository = memoryRepository(state)
+  let timestamp = 0
+  const capacity = await createModelCapacity({ repository, now: () => timestamp })
+  await capacity.recordPaidUsage(100)
+  timestamp = 30 * 60_000
+  await capacity.recordPaidUsage(50)
+  timestamp = 60 * 60_000 + 1
+  assert.equal((await capacity.snapshot()).paidSpend.cents, 50)
+})
