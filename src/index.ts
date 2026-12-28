@@ -15,6 +15,8 @@ import { FileDispatchRepository } from "./contexts/dispatch/infrastructure/file-
 import { OpenCodeDispatchRuntime } from "./contexts/dispatch/infrastructure/opencode/open-code-dispatch-runtime.ts"
 import { createLaCodeDispatchTool } from "./contexts/dispatch/infrastructure/opencode/lacode-dispatch-tool.ts"
 import { createDispatchCoordinator } from "./contexts/dispatch/application/create-dispatch-coordinator.ts"
+import { createWorkerNotificationService } from "./contexts/session-experience/application/create-worker-notification-service.ts"
+import { OpenCodeNotificationRuntime } from "./contexts/session-experience/infrastructure/opencode/open-code-notification-runtime.ts"
 
 const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {}) => {
   const settings = pluginOptions as {
@@ -133,9 +135,22 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     runtime: dispatchRuntime,
   })
   const dispatchTool = createLaCodeDispatchTool(dispatchCoordinator, client, directory)
+  const notifications = createWorkerNotificationService({
+    workers: {
+      list: () => workerRepository.list(),
+      findBySession: sessionId => workerRepository.findBySession(sessionId),
+      markAttempt: workerId => lifecycle.markParentNotificationAttempt(workerId).then(() => undefined),
+      markNotified: workerId => lifecycle.markParentNotified(workerId).then(() => undefined),
+      resumeForChildResult: workerId => lifecycle.resumeForChildResult(workerId).then(() => undefined),
+      waitForChild: (workerId, reason) => lifecycle.waitForChild(workerId, reason).then(() => undefined),
+    },
+    runtime: new OpenCodeNotificationRuntime(client, directory),
+    log,
+  })
   const observer = new OpenCodeWorkerObserver(
     client, directory, workerRepository, lifecycle, log,
     model => modelCapacity.authoritativeSuccess(model).then(() => undefined),
+    notifications,
   )
   const watchdogPolicy = { ...DEFAULT_WATCHDOG_POLICY, ...settings.watchdog }
   const watchdog = createRunWorkerWatchdog({
