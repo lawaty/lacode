@@ -134,7 +134,13 @@ export class OpenCodeWorkerObserver {
       }
       case "session.idle": {
         const worker = await this.find(event.properties.sessionID)
-        if (worker && worker.status !== "stopped" && worker.status !== "completed" && worker.status !== "failed") {
+        if (worker && worker.status === "unknown" && worker.terminalReason?.includes("watchdog abort pending")) {
+          await this.lifecycle.recordFailure({
+            workerId: worker.id, targetId: worker.targetId, actualModel: worker.actualModel,
+            cause: "timeout", occurredAt: Date.now(),
+          })
+          await this.log("Worker became idle after a watchdog abort request; marked stopped with its context retained", { workerId: worker.id })
+        } else if (worker && worker.status !== "stopped" && worker.status !== "completed" && worker.status !== "failed" && worker.status !== "unknown") {
           await this.lifecycle.complete(worker.id)
           await this.log("Worker completed", { workerId: worker.id })
         }
