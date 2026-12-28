@@ -28,7 +28,20 @@ export async function createWorkerLifecycle(options: {
     id: string; targetId: string; reference: WorkerReference; agent: string; actualModel?: string; role?: "root" | "delegated"; capacityClaimId?: string
   }): Promise<Worker> {
     const existing = await options.workers.findBySession(input.reference.sessionHandle)
-    if (existing) return existing
+    if (existing) {
+      const updated = {
+        ...existing,
+        ...(input.capacityClaimId ? { capacityClaimId: input.capacityClaimId } : {}),
+        ...(input.actualModel && input.actualModel !== "unknown" ? { actualModel: input.actualModel } : {}),
+        ...(input.agent && input.agent !== "unknown" ? { agent: input.agent } : {}),
+        updatedAt: Math.max(now(), existing.updatedAt),
+      }
+      if (updated.capacityClaimId !== existing.capacityClaimId || updated.actualModel !== existing.actualModel || updated.agent !== existing.agent) {
+        await options.workers.save(updated)
+        return updated
+      }
+      return existing
+    }
     const worker = createWorker({ ...input, actualModel: input.actualModel ?? "unknown", now: now() })
     await options.workers.create(worker)
     return worker
