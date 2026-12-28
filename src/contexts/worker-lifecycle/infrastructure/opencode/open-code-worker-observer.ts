@@ -325,7 +325,7 @@ export class OpenCodeWorkerObserver {
           const pendingChildWork = children.some(child =>
             child.targetId === worker.reference.sessionHandle &&
             (
-              child.status === "starting" || child.status === "running" || child.status === "handed-off" || child.status === "waiting" || child.status === "stopping" || child.status === "unknown" ||
+              child.status === "starting" || child.status === "running" || child.status === "handed-off" || child.status === "waiting" || child.status === "stopping" || child.status === "unknown" || child.status === "stopping" || child.status === "unknown" ||
               (child.handoff?.notifyOnCompletion && child.parentNotifiedAt === undefined &&
                 (child.status === "idle" || child.status === "completed" || child.status === "stopped" || child.status === "failed"))
             ),
@@ -424,7 +424,7 @@ export class OpenCodeWorkerObserver {
           const pendingChildWork = allWorkers.some(child =>
             child.targetId === current.reference.sessionHandle &&
             (
-              child.status === "starting" || child.status === "running" || child.status === "handed-off" || child.status === "waiting" ||
+              child.status === "starting" || child.status === "running" || child.status === "handed-off" || child.status === "waiting" || child.status === "stopping" || child.status === "unknown" ||
               (child.handoff?.notifyOnCompletion && child.parentNotifiedAt === undefined &&
                 (child.status === "idle" || child.status === "completed" || child.status === "stopped" || child.status === "failed"))
             ),
