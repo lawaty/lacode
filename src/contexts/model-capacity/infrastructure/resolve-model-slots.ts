@@ -37,21 +37,38 @@ export async function resolveModelSlots(options: {
     const parsed = await readSource(path)
     return { ...parsed, origin: path }
   }
+
   const directory = options.configDirectory ?? join(homedir(), ".config", "lacode")
+  const problems: string[] = []
   const textFile = join(directory, "pool.txt")
   if (await exists(textFile)) {
-    const parsed = await readSource(textFile)
-    return { ...parsed, origin: textFile }
+    try {
+      const parsed = await readSource(textFile)
+      if (parsed.slots.length) return { ...parsed, origin: textFile }
+      problems.push(...parsed.problems)
+    } catch (error) {
+      problems.push(textFile + ": " + (error instanceof Error ? error.message : String(error)))
+    }
   }
+
   const jsonFile = join(directory, "pool.json")
   if (await exists(jsonFile)) {
-    const parsed = await readSource(jsonFile)
-    const raw = JSON.parse(await readFile(jsonFile, "utf8")) as Record<string, unknown>
-    return { ...parsed, origin: jsonFile, paidReserve: raw.paidReserve }
+    try {
+      const parsed = await readSource(jsonFile)
+      const raw = JSON.parse(await readFile(jsonFile, "utf8")) as Record<string, unknown>
+      if (parsed.slots.length) return { ...parsed, origin: jsonFile, paidReserve: raw.paidReserve }
+      problems.push(...parsed.problems)
+    } catch (error) {
+      problems.push(jsonFile + ": " + (error instanceof Error ? error.message : String(error)))
+    }
   }
+
   return {
     slots: [],
-    problems: [`No model pool configured. Add ${textFile} or ${jsonFile}; model dispatch will remain disabled until then.`],
+    problems: [
+      ...problems,
+      "No usable model pool was found. Add " + textFile + " or " + jsonFile + "; model dispatch remains disabled until then.",
+    ],
     origin: "not configured",
   }
 }
