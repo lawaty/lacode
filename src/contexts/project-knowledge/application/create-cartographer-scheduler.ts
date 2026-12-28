@@ -15,7 +15,7 @@ export function createCartographerScheduler(options: {
   workers: CartographerWorkerPort
   enabled?: boolean
 }) {
-  const snapshots = new Map<string, Record<string, string>>()
+  const snapshots = new Map<string, { snapshot: Record<string, string>; processedFiles: string[] }>()
   let inFlight = false
   let manualSequence = 0
 
@@ -28,7 +28,8 @@ export function createCartographerScheduler(options: {
         return { kind: "skipped" as const, reason: "A Cartographer is already active for this project." }
       }
       const snapshot = await options.changes.capture()
-      const changedFiles = await options.changes.changedFiles(250, snapshot)
+      const allChangedFiles = await options.changes.changedFiles(40_000, snapshot)
+      const changedFiles = allChangedFiles.slice(0, 250)
       const audit = await auditProjectKnowledge(options.repository)
       if (!requestedMode && !changedFiles.length && audit.ok) {
         return { kind: "skipped" as const, reason: "Project knowledge is current." }
@@ -47,7 +48,7 @@ export function createCartographerScheduler(options: {
         ...(attemptKey ? { attemptKey } : {}),
       })
       if ((result.kind === "dispatched" || result.kind === "resumed") && result.taskId) {
-        snapshots.set(result.taskId, snapshot)
+        snapshots.set(result.taskId, { snapshot, processedFiles: changedFiles })
       }
       return result
     } finally {
@@ -68,9 +69,9 @@ export function createCartographerScheduler(options: {
   async function complete(sessionId: string, status: string) {
     const lifecycle = await maintainProjectKnowledge(options.repository)
     const audit = await auditProjectKnowledge(options.repository)
-    const snapshot = snapshots.get(sessionId)
-    if (audit.ok && snapshot && (status === "idle" || status === "completed")) {
-      await options.changes.markSnapshot(snapshot)
+    const pending = snapshots.get(sessionId)
+    if (audit.ok && pending && (status === "idle" || status === "completed")) {
+      await options.changes.markSnapshot(pending.snapshot, pending.processedFiles)
     }
     if (status === "idle" || status === "completed" || status === "stopped" || status === "failed") {
       snapshots.delete(sessionId)
