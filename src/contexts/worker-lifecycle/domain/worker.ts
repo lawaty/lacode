@@ -62,6 +62,7 @@ export function transitionWorker(worker: Worker, next: WorkerStatus, now: number
     updatedAt: now,
     lastActivityAt: now,
     ...(reason ? { terminalReason: reason } : next === "running" || next === "starting" ? { terminalReason: undefined } : {}),
+    ...(next === "running" ? { lastFailureCause: undefined } : {}),
   }
   return { worker: updated, previous: worker.status, next }
 }
