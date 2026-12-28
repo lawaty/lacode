@@ -65,7 +65,10 @@ export function watchModelSlots(options: {
   void mkdir(directory, { recursive: true }).then(() => {
     if (closed) return
     watcher = watch(directory, { persistent: false, encoding: "utf8" }, (_event, filename) => {
-      if (!filename || !watchedName || filename === watchedName || filename === "pool.txt" || filename === "pool.json") schedule()
+      const relevant = watchedName
+        ? filename === watchedName
+        : filename === "pool.txt" || filename === "pool.json"
+      if (!filename || relevant) schedule()
     })
     watcher.on("error", report)
   }).catch(report)
