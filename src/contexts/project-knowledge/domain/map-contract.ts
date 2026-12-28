@@ -142,7 +142,8 @@ export function expireProvisionalEntries(file: string, text: string, now: number
   const remove = new Set<number>()
   for (const entry of entries) {
     if (entry.marker !== "provisional" || !entry.verified || !entry.pointer || !canResolve(entry.pointer, entry.section)) continue
-    if (now - Date.parse(entry.verified + "T00:00:00Z") <= spec.provisionalDays * DAY) continue
+    const verifiedAt = Date.parse(entry.verified + "T00:00:00Z")
+    if (!Number.isFinite(verifiedAt) || now - verifiedAt <= spec.provisionalDays * DAY) continue
     for (let line = entry.startLine; line < entry.endLine; line++) remove.add(line)
   }
   if (!remove.size) return { text, removed: 0 }
