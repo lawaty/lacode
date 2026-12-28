@@ -218,6 +218,7 @@ export async function createModelCapacity(options: {
         chargedCents = cost ?? (claim.paidAllowanceCents ?? paidPolicy.centsPerSlotPerHour)
         const timestamp = now()
         state.paidSpendEvents ??= []
+        state.paidSpendEvents = state.paidSpendEvents.filter(event => event.at > timestamp - 60 * 60_000 && event.at <= timestamp)
         state.paidSpendEvents.push({ at: timestamp, cents: chargedCents })
         state.paidSpend = currentPaidSpend(state, timestamp)
       }
