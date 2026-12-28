@@ -34,6 +34,12 @@ export function createWorkerControlTool(
       })
       if (!allowed) return "<worker_error>Worker control was denied by the session permission policy.</worker_error>"
       if (args.action === "pause") {
+        if (worker.status === "idle" || worker.status === "waiting" || worker.status === "stopped") {
+          return "<worker_paused task_id=\"" + args.task_id + "\">The worker is already not executing (" + worker.status + "). Its session context is preserved.</worker_paused>"
+        }
+        if (worker.status === "completed" || worker.status === "failed") {
+          return "<worker_terminal task_id=\"" + args.task_id + "\">This worker is already terminal (" + worker.status + ").</worker_terminal>"
+        }
         const result = await lifecycle.stop(worker.id, args.reason?.trim() || "Paused by the owning agent")
         return result.stopped
           ? "<worker_paused task_id=\"" + args.task_id + "\">The same worker session was stopped and its context is preserved. Do not start replacement work unless the user decides to.</worker_paused>"
