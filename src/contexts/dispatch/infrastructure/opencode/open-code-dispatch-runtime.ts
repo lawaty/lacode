@@ -89,6 +89,14 @@ function confirmedClientRejection(error: unknown): boolean {
   const status = errorDetails(error).status
   return status !== undefined && status >= 400 && status < 500
 }
+function retryableModelFailure(error: unknown): boolean {
+  const detail = errorDetails(error)
+  const message = detail.message.toLowerCase()
+  if (detail.status === 401 || detail.status === 404 || detail.status === 422 || detail.status === 429) return true
+  if (detail.status === 403) return false
+  if (detail.status === 400) return /model|quota|context|token|rate.?limit/.test(message)
+  return /quota|billing|insufficient credits|model.*not found|rate.?limit|context window/.test(message)
+}
 
 export class OpenCodeDispatchRuntime implements DispatchRuntime {
   private readonly api: Api
@@ -168,7 +176,7 @@ export class OpenCodeDispatchRuntime implements DispatchRuntime {
         }).catch(() => ({ data: false }))
         if (abort.data) {
           const failure = classify(result.error)
-          return { kind: "rejected", reason: errorDetails(result.error).message, cause: failure.modelCause }
+          return { kind: "rejected", reason: errorDetails(result.error).message, cause: failure.modelCause, retryable: retryableModelFailure(result.error) }
         }
         return { kind: "ambiguous", reason: errorDetails(result.error).message }
       }
@@ -191,7 +199,7 @@ export class OpenCodeDispatchRuntime implements DispatchRuntime {
         }).catch(() => ({ data: false }))
         if (abort.data) {
           const failure = classify(result.error)
-          return { kind: "rejected", reason: errorDetails(result.error).message, cause: failure.modelCause }
+          return { kind: "rejected", reason: errorDetails(result.error).message, cause: failure.modelCause, retryable: retryableModelFailure(result.error) }
         }
       }
       return { kind: "ambiguous", reason: errorDetails(result.error).message }
@@ -214,9 +222,9 @@ export class OpenCodeDispatchRuntime implements DispatchRuntime {
       const detail = errorDetails(error)
       const failure = classify(error)
       if (confirmedClientRejection(error) || /unknown subagent|maximum subagent depth/.test(detail.message.toLowerCase())) {
-        return { kind: "rejected", reason: detail.message, cause: failure.modelCause }
+        return { kind: "rejected", reason: detail.message, cause: failure.modelCause, retryable: false }
       }
-      return { kind: "rejected", reason: detail.message, cause: "provider-error" }
+      return { kind: "rejected", reason: detail.message, cause: "provider-error", retryable: false }
     }
     const variant = await this.parentVariant(input.request)
     const model = modelRef(input.slot.model)
@@ -299,10 +307,10 @@ export class OpenCodeDispatchRuntime implements DispatchRuntime {
     if (session.error || !session.data) {
       const error = session.error ?? new Error("Worker session no longer exists")
       const failure = classify(error)
-      return { kind: "rejected", reason: errorDetails(error).message, cause: failure.modelCause }
+      return { kind: "rejected", reason: errorDetails(error).message, cause: failure.modelCause, retryable: retryableModelFailure(error) }
     }
     if (session.data.parentID !== input.worker.targetId) {
-      return { kind: "rejected", reason: "The task_id does not belong to this parent session.", cause: "provider-error" }
+      return { kind: "rejected", reason: "The task_id does not belong to this parent session.", cause: "provider-error", retryable: false }
     }
     return this.sendPrompt({
       sessionHandle: input.worker.reference.sessionHandle,
