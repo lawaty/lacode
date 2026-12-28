@@ -6,9 +6,9 @@ Revisit a decision when evidence demonstrates a material problem; avoid abstract
 
 OpenCode is the supported runtime. Project knowledge formats remain runtime-agnostic.
 
-## D-002 — Modular monolith
+## D-002 — Feature-first modular monolith
 
-One plugin/package with bounded contexts, use cases, contracts, and infrastructure adapters.
+One plugin/package organized by bounded context. Each feature owns its domain, application use cases and ports, and infrastructure/delivery adapters. The root entry point is a composition root only. Do not create global technical-layer directories or empty template folders.
 
 ## D-003 — Model-first, TDD development
 
