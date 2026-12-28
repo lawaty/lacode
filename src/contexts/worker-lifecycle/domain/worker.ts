@@ -21,6 +21,7 @@ export type Worker = {
   lastProgressAt?: number
   terminalReason?: string
   capacityClaimId?: string
+  activeToolCalls: string[]
   lastFailureCause?: string
   stopAttempts?: number
   stopRequestedAt?: number
@@ -51,6 +52,7 @@ export function createWorker(input: Omit<Worker, "status" | "createdAt" | "updat
     agent: input.agent,
     actualModel: input.actualModel || "unknown",
     status: (input.role ?? "delegated") === "root" ? "idle" : "starting",
+    activeToolCalls: [],
     createdAt: input.now,
     updatedAt: input.now,
     lastActivityAt: input.now,
