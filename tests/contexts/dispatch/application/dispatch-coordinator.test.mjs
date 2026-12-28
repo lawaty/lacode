@@ -49,6 +49,13 @@ function harness({ candidates = [slot(1, "p/a"), slot(2, "q/b")], starts = [], r
       calls.push(["actual-model", model])
       return updated
     },
+    transition: async (id, status, reason) => {
+      const worker = [...workersBySession.values()].find(item => item.id === id)
+      const updated = { ...worker, status, terminalReason: reason }
+      workersBySession.set(updated.reference.sessionHandle, updated)
+      calls.push(["transition", status])
+      return updated
+    },
     recordFailure: async input => calls.push(["worker-failure", input.cause]),
   }
   let startIndex = 0
