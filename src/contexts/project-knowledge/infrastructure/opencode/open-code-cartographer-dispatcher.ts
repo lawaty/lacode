@@ -18,6 +18,7 @@ export class OpenCodeCartographerDispatcher implements CartographerDispatchPort 
     changedFiles: string[]
     mode: "initialize" | "update" | "review"
     findings: string[]
+    focus?: string
   }) {
     const session = await this.client.session.get({
       path: { id: input.parentSessionId }, query: { directory: this.directory },
@@ -44,6 +45,7 @@ export class OpenCodeCartographerDispatcher implements CartographerDispatchPort 
         "Maintain the six-file project navigation map under .lacode/context/ using the Cartographer instructions.",
         "Mode: " + input.mode,
         ...(input.findings.length ? ["Current map findings:", ...input.findings.map(item => "- " + item)] : []),
+        ...(input.focus ? ["Requested focus:", input.focus] : []),
         "Files changed since the last successful map run:",
         ...input.changedFiles.map(file => "- " + file),
         "Inspect only relevant files and immediate neighbors. Do not modify source or project documentation.",
