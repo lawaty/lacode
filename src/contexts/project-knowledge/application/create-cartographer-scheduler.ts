@@ -1,0 +1,64 @@
+import { MAP_SPECS } from "../domain/map-contract.ts"
+import { auditProjectKnowledge } from "./audit-project-knowledge.ts"
+import { maintainProjectKnowledge } from "./maintain-project-knowledge.ts"
+import type {
+  CartographerDispatchPort,
+  CartographerWorkerPort,
+  ProjectChangePort,
+  ProjectKnowledgeRepository,
+} from "./ports.ts"
+
+export function createCartographerScheduler(options: {
+  repository: ProjectKnowledgeRepository
+  changes: ProjectChangePort
+  dispatcher: CartographerDispatchPort
+  workers: CartographerWorkerPort
+  enabled?: boolean
+}) {
+  const snapshots = new Map<string, Record<string, string>>()
+  let inFlight = false
+
+  async function schedule(parentSessionId: string) {
+    if (options.enabled === false || inFlight) return { kind: "skipped" as const }
+    inFlight = true
+    try {
+      if (await options.workers.hasActiveCartographer()) return { kind: "skipped" as const, reason: "A Cartographer is already active for this project." }
+      const snapshot = await options.changes.capture()
+      const changedFiles = await options.changes.changedFiles(250, snapshot)
+      const audit = await auditProjectKnowledge(options.repository)
+      if (!changedFiles.length && audit.ok) return { kind: "skipped" as const, reason: "Project knowledge is current." }
+      const missingMaps = (await Promise.all([
+        ...MAP_SPECS.map(spec => options.repository.readMap(spec.file)),
+        options.repository.readMap("vocab.md"),
+      ])).some(value => value === undefined)
+      const mode = missingMaps ? "initialize" : changedFiles.length ? "update" : "review"
+      const findings = audit.issues.slice(0, 30).map(issue =>
+        issue.file + (issue.line ? ":" + issue.line : "") + " [" + issue.kind + "] " + issue.message,
+      )
+      const result = await options.dispatcher.dispatch({
+        parentSessionId, changedFiles, mode, findings,
+      })
+      if ((result.kind === "dispatched" || result.kind === "resumed") && result.taskId) {
+        snapshots.set(result.taskId, snapshot)
+      }
+      return result
+    } finally {
+      inFlight = false
+    }
+  }
+
+  async function complete(sessionId: string, status: string) {
+    const lifecycle = await maintainProjectKnowledge(options.repository)
+    const audit = await auditProjectKnowledge(options.repository)
+    const snapshot = snapshots.get(sessionId)
+    if (audit.ok && snapshot && (status === "idle" || status === "completed")) {
+      await options.changes.markSnapshot(snapshot)
+    }
+    if (status === "idle" || status === "completed" || status === "stopped" || status === "failed") {
+      snapshots.delete(sessionId)
+    }
+    return { lifecycle, audit }
+  }
+
+  return { schedule, complete }
+}
