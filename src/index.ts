@@ -250,9 +250,16 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     event: async ({ event }) => {
       try {
         await observer.onEvent(event)
+      } catch (error) {
+        await log("Worker Lifecycle event processing failed", {
+          eventType: event.type,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      }
+      try {
         await cartographerObserver.onEvent(event)
       } catch (error) {
-        await log("LaCode runtime event processing failed", {
+        await log("Project Knowledge event processing failed", {
           eventType: event.type,
           error: error instanceof Error ? error.message : String(error),
         })
