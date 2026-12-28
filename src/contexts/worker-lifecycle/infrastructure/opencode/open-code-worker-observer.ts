@@ -426,11 +426,11 @@ export class OpenCodeWorkerObserver {
             (
               child.status === "starting" || child.status === "running" || child.status === "handed-off" || child.status === "waiting" ||
               (child.handoff?.notifyOnCompletion && child.parentNotifiedAt === undefined &&
-                (child.status === "completed" || child.status === "stopped" || child.status === "failed"))
+                (child.status === "idle" || child.status === "completed" || child.status === "stopped" || child.status === "failed"))
             ),
           )
           if (pendingChildWork) await this.lifecycle.waitForChild(current.id)
-          else await this.lifecycle.complete(current.id)
+          else await this.lifecycle.idle(current.id)
         }
       }
       if (worker.role === "delegated") await this.notifyPending(worker.targetId)
