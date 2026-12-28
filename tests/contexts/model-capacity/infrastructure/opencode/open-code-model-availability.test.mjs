@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { loadOpenCodeModelAvailability } from "../../../../../src/contexts/model-capacity/infrastructure/opencode/open-code-model-availability.ts"
+import { createOpenCodeModelAvailabilityLoader, loadOpenCodeModelAvailability } from "../../../../../src/contexts/model-capacity/infrastructure/opencode/open-code-model-availability.ts"
 import { parseSlots } from "../../../../../src/contexts/model-capacity/domain/slot.ts"
 
 test("uses OpenCode connected providers and exact model catalog entries", async () => {
@@ -27,4 +27,21 @@ test("fails open when OpenCode cannot provide authoritative availability", async
     provider: { list: async () => ({ error: new Error("not ready") }) },
   }, "/project")
   assert.deepEqual(availability, {})
+})
+
+test("a transient provider API failure does not erase the last authoritative availability", async () => {
+  let fail = false
+  const client = {
+    provider: {
+      list: async () => fail
+        ? ({ error: new Error("temporarily unavailable") })
+        : ({ data: { connected: ["provider"], all: [{ id: "provider", models: { model: {} } }] } }),
+    },
+  }
+  const loader = createOpenCodeModelAvailabilityLoader(client, "/project")
+  const first = await loader()
+  assert.equal(first.connectedProviders.has("provider"), true)
+  fail = true
+  const second = await loader()
+  assert.equal(second.connectedProviders.has("provider"), true)
 })
