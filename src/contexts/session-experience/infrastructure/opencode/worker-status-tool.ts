@@ -20,7 +20,7 @@ export function createWorkerStatusTool(repository: WorkerRepository) {
       return timeline.map(event => {
         const worker = visible.find(item => item.id === event.workerId)!
         return [
-          worker.status.toUpperCase() + " — " + worker.handoff?.description,
+          worker.status.toUpperCase() + " — " + (worker.handoff?.description ?? "Native Task child"),
           "task_id: " + worker.reference.sessionHandle,
           "agent: " + worker.agent,
           "model: " + worker.actualModel,
