@@ -61,3 +61,20 @@ test("does not expire provisional entries with malformed verification dates", ()
   assert.equal(result.removed, 0)
   assert.match(result.text, /Keep for manual review/)
 })
+
+test("reports archive claims and verbatim source restatements", () => {
+  const archive = validateMap({
+    file: "decisions.md",
+    text: "# Decisions\n\nThis map is the only copy of the system.\n" + valid,
+    now: Date.parse("2026-12-21T00:00:00Z"),
+    resolve: () => ({ exists: true, sectionFound: true, text: "Dispatch" }),
+  })
+  assert.ok(archive.some(issue => issue.kind === "archive"))
+  const repeated = validateMap({
+    file: "decisions.md",
+    text: "# Decisions\n\n- [binding] The application layer coordinates runtime adapter execution with policy decisions. — See `src/index.ts` (verified 2026-12-20)",
+    now: Date.parse("2026-12-21T00:00:00Z"),
+    resolve: () => ({ exists: true, text: "The application layer coordinates runtime adapter execution with policy decisions and records results." }),
+  })
+  assert.ok(repeated.some(issue => issue.kind === "restatement"))
+})
