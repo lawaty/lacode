@@ -1,0 +1,231 @@
+import type { ModelFailureKind } from "../../model-capacity/domain/quota.ts"
+import type { ModelSlot } from "../../model-capacity/domain/slot.ts"
+import type { Worker } from "../../worker-lifecycle/domain/worker.ts"
+import type { DispatchCapacity, DispatchRepository, DispatchRuntime, DispatchWorkerLifecycle } from "./ports.ts"
+import type { DispatchAttemptRecord, DispatchRequest, DispatchResult, DispatchStartResult, WorkerReceipt } from "../domain/dispatch.ts"
+
+export async function createDispatchCoordinator(options: {
+  repository: DispatchRepository
+  capacity: DispatchCapacity
+  workers: DispatchWorkerLifecycle
+  runtime: DispatchRuntime
+  now?: () => number
+}) {
+  const now = options.now ?? Date.now
+
+  function claimId(requestId: string, slotIndex: number) {
+    return `lacode:${requestId}:${slotIndex}`
+  }
+
+  function receipt(worker: Worker, slotIndex: number, claim: string, background: boolean, output?: string): WorkerReceipt {
+    return {
+      workerId: worker.id,
+      taskId: worker.reference.sessionHandle,
+      model: worker.actualModel,
+      slotIndex,
+      claimId: claim,
+      status: worker.status === "completed" ? "completed" : worker.status === "running" ? "running" : "pending",
+      background,
+      ...(output === undefined ? {} : { output }),
+    }
+  }
+
+  async function attachStarted(
+    request: DispatchRequest,
+    slot: ModelSlot,
+    attempt: DispatchAttemptRecord,
+    result: Extract<DispatchStartResult, { kind: "started" }>,
+    claim: string,
+  ): Promise<DispatchResult> {
+    try {
+      const restored = await options.capacity.restoreClaim({
+        id: claim,
+        slotIndex: slot.index,
+        ownerSession: request.parentSessionId,
+        workerSession: result.reference.sessionHandle,
+      })
+      if (!restored.acquired) return { kind: "unresolved", attemptId: attempt.id, reason: restored.reason ?? "Unable to restore active capacity claim." }
+      await options.capacity.bindWorkerSession(claim, result.reference.sessionHandle)
+      let worker = await options.workers.register({
+        id: `opencode:${result.reference.sessionHandle}`,
+        targetId: request.parentSessionId,
+        reference: result.reference,
+        agent: request.subagentType,
+        actualModel: result.actualModel,
+        role: "delegated",
+        capacityClaimId: claim,
+        capacitySlotIndex: slot.index,
+      })
+      if (result.meaningfulProgress && worker.status !== "completed" && worker.status !== "failed") {
+        worker = await options.workers.progress(worker.id, true)
+      }
+      await options.repository.saveAttempt({
+        ...attempt,
+        status: "started",
+        updatedAt: now(),
+        sessionHandle: result.reference.sessionHandle,
+        taskHandle: result.reference.taskHandle ?? result.reference.sessionHandle,
+        workerId: worker.id,
+      })
+      return { kind: "dispatched", receipt: receipt(worker, slot.index, claim, request.background, result.output) }
+    } catch (error) {
+      return {
+        kind: "unresolved",
+        attemptId: attempt.id,
+        reason: `Worker started but handoff reconciliation failed: ${error instanceof Error ? error.message : String(error)}`,
+      }
+    }
+  }
+
+  async function reconcileExisting(
+    request: DispatchRequest,
+    slot: ModelSlot,
+    attempt: DispatchAttemptRecord,
+  ): Promise<"continue" | DispatchResult> {
+    const reconciled = await options.runtime.reconcile(attempt)
+    if (reconciled.kind === "unknown") {
+      return { kind: "unresolved", attemptId: attempt.id, reason: reconciled.reason }
+    }
+    const claim = claimId(request.id, slot.index)
+    if (reconciled.kind === "started") {
+      return attachStarted(request, slot, attempt, reconciled, claim)
+    }
+    await options.capacity.release(claim)
+    await options.repository.saveAttempt({
+      ...attempt,
+      status: "rejected",
+      updatedAt: now(),
+      reason: reconciled.reason,
+      ...(reconciled.cause ? { cause: reconciled.cause } : {}),
+    })
+    if (reconciled.cause) {
+      await options.capacity.recordFailure({ model: slot.model, kind: reconciled.cause, reason: reconciled.reason })
+    }
+    return "continue"
+  }
+
+  async function resume(request: DispatchRequest): Promise<DispatchResult> {
+    const worker = await options.workers.findBySession(request.taskId!)
+    if (!worker) return { kind: "failed", reason: `No LaCode worker is registered for task_id ${request.taskId}`, attempts: [] }
+    let reference
+    try {
+      reference = await options.workers.resumeReference(worker.id)
+    } catch (error) {
+      return { kind: "failed", reason: error instanceof Error ? error.message : String(error), attempts: [] }
+    }
+    const result = await options.runtime.resume({ request, worker })
+    if (result.kind === "rejected") {
+      if (worker.capacityClaimId) await options.capacity.release(worker.capacityClaimId)
+      await options.capacity.recordFailure({ model: worker.actualModel, kind: result.cause, reason: result.reason, retryAfterMs: result.retryAfterMs })
+      return { kind: "failed", reason: result.reason, attempts: [{ model: worker.actualModel, reason: result.reason }] }
+    }
+    if (result.kind === "ambiguous") {
+      return { kind: "unresolved", attemptId: worker.id, reason: result.reason }
+    }
+    const resumed = await options.workers.markResumed(worker.id)
+    return { kind: "resumed", receipt: receipt(resumed, worker.capacitySlotIndex ?? 0, worker.capacityClaimId ?? "", request.background, result.output) }
+  }
+
+  async function dispatch(request: DispatchRequest): Promise<DispatchResult> {
+    if (!request.id.trim() || !request.parentSessionId.trim() || !request.subagentType.trim()) {
+      return { kind: "failed", reason: "Dispatch request is missing its identity, parent session, or agent.", attempts: [] }
+    }
+    if (request.taskId) return resume(request)
+
+    const attempted = new Set<number>()
+    const failures: Array<{ model: string; reason: string }> = []
+    const maxAttempts = 64
+    while (attempted.size < maxAttempts) {
+      const candidateSet = await options.capacity.candidates({
+        neededContext: request.neededContext,
+        preferProvider: request.preferProvider,
+      })
+      const slot = candidateSet.candidates.find(candidate => !attempted.has(candidate.index))
+      if (!slot) {
+        return {
+          kind: "failed",
+          reason: candidateSet.reason ?? (failures.length ? "Every routable model candidate failed before worker handoff." : "No model capacity is currently available."),
+          attempts: failures,
+        }
+      }
+      attempted.add(slot.index)
+      const attemptId = `${request.id}:${slot.index}`
+      const existing = await options.repository.findAttempt(attemptId)
+      if (existing) {
+        if (existing.status === "started" && existing.sessionHandle) {
+          const worker = await options.workers.findBySession(existing.sessionHandle)
+          if (worker) return { kind: "dispatched", receipt: receipt(worker, slot.index, claimId(request.id, slot.index), request.background) }
+        }
+        if (existing.status === "starting" || existing.status === "ambiguous") {
+          const result = await reconcileExisting(request, slot, existing)
+          if (result !== "continue") return result
+          failures.push({ model: slot.model, reason: existing.reason ?? "Start was reconciled as not started." })
+          continue
+        }
+        if (existing.status === "rejected") {
+          failures.push({ model: slot.model, reason: existing.reason ?? "Previous attempt was rejected." })
+          continue
+        }
+      }
+
+      const claim = claimId(request.id, slot.index)
+      const acquired = await options.capacity.claim({
+        id: claim,
+        slotIndex: slot.index,
+        ownerSession: request.parentSessionId,
+      })
+      if (!acquired.acquired) {
+        failures.push({ model: slot.model, reason: acquired.reason ?? "Capacity claim was not acquired." })
+        continue
+      }
+
+      const attempt: DispatchAttemptRecord = {
+        id: attemptId,
+        requestId: request.id,
+        parentSessionId: request.parentSessionId,
+        slotIndex: slot.index,
+        model: slot.model,
+        status: "starting",
+        createdAt: now(),
+        updatedAt: now(),
+      }
+      await options.repository.saveAttempt(attempt)
+
+      let result: DispatchStartResult
+      try {
+        result = await options.runtime.start({ request, slot, attemptId })
+      } catch (error) {
+        result = { kind: "ambiguous", reason: error instanceof Error ? error.message : String(error) }
+      }
+
+      if (result.kind === "started") return attachStarted(request, slot, attempt, result, claim)
+      if (result.kind === "ambiguous") {
+        const ambiguous = { ...attempt, status: "ambiguous" as const, updatedAt: now(), reason: result.reason }
+        await options.repository.saveAttempt(ambiguous)
+        const reconciled = await reconcileExisting(request, slot, ambiguous)
+        if (reconciled !== "continue") return reconciled
+        failures.push({ model: slot.model, reason: result.reason })
+        continue
+      }
+
+      await options.repository.saveAttempt({
+        ...attempt,
+        status: "rejected",
+        updatedAt: now(),
+        reason: result.reason,
+        cause: result.cause,
+      })
+      await options.capacity.release(claim)
+      await options.capacity.recordFailure({
+        model: slot.model,
+        kind: result.cause as ModelFailureKind,
+        reason: result.reason,
+        retryAfterMs: result.retryAfterMs,
+      })
+      failures.push({ model: slot.model, reason: result.reason })
+    }
+    return { kind: "failed", reason: "Dispatch exhausted its bounded candidate set.", attempts: failures }
+  }
+
+  return { dispatch }
+}
