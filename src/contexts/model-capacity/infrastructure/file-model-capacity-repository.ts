@@ -40,7 +40,7 @@ export class FileModelCapacityRepository implements ModelCapacityRepository {
   private async read(): Promise<ModelCapacityState> {
     try {
       const state = JSON.parse(await readFile(this.path, "utf8")) as ModelCapacityState
-      if (state.version !== 1 || !Array.isArray(state.slots) || !Array.isArray(state.claims) || !state.quota || !state.paidSpend) {
+      if ((state.version !== 1 && state.version !== 2) || !Array.isArray(state.slots) || !Array.isArray(state.claims) || !state.quota || !state.paidSpend) {
         throw new Error("Unsupported or corrupt model-capacity state")
       }
       if (!Array.isArray(state.paidSpendEvents)) {
@@ -49,6 +49,7 @@ export class FileModelCapacityRepository implements ModelCapacityRepository {
           : []
       }
       state.paidUsage ??= {}
+      state.version = 2
       state.quota.cooldowns ??= {}
       state.quota.strikes ??= {}
       state.quota.quarantined ??= []
