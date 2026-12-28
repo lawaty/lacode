@@ -5,9 +5,10 @@ import { projectWorkerTimeline } from "../../domain/timeline.ts"
 
 export function createWorkerStatusTool(repository: WorkerRepository) {
   return tool({
-    description: "Show the current LaCode worker timeline for this parent session, including task IDs needed for pause or resume.",
+    description: "Show the latest LaCode worker timeline for this parent session, including task IDs needed for pause or resume.",
     args: {
       include_terminal: z.boolean().default(true),
+      limit: z.number().int().min(1).max(100).default(25).describe("Maximum number of recent workers to show."),
     },
     execute: async (args, ctx) => {
       const workers = (await repository.list()).filter(worker => worker.targetId === ctx.sessionID && worker.role === "delegated")
@@ -15,7 +16,7 @@ export function createWorkerStatusTool(repository: WorkerRepository) {
         worker.status !== "completed" && worker.status !== "failed" && worker.status !== "stopped",
       )
       if (!visible.length) return "No LaCode workers are registered for this session."
-      const timeline = projectWorkerTimeline(visible)
+      const timeline = projectWorkerTimeline(visible).slice(-args.limit)
       return timeline.map(event => {
         const worker = visible.find(item => item.id === event.workerId)!
         return [
