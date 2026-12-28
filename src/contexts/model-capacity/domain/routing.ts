@@ -3,7 +3,6 @@ import type { ModelSlot } from "./slot.ts"
 export type ModelCooldown = { model: string; until: number; strikes: number; reason: string; lastFailureAt: number }
 export type ModelAvailability = {
   connectedProviders?: ReadonlySet<string>
-  credentialedProviders?: ReadonlySet<string>
   catalog?: ReadonlyMap<string, string>
   quarantined?: ReadonlySet<string>
 }
@@ -17,8 +16,7 @@ export const slotCeiling = (slot: ModelSlot) => slot.ceiling ?? slot.weight
 export function providerReady(model: string, availability: ModelAvailability): boolean {
   const provider = providerOf(model)
   if (!availability.connectedProviders) return true
-  if (!availability.connectedProviders.has(provider)) return false
-  return provider === "opencode" || availability.credentialedProviders?.has(provider) === true
+  return availability.connectedProviders.has(provider)
 }
 
 export function modelAvailable(slot: ModelSlot, snapshot: CapacitySnapshot, availability: ModelAvailability, now: number): boolean {
