@@ -7,6 +7,8 @@ Implemented capabilities:
 - Completion notifications delivered to parent sessions with transcript markers and retry reconciliation.
 - Bounded preferences for notification enablement and output inclusion/size.
 - Explicit `lacode_worker_control` pause/resume tool. Resume routes through Dispatch and continues the same task/session reference.
+- `lacode_status` tool exposes the parent session's worker timeline and resumable task IDs.
+- Plugin option `sessionExperience` controls notification enablement and bounded worker-output inclusion.
 
 Start with:
 - `domain/timeline.ts` and `domain/preferences.ts`.
