@@ -195,7 +195,9 @@ export async function createDispatchCoordinator(options: {
         reconciliation = { kind: "unknown" as const, reason: error instanceof Error ? error.message : String(error) }
       }
       if (reconciliation.kind === "unknown") {
-        await options.workers.transition(worker.id, "unknown", "Resume start is ambiguous: " + reconciliation.reason)
+        if (worker.status !== "unknown") {
+          await options.workers.transition(worker.id, "unknown", "Resume start is ambiguous: " + reconciliation.reason)
+        }
         return { kind: "unresolved", attemptId: attempt.id, reason: reconciliation.reason }
       }
       if (reconciliation.kind === "not-started") {
