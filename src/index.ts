@@ -8,6 +8,7 @@ import { DEFAULT_WATCHDOG_POLICY } from "./contexts/worker-lifecycle/domain/watc
 import { FileModelCapacityRepository } from "./contexts/model-capacity/infrastructure/file-model-capacity-repository.ts"
 import { resolveModelSlots } from "./contexts/model-capacity/infrastructure/resolve-model-slots.ts"
 import { loadOpenCodeModelAvailability } from "./contexts/model-capacity/infrastructure/opencode/open-code-model-availability.ts"
+import { watchModelSlots } from "./contexts/model-capacity/infrastructure/watch-model-slots.ts"
 import { createModelCapacity } from "./contexts/model-capacity/application/create-model-capacity.ts"
 import { assistantUsage } from "./contexts/model-capacity/domain/paid-reserve.ts"
 import { FileDispatchRepository } from "./contexts/dispatch/infrastructure/file-dispatch-repository.ts"
@@ -70,6 +71,19 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     const saved = await modelCapacity.snapshot()
     if (!saved.slots.length) await log("No model slots are configured; dispatch remains unavailable until a pool is configured.")
   }
+
+  const modelWatcher = watchModelSlots({
+    models: settings.models,
+    modelsFile: settings.modelsFile,
+    apply: async source => {
+      await modelCapacity.replaceSlots(source.slots)
+      await modelCapacity.updatePaidReserve(settings.paidReserve ?? source.paidReserve)
+      await log("Reloaded model pool configuration", { origin: source.origin, slots: source.slots.length })
+    },
+    onError: error => log("Model pool reload deferred or rejected", {
+      error: error instanceof Error ? error.message : String(error),
+    }),
+  })
 
   const runtime = new OpenCodeWorkerRuntime(client, directory)
   const lifecycle = await createWorkerLifecycle({
@@ -175,7 +189,10 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
         })
       }
     },
-    dispose: async () => clearInterval(watchdogTimer),
+    dispose: async () => {
+      clearInterval(watchdogTimer)
+      modelWatcher.close()
+    },
   }
 }
 
