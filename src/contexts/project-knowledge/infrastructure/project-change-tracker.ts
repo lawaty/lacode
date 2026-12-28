@@ -55,7 +55,7 @@ export class ProjectChangeTracker {
   async changedFiles(limit = 250, captured?: ProjectSnapshot): Promise<string[]> {
     const current = captured ?? await this.capture()
     let previous: ProjectSnapshot = {}
-    try { previous = JSON.parse(await readFile(this.statePath, "utf8")) as Snapshot } catch { /* first scan */ }
+    try { previous = JSON.parse(await readFile(this.statePath, "utf8")) as ProjectSnapshot } catch { /* first scan */ }
     const changed = Object.keys(current).filter(path => previous[path] !== current[path])
     const removed = Object.keys(previous).filter(path => current[path] === undefined)
     return [...changed, ...removed].sort().slice(0, limit)
