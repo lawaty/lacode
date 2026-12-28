@@ -25,7 +25,9 @@ export function modelAvailable(slot: ModelSlot, snapshot: CapacitySnapshot, avai
   const cooldown = snapshot.cooldowns.get(slot.model)
   if (cooldown && cooldown.until > now) return false
   const status = availability.catalog?.get(slot.model)
-  return status === undefined || status === "unknown" || status === "active"
+  // OpenCode also labels preview models alpha/beta; those remain valid choices.
+  // Only explicit absence or deprecation should exclude a configured slot.
+  return status !== "missing" && status !== "deprecated"
 }
 
 export function routingSlots(
