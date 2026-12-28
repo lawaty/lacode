@@ -39,7 +39,7 @@ export async function createWorkerLifecycle(options: {
   })
 
   async function register(input: {
-    id: string; targetId: string; reference: WorkerReference; agent: string; actualModel?: string; role?: "root" | "delegated"; capacityClaimId?: string; capacitySlotIndex?: number; handoff?: WorkerHandoff
+    id: string; targetId: string; reference: WorkerReference; agent: string; actualModel?: string; role?: "root" | "delegated"; capacityClaimId?: string; capacitySlotIndex?: number; capacityModel?: string; handoff?: WorkerHandoff
   }): Promise<Worker> {
     const existing = await options.workers.findBySession(input.reference.sessionHandle)
     if (existing) {
@@ -47,12 +47,13 @@ export async function createWorkerLifecycle(options: {
         ...existing,
         ...(input.capacityClaimId ? { capacityClaimId: input.capacityClaimId } : {}),
         ...(input.capacitySlotIndex !== undefined ? { capacitySlotIndex: input.capacitySlotIndex } : {}),
+        ...(input.capacityModel ? { capacityModel: input.capacityModel } : {}),
         ...(input.handoff ? { handoff: input.handoff, parentNotifiedAt: undefined } : {}),
         ...(input.actualModel && input.actualModel !== "unknown" ? { actualModel: input.actualModel } : {}),
         ...(input.agent && input.agent !== "unknown" ? { agent: input.agent } : {}),
         updatedAt: Math.max(now(), existing.updatedAt),
       }
-      if (updated.capacityClaimId !== existing.capacityClaimId || updated.capacitySlotIndex !== existing.capacitySlotIndex || updated.handoff !== existing.handoff || updated.actualModel !== existing.actualModel || updated.agent !== existing.agent) {
+      if (updated.capacityClaimId !== existing.capacityClaimId || updated.capacitySlotIndex !== existing.capacitySlotIndex || updated.capacityModel !== existing.capacityModel || updated.handoff !== existing.handoff || updated.actualModel !== existing.actualModel || updated.agent !== existing.agent) {
         await options.workers.save(updated)
         return updated
       }
