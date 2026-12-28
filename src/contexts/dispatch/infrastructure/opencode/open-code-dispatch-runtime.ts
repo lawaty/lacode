@@ -247,7 +247,7 @@ export class OpenCodeDispatchRuntime implements DispatchRuntime {
     if (created.error || !created.data) {
       if (created.error && confirmedClientRejection(created.error)) {
         const failure = classify(created.error)
-        return { kind: "rejected", reason: errorDetails(created.error).message, cause: failure.modelCause }
+        return { kind: "rejected", reason: errorDetails(created.error).message, cause: failure.modelCause, retryable: retryableModelFailure(created.error) }
       }
       return { kind: "ambiguous", reason: errorDetails(created.error ?? "OpenCode did not return a created session").message }
     }
