@@ -14,7 +14,7 @@ export type FailureDecision = {
   consecutiveFailures: number
   reason?: string
 }
-type FailureStreak = {
+export type FailureStreak = {
   targetId: string
   actualModel: string
   cause: FailureCause
@@ -64,6 +64,6 @@ export class FailureRecurrencePolicy {
   }
   restore(snapshot: FailurePolicySnapshot) {
     if (snapshot.version !== 1 || !Array.isArray(snapshot.streaks)) throw new Error("Unsupported failure-policy snapshot")
-    this.streaks = new Map(snapshot.streaks.map(streak => [streak.targetId, { ...streak }]))
+    this.streaks = new Map(snapshot.streaks.map(streak => [streak.targetId, { ...streak }] as const))
   }
 }
