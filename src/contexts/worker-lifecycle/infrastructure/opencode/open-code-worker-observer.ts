@@ -39,6 +39,94 @@ export class OpenCodeWorkerObserver {
     return this.repository.findBySession(sessionID)
   }
 
+  private notificationsInFlight = new Set<string>()
+
+  async notifyPending(parentSessionId: string, parentKnownIdle = false): Promise<void> {
+    if (this.notificationsInFlight.has(parentSessionId)) return
+    this.notificationsInFlight.add(parentSessionId)
+    try {
+      if (!parentKnownIdle) {
+        const status = await this.client.session.status({ query: { directory: this.directory } })
+        if (status.error) return
+        if (status.data?.[parentSessionId]?.type === "busy") return
+      }
+      const all = await this.repository.list()
+      const pending = all.filter(worker =>
+        worker.targetId === parentSessionId &&
+        worker.handoff?.notifyOnCompletion &&
+        worker.parentNotifiedAt === undefined &&
+        (worker.status === "completed" || worker.status === "stopped" || worker.status === "failed"),
+      )
+      if (!pending.length) return
+
+      const parentWorker = await this.find(parentSessionId)
+      if (parentWorker?.role === "delegated" && parentWorker.status === "waiting") {
+        try {
+          await this.lifecycle.resumeForChildResult(parentWorker.id)
+        } catch (error) {
+          await this.log("Parent worker is waiting for child output but capacity could not be restored", {
+            workerId: parentWorker.id,
+            error: error instanceof Error ? error.message : String(error),
+          })
+          return
+        }
+      }
+
+      const sections: string[] = []
+      for (const worker of pending) {
+        let output = ""
+        try {
+          const messages = await this.client.session.messages({
+            path: { id: worker.reference.sessionHandle },
+            query: { directory: this.directory },
+          })
+          const lastAssistant = [...(messages.data ?? [])].reverse().find(message => message.info.role === "assistant")
+          output = lastAssistant?.parts
+            .filter(part => part.type === "text" && part.text)
+            .map(part => part.text)
+            .join("\n") ?? ""
+        } catch {
+          // Terminal reason is still useful when the session history is unavailable.
+        }
+        sections.push([
+          "Delegated worker " + worker.status + ": " + worker.handoff!.description,
+          "task_id: " + worker.reference.sessionHandle,
+          "model: " + worker.actualModel,
+          worker.terminalReason ? "reason: " + worker.terminalReason : "",
+          output ? "worker output:\n" + output.slice(0, 16_000) : "",
+        ].filter(Boolean).join("\n"))
+      }
+      const parentAgent = pending[0]!.handoff!.parentAgent
+      const parentVariant = pending[0]!.handoff!.parentVariant
+      const api = this.client as unknown as {
+        session: { promptAsync(input: unknown): Promise<{ error?: unknown }> }
+      }
+      const delivered = await api.session.promptAsync({
+        path: { id: parentSessionId },
+        query: { directory: this.directory },
+        body: {
+          agent: parentAgent,
+          ...(parentVariant ? { variant: parentVariant } : {}),
+          parts: [{ type: "text", text: "LaCode delegated work update. Review the result and decide what to do next.\n\n" + sections.join("\n\n---\n\n") }],
+        },
+      })
+      if (delivered.error) {
+        await this.log("Unable to deliver delegated worker results to the parent session", {
+          parentSessionId,
+          error: String(delivered.error),
+        })
+        return
+      }
+      for (const worker of pending) await this.lifecycle.markParentNotified(worker.id)
+      await this.log("Delivered completed delegated work to its parent session", {
+        parentSessionId,
+        workerIds: pending.map(worker => worker.id),
+      })
+    } finally {
+      this.notificationsInFlight.delete(parentSessionId)
+    }
+  }
+
   private async register(info: SessionInfo): Promise<Worker | undefined> {
     return this.lifecycle.register({
       id: this.workerId(info.id),
