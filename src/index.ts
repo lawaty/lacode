@@ -176,7 +176,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
       const detail = reason.toLowerCase()
       const kind: ModelFailureKind | undefined = cause === "rate-limit" ? "rate-limit"
         : cause === "quota-exhausted" ? (/daily|per.?day|day limit/.test(detail) ? "daily-quota" : "quota")
-        : cause === "provider-error" ? (/unauthorized|authentication|invalid api key|forbidden/.test(detail) ? "auth"
+        : cause === "provider-error" ? (/http 401|http 403|unauthorized|authentication|invalid api key|forbidden/.test(detail) ? "auth"
           : /model.*not found|unknown model/.test(detail) ? "model-missing"
           : /context length|context window|too many tokens/.test(detail) ? "context-overflow" : "provider-error")
         : cause === "timeout" ? "timeout"
