@@ -27,6 +27,7 @@ nav:
   - Engineering:
       - Development Method: engineering/development.md
       - Testing Strategy: engineering/testing.md
+      - Configuration: engineering/configuration.md
   - Capabilities:
       - Retained Capabilities: capabilities/retained-capabilities.md
 
