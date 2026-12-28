@@ -22,6 +22,7 @@ export type Worker = {
   lastProgressAt?: number
   terminalReason?: string
   capacityClaimId?: string
+  capacitySlotIndex?: number
   activeToolCalls: string[]
   lastFailureCause?: string
   stopAttempts?: number
