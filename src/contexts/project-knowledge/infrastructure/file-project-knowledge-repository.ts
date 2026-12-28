@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { mkdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises"
+import { lstat, mkdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { MAP_SPECS, VOCAB_FILE, VOCAB_TEMPLATE } from "../domain/map-contract.ts"
 import type { ProjectKnowledgeRepository, SourceReference } from "../application/ports.ts"
@@ -55,8 +55,15 @@ export class FileProjectKnowledgeRepository implements ProjectKnowledgeRepositor
     if (!this.allowed.has(file)) throw new Error("Cartographer may only read its six owned map files")
     const directory = await this.safeMapDirectory(false)
     if (!directory) return
-    try { return await readFile(join(directory, file), "utf8") }
-    catch (error) { if ((error as { code?: string }).code === "ENOENT") return undefined; throw error }
+    const target = join(directory, file)
+    try {
+      const info = await lstat(target)
+      if (info.isSymbolicLink() || !info.isFile()) throw new Error("Cartographer map entries must be regular files")
+      return await readFile(target, "utf8")
+    } catch (error) {
+      if ((error as { code?: string }).code === "ENOENT") return undefined
+      throw error
+    }
   }
 
   async writeMap(file: string, content: string): Promise<void> {
