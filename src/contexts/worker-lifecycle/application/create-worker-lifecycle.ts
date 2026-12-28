@@ -15,6 +15,7 @@ export async function createWorkerLifecycle(options: {
   capacityHeartbeat?: (claimId: string, timestamp: number) => Promise<boolean>
   capacityRelease?: (claimId: string) => Promise<boolean>
   capacityReacquire?: (worker: Worker) => Promise<boolean>
+  capacityRestore?: (worker: Worker) => Promise<boolean>
 }) {
   const now = options.now ?? Date.now
   const actions = new ActionRecurrenceDetector(options.actionPolicy)
@@ -209,6 +210,27 @@ export async function createWorkerLifecycle(options: {
     return updated
   }
 
+  async function waitForChild(workerId: string, reason = "Waiting for delegated child work"): Promise<Worker> {
+    const current = await options.workers.find(workerId)
+    if (!current) throw new Error(`Unknown worker: ${workerId}`)
+    if (current.status === "waiting") return current
+    const updated = transitionWorker(current, "waiting", Math.max(now(), current.updatedAt), reason).worker
+    await options.workers.save(updated)
+    await releaseWorkerCapacity(workerId)
+    return updated
+  }
+
+  async function resumeForChildResult(workerId: string): Promise<Worker> {
+    const current = await options.workers.find(workerId)
+    if (!current) throw new Error(`Unknown worker: ${workerId}`)
+    if (current.status !== "waiting") return current
+    if (current.capacityClaimId && current.capacitySlotIndex !== undefined) {
+      const restored = await options.capacityRestore?.(current)
+      if (!restored) throw new Error("Unable to restore the parent worker's model-capacity claim for child-result delivery")
+    }
+    return transition(workerId, "running", "Resumed to process a delegated child result")
+  }
+
   async function markParentNotified(workerId: string): Promise<Worker> {
     const current = await options.workers.find(workerId)
     if (!current) throw new Error(`Unknown worker: ${workerId}`)
@@ -238,6 +260,8 @@ export async function createWorkerLifecycle(options: {
     resumeReference,
     markResumed,
     markParentNotified,
+    waitForChild,
+    resumeForChildResult,
     findBySession: (sessionHandle: string) => options.workers.findBySession(sessionHandle),
     find: (workerId: string) => options.workers.find(workerId),
     complete: (workerId: string) => terminal(workerId, "completed"),
