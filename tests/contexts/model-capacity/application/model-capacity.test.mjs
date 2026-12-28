@@ -140,3 +140,19 @@ test("weighted slot ceilings are enforced while another candidate has open capac
   const overflow = await capacity.claim({ id: "claim-a-overflow", slotIndex: 1, ownerSession: "parent" })
   assert.equal(overflow.acquired, true)
 })
+
+test("claim identity cannot be reused by a different owner or worker", async () => {
+  const state = emptyModelCapacityState()
+  state.slots = parseSlots({ slots: [{ model: "provider/a" }] }).slots
+  const repository = memoryRepository(state)
+  const capacity = await createModelCapacity({ repository, now: () => 100 })
+  assert.equal((await capacity.claim({
+    id: "claim-identity", slotIndex: 1, ownerSession: "parent-a", workerSession: "child-a",
+  })).acquired, true)
+  assert.equal((await capacity.claim({
+    id: "claim-identity", slotIndex: 1, ownerSession: "parent-b", workerSession: "child-a",
+  })).acquired, false)
+  assert.equal((await capacity.claim({
+    id: "claim-identity", slotIndex: 1, ownerSession: "parent-a", workerSession: "child-b",
+  })).acquired, false)
+})
