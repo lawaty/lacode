@@ -44,7 +44,7 @@ test("recording a failure persists cause and a resumable stopped state", async (
       reference: { runtime: "opencode", sessionHandle: "child-1" },
       agent: "coder", actualModel: "provider/model", now: 100,
     })
-    await repository.create(worker)
+    await repository.create({ ...worker, activeToolCalls: ["call-1"] })
     await repository.recordFailure({
       workerId: worker.id, targetId: worker.targetId, actualModel: worker.actualModel,
       cause: "quota-exhausted", occurredAt: 110,
@@ -52,6 +52,7 @@ test("recording a failure persists cause and a resumable stopped state", async (
     const saved = await repository.find(worker.id)
     assert.equal(saved?.status, "stopped")
     assert.equal(saved?.lastFailureCause, "quota-exhausted")
+    assert.deepEqual(saved?.activeToolCalls, [])
     assert.equal(saved?.reference.sessionHandle, "child-1")
   } finally {
     await rm(directory, { recursive: true, force: true })
