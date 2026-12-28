@@ -298,9 +298,20 @@ export class OpenCodeWorkerObserver {
       const status = (statuses as Record<string, { type: string }>)[session.id]
       if (status?.type === "busy") {
         const current = await this.repository.find(worker.id)
-        if (current?.role === "delegated" && (current.status === "waiting" || current.status === "idle")) {
-          await this.lifecycle.resumeForChildResult(worker.id)
-        } else await this.lifecycle.activate(worker.id)
+        try {
+          if (current?.role === "delegated" && (current.status === "waiting" || current.status === "idle")) {
+            await this.lifecycle.resumeForChildResult(worker.id, true)
+          } else {
+            await this.lifecycle.activate(worker.id)
+          }
+        } catch (error) {
+          const reason = "Hydration found a busy session whose lifecycle/capacity state could not be safely restored: " +
+            (error instanceof Error ? error.message : String(error))
+          await this.lifecycle.stop(worker.id, reason)
+          await this.log("Stopped a busy worker that could not be safely reconciled during hydration", {
+            workerId: worker.id, reason,
+          })
+        }
       }
     }
 
