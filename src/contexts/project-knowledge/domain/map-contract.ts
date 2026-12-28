@@ -28,7 +28,7 @@ export type MapEntry = {
 export type KnowledgeIssue = {
   file: string
   line?: number
-  kind: "missing" | "budget" | "schema" | "dangling" | "stale" | "charter" | "duplicate"
+  kind: "missing" | "budget" | "schema" | "dangling" | "stale" | "charter" | "duplicate" | "archive" | "restatement"
   message: string
 }
 const ENTRY = /^[-*+]\s+\[(binding|provisional|disputed)\]\s+(.*)$/i
@@ -84,6 +84,12 @@ export function validateMap(input: {
   if (nonBlank > spec.budget) add("budget", `${nonBlank} non-blank lines exceeds ${spec.budget}`)
   if (entries.length < spec.minEntries) add("charter", `Expected at least ${spec.minEntries} useful entries for: ${spec.charter}`)
   if (entries.length && !entries.some(entry => entry.marker === "binding")) add("charter", "At least one binding constraint is required")
+  if (/^\\s*(?:#{1,6}\\s*)?(?:\\*\\*)?(?:Context|Decision|Consequences|Alternatives|Status|Trade-?offs|Rationale)(?:\\*\\*)?\\s*(?::|$)/im.test(input.text)) {
+    add("schema", "Decision-record narrative is not allowed; record only the operative constraint")
+  }
+  if (/\\b(?:archive of record|this (?:is|file is|map is) the only (?:copy|record)|exists only (?:in|here)|survives only here)\\b/i.test(input.text)) {
+    add("archive", "The derived map must never claim to be the only copy or archive of record")
+  }
   const starts = new Set(entries.map(entry => entry.startLine))
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i] ?? ""
