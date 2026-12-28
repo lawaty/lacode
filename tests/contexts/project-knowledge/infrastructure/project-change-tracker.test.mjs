@@ -45,3 +45,25 @@ test("committing a pre-run snapshot preserves changes made while Cartographer is
     await rm(state, { recursive: true, force: true })
   }
 })
+
+test("partial Cartographer acknowledgement leaves unprocessed additions and deletions pending", async () => {
+  const root = await mkdtemp(join(tmpdir(), "lacode-project-partial-"))
+  const state = await mkdtemp(join(tmpdir(), "lacode-project-partial-state-"))
+  try {
+    await writeFile(join(root, "keep.ts"), "old")
+    await writeFile(join(root, "remove.ts"), "old")
+    const tracker = new ProjectChangeTracker(root, state)
+    await tracker.markCurrent()
+    await writeFile(join(root, "keep.ts"), "new")
+    await writeFile(join(root, "add.ts"), "new")
+    await rm(join(root, "remove.ts"))
+    const snapshot = await tracker.capture()
+    await tracker.markSnapshot(snapshot, ["keep.ts"])
+    assert.deepEqual(await tracker.changedFiles(), ["add.ts", "remove.ts"])
+    await tracker.markSnapshot(snapshot, ["add.ts", "remove.ts"])
+    assert.deepEqual(await tracker.changedFiles(), [])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+    await rm(state, { recursive: true, force: true })
+  }
+})
