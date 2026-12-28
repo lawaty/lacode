@@ -254,6 +254,9 @@ export class OpenCodeWorkerObserver {
         const worker = await this.find(event.properties.sessionID)
         if (worker?.role === "root" && worker.status === "running") {
           await this.lifecycle.idle(worker.id)
+        } else if (worker?.role === "delegated" && worker.status === "unknown" && worker.terminalReason?.includes("Resume start is ambiguous")) {
+          await this.lifecycle.idle(worker.id)
+          await this.log("Ambiguous resume reconciled to an idle, resumable session", { workerId: worker.id })
         } else if (worker && worker.status === "unknown" && worker.terminalReason?.includes("abort pending")) {
           if (worker.terminalReason.includes("watchdog")) {
             await this.lifecycle.recordFailure({
