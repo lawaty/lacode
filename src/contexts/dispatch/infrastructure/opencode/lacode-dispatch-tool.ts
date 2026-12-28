@@ -20,7 +20,7 @@ export function createLaCodeDispatchTool(coordinator: Coordinator, client: Clien
       prompt: z.string().min(1).describe("The complete task instructions for the worker."),
       context: z.number().int().positive().optional().describe("Approximate context requirement in tokens."),
       provider: z.string().optional().describe("Optional provider preference."),
-      task_id: z.string().optional().describe("Resume an existing LaCode or native Task child session without creating new work."),
+      task_id: z.string().optional().describe("Resume an existing LaCode-managed worker using its task_id. Native Task children must be resumed with OpenCode's native task tool."),
       background: z.boolean().default(true).describe("Run asynchronously and return a worker receipt; set false to wait for the result."),
     },
     execute: async (args, ctx) => {
