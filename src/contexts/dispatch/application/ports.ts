@@ -1,6 +1,6 @@
 import type { ModelSlot } from "../../model-capacity/domain/slot.ts"
 import type { CapacityClaim } from "../../model-capacity/domain/state.ts"
-import type { Worker, WorkerReference } from "../../worker-lifecycle/domain/worker.ts"
+import type { Worker, WorkerReference, WorkerHandoff } from "../../worker-lifecycle/domain/worker.ts"
 import type {
   DispatchAttemptRecord,
   DispatchReconciliation,
@@ -28,7 +28,7 @@ export interface DispatchCapacity {
 export interface DispatchWorkerLifecycle {
   register(input: {
     id: string; targetId: string; reference: WorkerReference; agent: string; actualModel: string
-    role: "delegated"; capacityClaimId: string; capacitySlotIndex: number
+    role: "delegated"; capacityClaimId: string; capacitySlotIndex: number; handoff?: WorkerHandoff
   }): Promise<Worker>
   findBySession(sessionHandle: string): Promise<Worker | undefined>
   resumeReference(workerId: string): Promise<WorkerReference>
