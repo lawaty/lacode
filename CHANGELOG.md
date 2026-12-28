@@ -2,22 +2,25 @@
 
 ## 4.0.0-alpha.1 — greenfield foundation
 
-LaCode 4 begins a documented greenfield rebuild. The previous implementation is retained in the git tag
-`legacy/pre-redesign-2026-12-26` as behavioral reference, not as the active architecture.
+LaCode 4 is a documented greenfield rebuild. The previous implementation remains available in the
+`legacy/pre-redesign-2026-12-26` tag as behavioral reference, not as the active architecture.
 
 ### Added
 
-- Domain-first modular-monolith composition root.
-- Initial Worker Lifecycle domain model, action recurrence detector, and failure recurrence breaker.
-- Application ports for worker persistence and runtime stop control.
-- Application use cases for action observation and attributed failure recording.
-- Focused domain regression tests.
+- Feature-first modular monolith: each bounded context owns its domain, application, ports, and infrastructure adapters.
+- Worker Lifecycle with durable state, action/failure recurrence breakers, silent-hang watchdog, stop reconciliation, and same-session resume.
+- Model Capacity with shared quota buckets, provider/catalog availability, weighted claims, cooldowns, standby and paid last-resort admission, measured rolling-hour spend, and live pool reload.
+- Dispatch & Orchestration with the `lacode_dispatch` tool, ordered startup retries, ambiguous-start reconciliation, durable receipts, and same-session resume.
+- Project Knowledge with six bounded Cartographer maps, source-citation validation, provisional expiry, safe project-contained persistence, change snapshots, and a restricted single-writer subagent.
+- Session Experience with parent completion notifications, worker timeline/status, and explicit pause/resume controls.
+- MkDocs product, architecture, design, configuration, and incident documentation.
+- Focused domain, application, infrastructure, and adapter regression tests.
 
 ### Removed
 
-- Legacy monolithic plugin implementation, old entry points, CLI/TUI shims, and implementation-coupled tests from the active source tree.
-- Old package subpath exports and multi-entry build.
+- Legacy monolithic plugin implementation, old entry points, CLI/TUI shims, implementation-coupled tests, and obsolete package exports from the active tree.
+- Global infrastructure and presentation layers; infrastructure now lives inside its owning feature.
 
-### Not yet implemented
+### Deferred
 
-Model Capacity, Dispatch & Orchestration, Project Knowledge/Cartographer, Session Experience, durable lifecycle persistence, and the OpenCode runtime adapter remain planned capabilities. This alpha is a foundation, not a feature-complete replacement.
+YOLO permission preferences, YKB autonomous-primary authority, Review Mode staging, SSH/remote notification transport, transcription, clipboard/image forwarding, shortcuts, and rich TUI/sidebar presentation remain intentionally deferred pending separate contracts and tests.
