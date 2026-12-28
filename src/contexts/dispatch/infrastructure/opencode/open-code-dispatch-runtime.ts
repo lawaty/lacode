@@ -1,5 +1,6 @@
 import type { PluginInput } from "@opencode-ai/plugin"
 import type { ModelSlot } from "../../model-capacity/domain/slot.ts"
+import type { ModelFailureKind } from "../../model-capacity/domain/quota.ts"
 import type { FailureCause } from "../../worker-lifecycle/domain/failure-recurrence.ts"
 import type { Worker } from "../../worker-lifecycle/domain/worker.ts"
 import type { DispatchRuntime } from "../application/ports.ts"
@@ -106,9 +107,15 @@ function errorDetails(error: unknown): { message: string; status?: number } {
   return { message: safeFailureMessage(String(error ?? "OpenCode request failed")) }
 }
 
-function classify(error: unknown): { cause: FailureCause; modelCause: "rate-limit" | "quota" | "provider-error" | "timeout" | "empty-response" | "model-missing" | "auth" | "unavailable" | "context-overflow" | "protocol" | "unknown" } {
+function classify(error: unknown): { cause: FailureCause; modelCause: ModelFailureKind } {
   const detail = errorDetails(error)
   const message = detail.message.toLowerCase()
+  if (/daily|per.?day|day limit/.test(message) && /quota|usage|limit/.test(message)) {
+    return { cause: "quota-exhausted", modelCause: "daily-quota" }
+  }
+  if (detail.status === 503 || /capacity exhausted|server overloaded|temporarily unavailable|server busy/.test(message)) {
+    return { cause: "no-capacity", modelCause: "unavailable" }
+  }
   if (detail.status === 429 || /rate.?limit|too many requests/.test(message)) return { cause: "rate-limit", modelCause: /quota|usage limit/.test(message) ? "quota" : "rate-limit" }
   if (/quota|billing|insufficient credits|usage limit/.test(message)) return { cause: "quota-exhausted", modelCause: "quota" }
   if (/model.*not found|unknown model/.test(message)) return { cause: "provider-error", modelCause: "model-missing" }
