@@ -49,3 +49,19 @@ test("refuses a context-map directory that is a symlink outside the project", as
     await rm(outside, { recursive: true, force: true })
   }
 })
+
+test("rejects symlinked map files even when the map directory itself is safe", async () => {
+  const root = await mkdtemp(join(tmpdir(), "lacode-map-file-link-"))
+  const outside = await mkdtemp(join(tmpdir(), "lacode-map-file-target-"))
+  try {
+    await mkdir(join(root, ".lacode", "context"), { recursive: true })
+    const secret = join(outside, "architecture.md")
+    await writeFile(secret, "private")
+    await symlink(secret, join(root, ".lacode", "context", "architecture.md"))
+    const repository = new FileProjectKnowledgeRepository(root)
+    await assert.rejects(() => repository.readMap("architecture.md"))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+    await rm(outside, { recursive: true, force: true })
+  }
+})
