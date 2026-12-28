@@ -12,6 +12,7 @@ export function createWorkerFailureRecorder(capacity: Capacity) {
       : cause === "provider-error" ? (/http 401|http 403|unauthorized|authentication|invalid api key|forbidden/.test(detail) ? "auth"
         : /model.*not found|unknown model/.test(detail) ? "model-missing"
         : /context length|context window|too many tokens/.test(detail) ? "context-overflow" : "provider-error")
+      : cause === "no-capacity" ? "unavailable"
       : cause === "timeout" ? "timeout"
       : cause === "empty-response" ? "empty-response"
       : cause === "unknown" ? "unknown" : undefined
