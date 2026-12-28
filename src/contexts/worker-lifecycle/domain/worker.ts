@@ -32,6 +32,7 @@ export type Worker = {
   capacitySlotIndex?: number
   handoff?: WorkerHandoff
   parentNotifiedAt?: number
+  parentNotificationAttemptedAt?: number
   activeToolCalls: string[]
   lastFailureCause?: string
   stopAttempts?: number
