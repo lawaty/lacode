@@ -54,6 +54,7 @@ type MessageInfo = {
   providerID?: string
   modelID?: string
   variant?: string
+  time?: { created?: number }
   tokens?: { output?: number }
   error?: unknown
 }
