@@ -41,15 +41,16 @@ export type Worker = {
 export type WorkerTransition = { worker: Worker; previous: WorkerStatus; next: WorkerStatus }
 
 const transitions: Record<WorkerStatus, readonly WorkerStatus[]> = {
-  idle: ["running", "stopping", "stopped", "completed", "failed", "unknown"],
-  starting: ["running", "stopping", "stopped", "failed", "unknown"],
+  idle: ["running", "waiting", "stopping", "stopped", "completed", "failed", "unknown"],
+  starting: ["running", "idle", "waiting", "stopping", "stopped", "failed", "unknown"],
   running: ["idle", "handed-off", "waiting", "stopping", "stopped", "completed", "failed", "unknown"],
-  "handed-off": ["running", "stopping", "stopped", "completed", "failed", "unknown"],
+  "handed-off": ["running", "idle", "waiting", "stopping", "stopped", "completed", "failed", "unknown"],
+  waiting: ["running", "idle", "stopping", "stopped", "completed", "failed", "unknown"],
   stopping: ["stopped", "completed", "failed", "unknown"],
-  stopped: ["starting", "running", "idle", "completed", "failed", "unknown"],
+  stopped: ["starting", "running", "idle", "waiting", "completed", "failed", "unknown"],
   completed: [],
   failed: [],
-  unknown: ["starting", "running", "stopping", "stopped", "completed", "failed"],
+  unknown: ["starting", "running", "idle", "waiting", "stopping", "stopped", "completed", "failed"],
 }
 
 export function createWorker(input: Omit<Worker, "status" | "createdAt" | "updatedAt" | "lastActivityAt" | "role"> & { now: number; role?: WorkerRole }): Worker {
