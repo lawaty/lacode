@@ -129,6 +129,9 @@ export async function createDispatchCoordinator(options: {
   async function resume(request: DispatchRequest): Promise<DispatchResult> {
     const worker = await options.workers.findBySession(request.taskId!)
     if (!worker) return { kind: "failed", reason: `No LaCode worker is registered for task_id ${request.taskId}`, attempts: [] }
+    if (worker.targetId !== request.parentSessionId || worker.agent !== request.subagentType) {
+      return { kind: "failed", reason: "The task_id does not belong to this parent session and subagent.", attempts: [] }
+    }
     let reference
     try {
       reference = await options.workers.resumeReference(worker.id)
