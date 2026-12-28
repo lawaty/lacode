@@ -56,3 +56,18 @@ test("Cartographer does not dispatch concurrent map writers", async () => {
   const result = await scheduler.schedule("parent")
   assert.equal(result.kind, "skipped")
 })
+
+test("manual Cartographer review forces a run and carries its focus", async () => {
+  const dispatched = []
+  const scheduler = createCartographerScheduler({
+    repository: repository(),
+    changes: { capture: async () => ({}), changedFiles: async () => [], markSnapshot: async () => {} },
+    dispatcher: { dispatch: async input => { dispatched.push(input); return { kind: "dispatched", taskId: "manual-child" } } },
+    workers: { hasActiveCartographer: async () => false },
+    enabled: false,
+  })
+  const result = await scheduler.manual("parent", "review", "quota and dispatch boundaries")
+  assert.equal(result.kind, "dispatched")
+  assert.equal(dispatched[0].mode, "review")
+  assert.equal(dispatched[0].focus, "quota and dispatch boundaries")
+})
