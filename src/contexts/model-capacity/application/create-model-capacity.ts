@@ -24,7 +24,9 @@ export async function createModelCapacity(options: {
 
   async function snapshot() {
     return options.repository.transact(async state => {
-      await prune(state, now())
+      const timestamp = now()
+      await prune(state, timestamp)
+      state.paidSpend = currentPaidSpend(state, timestamp)
       return structuredClone(state)
     })
   }
