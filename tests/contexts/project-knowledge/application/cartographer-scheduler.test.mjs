@@ -29,7 +29,7 @@ test("Cartographer scheduling captures a snapshot and advances it only after a v
     changes: {
       capture: async () => snapshot,
       changedFiles: async (_limit, captured) => captured === snapshot ? ["src.ts"] : [],
-      markSnapshot: async value => marked.push(value),
+      markSnapshot: async (value, files) => marked.push({ value, files }),
     },
     dispatcher: {
       dispatch: async input => { dispatched.push(input); return { kind: "dispatched", taskId: "child" } },
@@ -43,7 +43,8 @@ test("Cartographer scheduling captures a snapshot and advances it only after a v
   const completed = await scheduler.complete("child", "idle")
   assert.equal(completed.audit.ok, true)
   assert.equal(marked.length, 1)
-  assert.equal(marked[0], snapshot)
+  assert.equal(marked[0].value, snapshot)
+  assert.deepEqual(marked[0].files, ["src.ts"])
 })
 
 test("Cartographer does not dispatch concurrent map writers", async () => {
