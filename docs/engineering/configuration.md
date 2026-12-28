@@ -28,7 +28,6 @@ provider/paid-model 1 lastResort in:2.5 out:10
 - `# standby` or `[standby]` begins the standby section.
 - `lastResort` marks a paid last-resort slot.
 - `in:` and `out:` are input/output USD prices per million tokens for measured paid usage.
-- `notify:on` or `notify:off` controls slot-level notification metadata.
 
 Standby slots are considered only after ordinary primary capacity is unavailable. Paid last-resort slots are considered only after primary and standby capacity are unavailable.
 
