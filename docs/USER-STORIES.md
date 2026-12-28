@@ -178,8 +178,10 @@ A subagent replays the caller session's assistant history, including the reasoni
 
 **Story ID(s) for tests:** US-51
 **Acceptance criteria:**
-- [ ] Given the caller runs on provider P and the pool has a usable slot on P, When a pooled spawn is routed, Then the chosen slot is on P even when an earlier-declared slot is on another provider.
+- [ ] Given the caller runs on provider P and the pool has a usable slot on P with room under its ceiling, When a pooled spawn is routed, Then the chosen slot is on P even when an earlier-declared slot is on another provider.
+- [ ] Given every slot on P is at its ceiling (or lacks the needed context) while another provider has an open adequate slot, When the spawn is routed, Then the preference yields and the open slot takes the spawn instead of pinning to the saturated slot.
 - [ ] Given the caller runs on P but every slot on P is cooling, When the spawn is routed, Then routing falls back to the normal ordered fill instead of refusing the spawn.
+- [ ] Given a background probe is in flight, When a spawn prefers a TTL-verified slot, Then it picks among trusted slots with the same capacity and context rules and does not overflow the only verified slot while another routable slot has room.
 - [ ] Given the caller's provider cannot be determined, When the spawn is routed, Then routing is identical to the ordinary load-based pick.
 - [ ] Given the pool has no usable slot at all, When the spawn is routed, Then it still refuses with `undefined` regardless of any provider preference.
 - [ ] Given a `reasoning_details`/`provider_metadata` cross-protocol error is observed for a spawn, When it is classified, Then it is filed as `cross-protocol` and the target model is neither struck nor cooled.
@@ -266,7 +268,8 @@ Selection retains current members unless the run proved them hard-dead (gone, cr
 - [ ] Given a retained member, When the refresh finishes, Then a flat `scan-kept` cooling record benches it without entering the strike memory, and a member that answered has any stale bench cleared.
 - [ ] Given a scan-kept bench, When any probe watches the model answer, Then it is re-admitted without waiting out the window.
 - [ ] Given a degraded page, When the refresh runs, Then sick providers only probe last; nothing is skipped or benched because of the page.
-- [ ] Given a degraded retry, When it runs, Then it probes only the current members first and scans fully only when one stops answering.
+- [ ] Given a degraded retry, When it runs, Then it probes only the current members first and scans fully only when one stops answering; if the score file is still inside the reactive TTL, fresh scores are reused instead of a full scan, and once stale a full scan runs.
+- [ ] Given a scan confirms a model hit a rate limit/quota window, When selection runs, Then that model's stale success score is not selected into the pool and it is not offered as a standby, because it is known unusable until the window lapses.
 - [ ] Given cooling slots, When the internal pool status view renders, Then each shows its absolute expiry, plus the structural verdict, last refresh age, and status hint.
 
 ### US-53: Reactive refreshes reuse recent scores instead of re-scanning

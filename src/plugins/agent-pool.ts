@@ -1775,6 +1775,10 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       `pool changed (${reload.origin}): ${reload.slots.map((sl) => `${sl.index}=${sl.model} w${sl.weight}`).join(", ")}`,
     )
     if (liveConfig) await bind(liveConfig)
+    // Rebuild quarantine from disk before auto-validation: another process (or
+    // the refresh worker) may have quarantined a model since our last snapshot,
+    // and a reload must not spend probes on known-dead slots.
+    s.quarantine = pool.readQuarantine(s)
     await runValidation(reload.slots.filter((slot) => !slot.lastResort && !slot.standby && !s.quarantine.has(slot.model)).map((slot) => slot.model))
   }
   const scheduleReload = () => {
@@ -1893,6 +1897,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
             // health check into a denial of service against the pool running it.
             // The probe settles its own model's cooldown instead (src/lib/probe.ts).
             if (sessionID && pool.isProbe(s, sessionID)) {
+              probe.noteProbeError(sessionID, JSON.stringify({ reason, message, action: action ?? null }))
               await log("debug", `probe on provider ${provider ?? "?"} was limited (${reason || "rate-limited"}); not cooling the provider`)
               return
             }
@@ -1985,6 +1990,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
             | undefined
           const haystack = JSON.stringify(error) ?? ""
           if (sessionID && pool.isProbe(s, sessionID)) {
+            probe.noteProbeError(sessionID, haystack)
             await log("debug", `probe session ${sessionID} ended with an error; not cooling anything`)
             return
           }
@@ -2574,6 +2580,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         // model's cooldown instead (src/lib/probe.ts), so this is only about real
         // work failing.
         if (info.sessionID && pool.isProbe(s, info.sessionID)) {
+          probe.noteProbeError(info.sessionID, haystack)
           await log("debug", `probe of ${model} hit a limit (${pool.isLimitText(haystack) ? "limit" : "transient"}); leaving the cooldown to the probe`)
           return
         }

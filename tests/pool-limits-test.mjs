@@ -149,6 +149,14 @@ const dirB = scratch()
   assert(pool.statedCooldown("Resets in 35min.") === 35 * 60 * 1000, "an ordinary stated window must still be honoured")
   assert(pool.statedCooldown("Resets in 2hr 17min") === (2 * 60 + 17) * 60 * 1000, "an hours+minutes stated window must still be honoured")
   assert(pool.statedCooldown("retry in 90s") === 90 * 1000, "a seconds stated window must still be honoured")
+  assert(
+    pool.statedCooldown("Rate limit exceeded. Please retry in 21.135242164s.") === Math.round(21.135242164 * 1000),
+    "a fractional-seconds retry window must be honoured",
+  )
+  assert(
+    pool.statedCooldown("Please retry in 1h27m32.036s.") === (60 * 60 + 27 * 60 + 32) * 1000 + 36,
+    "a compound hours+minutes+seconds retry window must be parsed completely",
+  )
   assert(pool.statedCooldown("no window here") === undefined, "text with no stated window must stay undefined")
 
   // 3c. quota-exhausted windows are honoured up to the 24h quota cap, while a

@@ -151,13 +151,23 @@ const bounded = (ms, cap = STATED_COOLDOWN_MAX_MS) =>
 export const statedCooldownMs = (text) => {
   const value = String(text ?? "")
   const cap = limitCap(value)
-  const hm = /resets?\s+in\s+(\d+)\s*(?:hour|hr|h)s?\s*(\d+)?\s*(?:minute|min|m)?s?/i.exec(value)
-  if (hm) return bounded((Number(hm[1]) * 60 + (hm[2] ? Number(hm[2]) : 0)) * 60 * 1000, cap)
-  const m = /resets?\s+in\s+(\d+)\s*(?:minute|min|m)s?/i.exec(value)
-  if (m) return bounded(Number(m[1]) * 60 * 1000, cap)
-  const s = /retry[\s-]?in\s+(\d+)\s*(?:second|sec|s)s?/i.exec(value)
-  if (s) return bounded(Number(s[1]) * 1000, cap)
-  return undefined
+  const lead = /(?:resets?|retry(?:\s+again)?)\s+in\s+([\s\S]{0,80})/i.exec(value)
+  if (!lead) return undefined
+  const unitRe = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)/gi
+  let total = 0
+  let matched = 0
+  for (const part of lead[1].matchAll(unitRe)) {
+    const amount = Number(part[1])
+    if (!Number.isFinite(amount)) {
+      matched = 0
+      break
+    }
+    const unit = part[2].toLowerCase()
+    total += amount * (unit.startsWith("h") ? 60 * 60 * 1000 : unit.startsWith("m") ? 60 * 1000 : 1000)
+    matched++
+  }
+  if (matched === 0) return undefined
+  return bounded(Math.round(total), cap)
 }
 
 const retryAfterHeaderMs = (value, cap = STATED_COOLDOWN_MAX_MS) => {
@@ -207,6 +217,10 @@ export function selectStandbys(
   for (const provider of Array.isArray(scores?.providers) ? scores.providers : []) {
     for (const row of Array.isArray(provider?.rows) ? provider.rows : []) {
       if (!row || row.ok !== true || typeof row.model !== "string" || !row.model.includes("/")) continue
+      // A stale success carried beside a current failure is not a healthy
+      // standby: standbys exist to be used the moment a primary goes down, so
+      // only a model that answered cleanly in this scan is eligible.
+      if (Number(row.failStreak ?? 0) > 0) continue
       const score = Number(row.score)
       if (!Number.isFinite(score) || score < minScore) continue
       const context = Number(row.context ?? 0)
@@ -404,19 +418,6 @@ export function selectPool({
     const tpm = learnedFor(model)
     return tpm === undefined || tpm >= MIN_LEARNED_TPM
   }
-  const rankable = (row) =>
-    row?.ok === true &&
-    typeof row.score === "number" &&
-    Number.isFinite(row.score) &&
-    row.score >= minScore &&
-    (row.context == null || row.context >= minContext) &&
-    // A stale success carried beside a current failure is rankable only while the
-    // failure streak is short. Once the model has failed MAX_TRANSIENT_STREAK
-    // scans in a row, the old score stops being evidence about the present.
-    Number(row?.failStreak ?? 0) < MAX_TRANSIENT_STREAK &&
-    !excluded.has(String(row?.model ?? "")) &&
-    learnedOk(String(row?.model ?? ""))
-  const byScore = (a, b) => b.score - a.score || String(a.model).localeCompare(String(b.model))
   const nowMs = typeof now === "function" ? Number(now()) : Number(now)
   const normalize = (row) => {
     if (row?.ok !== false || !isTransientFailure(row)) return row
@@ -426,6 +427,41 @@ export function selectPool({
   }
 
   const rows = rowsOf(providers).map(normalize)
+  // A model that just hit a confirmed rate limit/quota is not a candidate for a
+  // fresh slot just because an older scan scored it. The stale success row
+  // exists so a transient network/timeout hiccup does not erase a good ranking;
+  // a rate limit is the provider saying "not now", and selecting the model in
+  // the same pass that proved it limited fills the pool with dead seats (and
+  // on a daily window, strands them for up to 24h). Retained current members
+  // are handled separately below and stay benched in place.
+  const rateLimitedUntil = new Map()
+  for (const row of rows) {
+    if (!row || row.ok !== false || typeof row.model !== "string") continue
+    const kind = String(row.kind ?? classifyFailure({ status: row.status, reason: row.reason }) ?? "").toLowerCase()
+    if (kind !== "rate-limited") continue
+    const at = Number(row.retryAfter)
+    rateLimitedUntil.set(row.model, Number.isFinite(at) ? Math.max(at, nowMs + 1) : Number.POSITIVE_INFINITY)
+  }
+  const rankable = (row) => {
+    if (!row || row.ok !== true) return false
+    const model = String(row.model ?? "")
+    const limitedUntil = rateLimitedUntil.get(model)
+    if (limitedUntil !== undefined && limitedUntil > nowMs) return false
+    return (
+      typeof row.score === "number" &&
+      Number.isFinite(row.score) &&
+      row.score >= minScore &&
+      (row.context == null || row.context >= minContext) &&
+      // A stale success carried beside a current failure is rankable only while the
+      // failure streak is short. Once the model has failed MAX_TRANSIENT_STREAK
+      // scans in a row, the old score stops being evidence about the present.
+      Number(row?.failStreak ?? 0) < MAX_TRANSIENT_STREAK &&
+      !excluded.has(model) &&
+      learnedOk(model)
+    )
+  }
+  const byScore = (a, b) => b.score - a.score || String(a.model).localeCompare(String(b.model))
+
   const previousRows = rowsOf(previousProviders)
   const currentByModel = new Map(rows.map((row) => [row.model, row]))
   // A paid last-resort line is preserved/rewritten separately by the writer; it

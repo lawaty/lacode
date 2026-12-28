@@ -15,14 +15,15 @@ import {
   MODEL_MISSING_COOLDOWN_MS,
   MODEL_MISSING_REASON,
   pickSlot,
-  pickSlots,
   PREFLIGHT_TIMEOUT_REASON,
   providerOf,
   readLimits,
   recordStrike,
+  routingSlots,
   snapshot,
   splitModel,
   statedCooldown,
+  underCeiling,
   unmarkProbe,
   UNAVAILABLE_COOLDOWN_MS,
   type Slot,
@@ -54,6 +55,21 @@ export const PREFLIGHT_TTL_MS = 2 * 60 * 1000
  * the refusal can arrive just past a short preflight deadline.
  */
 export const PROBE_POST_DEADLINE_GRACE_MS = 2_000
+
+// A probe session's provider refusal arrives as an event long before
+// session.prompt() settles, because opencode retries the failed request
+// internally. Record it against the session id so probeOne can settle at once
+// with the real error text instead of burning its deadline and misreporting a
+// fast 429/invalid-request as a silent timeout.
+const probeFeedback = new Map<string, (text: string) => void>()
+
+/** Deliver a provider error observed on a probe session to the probe awaiting it. */
+export const noteProbeError = (sessionID: string, text: string): boolean => {
+  const waiter = probeFeedback.get(sessionID)
+  if (!waiter) return false
+  waiter(text)
+  return true
+}
 
 // Probes a cooled model by actually USING it.
 //
@@ -251,6 +267,7 @@ const probeOne = async (client: ProbeClient, opts: ProbeOptions, model: string, 
   // unref'ing it would let an otherwise-idle process exit with a probe in flight.
   // It is always cleared in the finally, on every path.
   let timer: ReturnType<typeof setTimeout> | undefined
+  let earlyFeedback: Promise<{ error: string }> | undefined
   try {
     const timeoutMs = opts.timeoutMs ?? PROBE_TIMEOUT_MS
     const clock = opts.now ?? Date.now
@@ -268,6 +285,14 @@ const probeOne = async (client: ProbeClient, opts: ProbeOptions, model: string, 
         void client.session.abort({ path: { id: created }, query: { directory } }).catch(() => {})
         resolve(undefined)
       }, timeoutMs)
+    })
+    earlyFeedback = new Promise<{ error: string }>((resolve) => {
+      probeFeedback.set(created, (text) => {
+        // Stop opencode's internal retry loop as soon as the provider's real
+        // refusal is observed; the error text is the settlement.
+        void client.session.abort({ path: { id: created }, query: { directory } }).catch(() => {})
+        resolve({ error: text })
+      })
     })
     // A throw is still an answer — the request did not complete — and attaching the
     // rejection handler here is what keeps an abandoned post-deadline rejection from
@@ -287,7 +312,7 @@ const probeOne = async (client: ProbeClient, opts: ProbeOptions, model: string, 
         (error) => ({ error }),
       )
 
-    let result = await Promise.race([answer, deadline])
+    let result = await Promise.race([answer, deadline, earlyFeedback])
 
     // opencode retries a rate-limited prompt upstream before surfacing the
     // error, so a provider that has already refused can still land just past
@@ -406,6 +431,7 @@ const probeOne = async (client: ProbeClient, opts: ProbeOptions, model: string, 
     )
   } finally {
     if (timer) clearTimeout(timer)
+    probeFeedback.delete(created)
     // Delete BEFORE unmarking, and keep the mark if the delete fails.
     //
     // The mark is what tells every other hook that this session is not work: limit
@@ -603,13 +629,22 @@ export function pickTrustedSlot(
   ttlMs = PREFLIGHT_TTL_MS,
 ): Slot | undefined {
   const fresh = (model: string) => Date.now() - (s.verifiedAt.get(model) ?? 0) < ttlMs
-  const ordered = pickSlots(s, snap, neededContext)
-  const filtered = exclude && exclude.size > 0 ? ordered.filter((slot) => !exclude.has(slot.model)) : ordered
-  const preferred = preferProvider ? filtered.filter((slot) => providerOf(slot.model) === preferProvider) : filtered
-  for (const slot of preferred.length > 0 ? preferred : filtered) {
-    if (slot.lastResort || fresh(slot.model)) return slot
+  // Reuse the normal pick (capacity, fill pass, context, provider preference)
+  // restricted to trusted candidates. Iterating pickSlots() and returning the
+  // first fresh entry ignored load, so a background probe could pin every spawn
+  // to one verified slot past its ceiling.
+  const picked = pickSlot(s, snap, neededContext, preferProvider, exclude, (slot) => slot.lastResort || fresh(slot.model))
+  if (!picked) return undefined
+  // If the only trusted candidate is saturated while some other routable slot has
+  // room, report no trusted slot: the caller can fall back to the ordinary pick
+  // instead of overflowing one verified slot. When the whole pool is at ceiling,
+  // the picked trusted slot is still the best overflow choice.
+  if (!underCeiling(picked, snap.counts)) {
+    const { usable, fallback } = routingSlots(s, snap)
+    const all = usable.length > 0 ? usable : fallback
+    if (all.some((slot) => underCeiling(slot, snap.counts))) return undefined
   }
-  return undefined
+  return picked
 }
 
 export type PreflightPickOptions = {

@@ -17,6 +17,7 @@ import {
   restrictAliasCatalogues,
   retryAfterMs,
   selectPool,
+  selectStandbys,
 } from "../scripts/pool-selection.mjs"
 
 const NOW = Date.parse("2026-11-06T22:12:00.000Z")
@@ -226,6 +227,69 @@ test("hard failure drops that model from fallback", () => {
   assert.ok(models.includes("opencode-go/crouton-alpha-free"))
 })
 
+test("a rate-limited model is not selected from its stale success score", () => {
+  const providers = [
+    { provider: "opencode-go", error: null, rows: [{ model: "opencode-go/beam-free", ok: true, score: 96, context: 1048576 }] },
+    {
+      provider: "openrouter",
+      error: null,
+      rows: [
+        {
+          model: "openrouter/limited:free",
+          ok: false,
+          score: null,
+          kind: "rate-limited",
+          reason: "Rate limit exceeded: free-models-per-day",
+          retryAfter: NOW + 12 * 60 * 60 * 1000,
+          failStreak: 1,
+        },
+        {
+          model: "openrouter/limited:free",
+          ok: true,
+          score: 99,
+          context: 1048576,
+          failStreak: 1,
+        },
+        { model: "openrouter/healthy:free", ok: true, score: 70, context: 1048576 },
+      ],
+    },
+  ]
+  const { selection } = selectPool({ providers, now: NOW, poolSize: 10 })
+  assert.ok(
+    !selection.some((row) => row.model === "openrouter/limited:free"),
+    `a rate-limited model must not fill a fresh slot from its stale score: ${selection.map((r) => r.model).join(", ")}`,
+  )
+  assert.ok(selection.some((row) => row.model === "openrouter/healthy:free"), "the healthy model takes the seat")
+})
+
+test("standbys ignore stale success rows carried beside a current failure", () => {
+  const standbys = selectStandbys({
+    providers: [
+      {
+        provider: "openrouter",
+        rows: [
+          {
+            model: "openrouter/limited:free",
+            ok: false,
+            score: null,
+            kind: "rate-limited",
+            reason: "Rate limit exceeded: free-models-per-day",
+            retryAfter: NOW + 12 * 60 * 60 * 1000,
+            failStreak: 1,
+          },
+          { model: "openrouter/limited:free", ok: true, score: 99, context: 1048576, failStreak: 1 },
+          { model: "openrouter/fresh:free", ok: true, score: 70, context: 1048576 },
+        ],
+      },
+    ],
+  })
+  assert.deepEqual(
+    standbys.map((slot) => slot.model),
+    ["openrouter/fresh:free"],
+    "only a model that answered cleanly may be a standby",
+  )
+})
+
 test("retryAfterMs honours stated windows, headers, daily resets, and credit", () => {
   assert.equal(retryAfterMs("retry in 30 seconds", undefined, NOW), NOW + 30_000)
   assert.equal(retryAfterMs("resets in 2 hours", undefined, NOW), NOW + 7_200_000)
@@ -233,6 +297,16 @@ test("retryAfterMs honours stated windows, headers, daily resets, and credit", (
   assert.equal(retryAfterMs("Rate limit exceeded", "120", NOW), NOW + 120_000)
   assert.equal(retryAfterMs("rate limit exceeded. Resets in 12 hours", undefined, NOW), NOW + 12 * 60 * 60 * 1000, "a stated 12h limit must be honoured")
   assert.equal(retryAfterMs("rate limit exceeded", "43200", NOW), NOW + 12 * 60 * 60 * 1000, "a 12h Retry-After on a limit must be honoured")
+  assert.equal(
+    retryAfterMs("Please retry in 21.135242164s.", undefined, NOW),
+    NOW + Math.round(21.135242164 * 1000),
+    "a fractional-seconds provider window must be honoured",
+  )
+  assert.equal(
+    retryAfterMs("Please retry in 1h27m32.036s.", undefined, NOW),
+    NOW + (60 * 60 + 27 * 60 + 32) * 1000 + 36,
+    "a compound provider window must be parsed completely",
+  )
   assert.equal(retryAfterMs("http 402: out of credits", undefined, NOW), CREDIT_RETRY)
   assert.equal(retryAfterMs("answered", undefined, NOW), undefined)
 })

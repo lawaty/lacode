@@ -19,7 +19,7 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { SYNTHETIC_RETRY_MS, parsePoolSlots, poolStructureValid, selectPool, selectStandbys } from "../../scripts/pool-selection.mjs"
-import { SCORES_TTL_MS, buildPool, clearAnsweredQuarantine, degradedRetryDelay, poolSlotCount, quarantineEntries, refreshPlan, renderTimerUnits, scoresFresh, shouldKeepPool } from "../../scripts/refresh-pool.mjs"
+import { SCORES_TTL_MS, buildPool, canaryFallbackPlan, clearAnsweredQuarantine, degradedRetryDelay, poolSlotCount, quarantineEntries, refreshPlan, renderTimerUnits, scoresFresh, shouldKeepPool } from "../../scripts/refresh-pool.mjs"
 import { statusDegradedProviders } from "../../scripts/provider-status.mjs"
 
 const runtimePool = await import("../../src/lib/pool.ts")
@@ -298,6 +298,34 @@ test("[US-53] a reactive refresh reuses recent scores instead of re-scanning", (
     )
   }
   assert.equal(scoresFresh(fresh, NOW, 0), false, "ttl 0 disables the cache")
+})
+
+test("[US-53] a canary miss reuses fresh scores but rescans once they are stale", () => {
+  const fresh = {
+    generatedAt: new Date(NOW - 30 * 60 * 1000).toISOString(),
+    selection: new Array(10).fill({ model: "x/y" }),
+  }
+  assert.deepEqual(
+    canaryFallbackPlan({ canary: true, canaryStands: true, scores: fresh, now: NOW }),
+    { scan: false, reuse: false },
+    "a healthy canary neither rescans nor needs the score cache",
+  )
+  assert.deepEqual(
+    canaryFallbackPlan({ canary: true, canaryStands: false, scores: fresh, now: NOW }),
+    { scan: false, reuse: true },
+    "a canary miss with fresh scores reuses them instead of probing the whole catalogue",
+  )
+  const stale = { ...fresh, generatedAt: new Date(NOW - (SCORES_TTL_MS + 60_000)).toISOString() }
+  assert.deepEqual(
+    canaryFallbackPlan({ canary: true, canaryStands: false, scores: stale, now: NOW }),
+    { scan: true, reuse: false },
+    "a canary miss with stale scores must run the full scan",
+  )
+  assert.deepEqual(
+    canaryFallbackPlan({ canary: true, canaryStands: false, scores: undefined, now: NOW }),
+    { scan: true, reuse: false },
+    "missing scores must scan",
+  )
 })
 
 test("[US-53] bad or thin score metadata is treated as stale", () => {

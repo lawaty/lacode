@@ -15,8 +15,12 @@ The slot list is the first of these that yields usable slots:
 A missing, unreadable or structurally broken source falls through to the next and
 logs one warning; nothing here throws into opencode. Sources 2–4 are watched: a
 change reloads the slot table, re-binds the variant agents and validates every
-slot (one real request per model) without a restart. Only a change to the
-plugin's own code needs one.
+unquarantined non-standby primary slot (one real request per model). Weight,
+context, bucket and quarantine changes take effect live. **Changing the model
+assigned to a slot, or adding/removing slots, needs an opencode restart**:
+opencode materialises the variant agents' models at startup, so a runtime
+rebind updates the pool table and route log but the already-loaded spawn still
+runs the previous model. A change to the plugin's own code also needs one.
 
 **Any model list is accepted, including paid ones** (US-7). There is no free-tier
 allowlist anywhere in the package, and no cost check of any kind: only the
@@ -84,8 +88,7 @@ appears on several lines, it is announced if **any** of its slots has `notify`
 on — to fully silence a model, set `notify:off` on all of its lines. An
 invalid per-slot `notify` value falls back to the provider default and produces
 a warning. The flag gates only the desktop reset notice, not pool routing or
-status, and pool files are hot-reloaded so changes take effect without a
-restart.
+status, and pool files are hot-reloaded so weight/context/bucket/quarantine changes take effect without a restart; a changed slot model still requires an opencode restart because the variant agents' models are materialised at startup.
 
 The plugin option `notifyProviders` sets the provider default:
 
@@ -306,8 +309,11 @@ project's `AGENTS.md` if you override one.
 
 The pool files are the exception to the restart rule: editing `pool.txt`,
 `pool.json` or the bundled preset is picked up live — the table reloads, the
-variant agents re-bind and every slot is validated. A change to `opencode.jsonc`
-itself, or to the plugin's code, still needs a restart.
+variant agents re-bind and every unquarantined non-standby primary slot is
+validated. Changing a slot's model still needs an opencode restart, because
+opencode materialises the variant agents' models at startup; a runtime rebind
+updates the table and route log only. A change to `opencode.jsonc` itself, or to
+the plugin's code, also needs a restart.
 
 **The delegation path matters.** The pool routes `task` tool calls whose
 `subagent_type` is a bare base name: `explore` or `implement` for a spawner

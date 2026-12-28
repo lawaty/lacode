@@ -9,6 +9,19 @@ commit as the changelog entry it describes.
 
 ## [Unreleased]
 
+## [3.0.0-beta.8] — pool routing, preflight and refresh reliability (2026-12-28)
+
+### Fixed
+
+- Pool routing: same-provider preference (cross-protocol replay safety) is now a soft preference. It no longer pins every spawn to a same-provider slot that is at its ceiling or lacks the needed context while another provider has an open, adequate slot. `pickTrustedSlot()` uses the same capacity-aware pick, so a background probe can no longer send all spawns to one saturated TTL-verified slot.
+- Pool refresh: the selector no longer picks a model from its stale success score in the same scan that confirmed a rate limit/quota window; standbys likewise skip stale success rows. This stopped the periodic refresh from writing already-exhausted daily-quota slots into `pool.txt` and stranding them for the 24h quota cap.
+- Pool refresh: a failed canary now reuses fresh scores or runs the full scan once scores are stale (instead of recycling stale scores on the retry timer indefinitely), matching US-41/US-53.
+- Timer migration: when the bundle has no `scripts/refresh-pool.mjs`, it falls back to the installed stable script instead of logging `timer script not found` on every startup. Reinstalling from the stable copy also finds `provider-manifest.json` beside the script.
+- Quota cooldowns now parse fractional and compound provider windows (`Please retry in 21.135242164s`, `1h27m32s`, `2hr 17min`) instead of falling back to a 15-minute/timeout guess, so per-minute free-tier limits clear on the provider's stated schedule.
+- Pool reload auto-validation now refreshes quarantine state from disk before choosing models, so known-quarantined slots are not re-probed on every pool change.
+- Route preflight and probes now settle immediately when a provider refusal is observed on the probe session (instead of waiting out the deadline and recording a silent `preflight-timeout`), so real 429/quota/invalid-request errors are classified and the probe budget is not consumed by internal retries.
+- Docs: changing a slot's model requires an opencode restart (opencode materialises variant agent models at startup); weight/context/bucket/quarantine changes remain live.
+
 ## [3.0.0-beta.7] — provider manifest packaging, pause/sidebar hardening (2026-12-25)
 
 ### Added

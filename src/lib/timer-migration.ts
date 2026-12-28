@@ -124,8 +124,14 @@ export async function runTimerMigration(options: TimerMigrationOptions = {}): Pr
     return { action: "skipped", reason: "no-systemd" }
   }
 
-  const script = join(packageRoot, "scripts", "refresh-pool.mjs")
-  if (!existsSync(script)) return { action: "failed", version, error: `timer script not found: ${script}` }
+  // A published package ships scripts/, a working-tree dist loaded from another
+  // checkout may not. When the bundle's own script is absent, the stable copy
+  // already installed beside the unit is the right installer: it carries its
+  // sibling modules and can reinstall itself.
+  const packageScript = join(packageRoot, "scripts", "refresh-pool.mjs")
+  const stableScript = timerMigrationStableScriptPath(home)
+  const script = existsSync(packageScript) ? packageScript : existsSync(stableScript) ? stableScript : undefined
+  if (!script) return { action: "failed", version, error: `timer script not found: ${packageScript}` }
 
   try {
     await run(resolveNodeBinary(), [script, "--install-timer", "--stable"], { stdio: "ignore" })

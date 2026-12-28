@@ -78,6 +78,60 @@ test("[US-51] routing falls back when the caller's provider is unusable, and an 
   assert.equal(unmatched?.index, 1, "a preference that matches nothing must fall back to the normal order")
 })
 
+test("[US-51] same-provider preference yields when its slot is at ceiling and another provider has room", () => {
+  const picked = pool.pickSlot(state, snap({ "opencode/a": 1 }), undefined, "opencode")
+  assert.equal(
+    picked?.index,
+    2,
+    `a saturated preferred provider must not absorb the spawn while slot 2 has room, got ${picked?.index}`,
+  )
+})
+
+test("[US-51] same-provider preference yields when its slot lacks the needed context", () => {
+  const ctxSlots = [
+    { index: 1, model: "opencode/small", weight: 1, context: 100_000 },
+    { index: 2, model: "google/large", weight: 1, context: 1_000_000 },
+  ]
+  const ctxState = { slots: ctxSlots, catalog: new Map() }
+  const ctxSnap = { counts: new Map(), cooling: new Map(), siblings: [], own: new Map(), dirReady: true }
+  const picked = pool.pickSlot(ctxState, ctxSnap, 500_000, "opencode")
+  assert.equal(
+    picked?.index,
+    2,
+    `a preferred slot that cannot hold the prompt must not beat an adequate other-provider slot, got ${picked?.index}`,
+  )
+})
+
+test("[US-51] pickTrustedSlot does not overflow a saturated verified slot while another routable slot has room", async () => {
+  const probe = await import(join(HERE, "..", "src", "lib", "probe.ts"))
+  const trustedState = {
+    slots: [
+      { index: 1, model: "opencode/a", weight: 1 },
+      { index: 2, model: "google/c", weight: 1 },
+    ],
+    catalog: new Map(),
+    verifiedAt: new Map([["opencode/a", Date.now()]]),
+  }
+  const trustedSnap = {
+    counts: new Map([[1, 1]]),
+    cooling: new Map(),
+    siblings: [],
+    own: new Map(),
+    dirReady: true,
+  }
+  assert.equal(
+    probe.pickTrustedSlot(trustedState, trustedSnap),
+    undefined,
+    "a saturated verified slot must not be returned while an unverified slot has room",
+  )
+  trustedState.verifiedAt.set("google/c", Date.now())
+  assert.equal(
+    probe.pickTrustedSlot(trustedState, trustedSnap)?.index,
+    2,
+    "the open verified slot takes the spawn",
+  )
+})
+
 test("[US-51] an all-cooling pool hands out no slot, preference or not", () => {
   const allCooling = Object.fromEntries(
     slots.map((s) => [s.model, { model: s.model, until: Infinity, strikes: 1, reason: "test", last: 0 }]),

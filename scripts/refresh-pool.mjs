@@ -615,13 +615,36 @@ export function scoresFresh(scores, now = Date.now(), ttlMs = SCORES_TTL_MS) {
  *
  * `reason` is the provenance: "scheduled" and "manual" (and "model-missing",
  * a membership-correctness trigger) always scan; only "capacity" and
- * "degraded" may reuse fresh scores. The canary/degraded path already probes
- * only the cooling members and never full-scans, so it is covered by the same
- * rule.
+ * "degraded" may reuse fresh scores.
  */
 export function refreshPlan({ scores, now = Date.now(), ttlMs = SCORES_TTL_MS, reason = "manual" } = {}) {
   const skipAllowed = reason === "capacity" || reason === "degraded"
   return { scan: !skipAllowed || !scoresFresh(scores, now, ttlMs) }
+}
+
+/**
+ * What a degraded retry does after its canary pass.
+ *
+ * A healthy canary keeps the pool and arms nothing. A canary miss means a
+ * current member stopped answering: reuse fresh scores when they are still
+ * inside the TTL (the cheap reactive path), otherwise run the full scan the
+ * canary exists to trigger. Stale scores must not be recycled forever on the
+ * backoff timer.
+ */
+export function canaryFallbackPlan({
+  canary = false,
+  canaryStands = false,
+  scores,
+  now = Date.now(),
+  ttlMs = SCORES_TTL_MS,
+  reason = "degraded",
+} = {}) {
+  if (!canary) return { scan: true, reuse: false }
+  if (canaryStands) return { scan: false, reuse: false }
+  const plan = refreshPlan({ scores, now, ttlMs, reason })
+  return plan.scan
+    ? { scan: true, reuse: false }
+    : { scan: false, reuse: true }
 }
 
 /**
@@ -830,14 +853,24 @@ function installTimerUnits(stable = false) {
   try {
     if (stable) {
       mkdirSync(STABLE_LIB_DIR(HOME), { recursive: true })
-      copyFileSync(live, scriptPath)
-      copyFileSync(resolve(dirname(live), "score-models.mjs"), STABLE_SCORER(HOME))
-      copyFileSync(resolve(dirname(live), "pool-selection.mjs"), STABLE_SELECTION(HOME))
-      copyFileSync(resolve(dirname(live), "provider-status.mjs"), STABLE_STATUS(HOME))
-      copyFileSync(resolve(dirname(live), "cli-display.mjs"), STABLE_DISPLAY(HOME))
-      copyFileSync(resolve(dirname(live), "probe-result.mjs"), STABLE_PROBE_RESULT(HOME))
-      copyFileSync(resolve(dirname(live), "provider-manifest.mjs"), STABLE_PROVIDER_MANIFEST(HOME))
-      copyFileSync(resolve(dirname(live), "..", "providers", "manifest.json"), STABLE_PROVIDER_MANIFEST_JSON(HOME))
+      const copy = (source, target) => {
+        if (resolve(source) === resolve(target)) return
+        copyFileSync(source, target)
+      }
+      copy(live, scriptPath)
+      copy(resolve(dirname(live), "score-models.mjs"), STABLE_SCORER(HOME))
+      copy(resolve(dirname(live), "pool-selection.mjs"), STABLE_SELECTION(HOME))
+      copy(resolve(dirname(live), "provider-status.mjs"), STABLE_STATUS(HOME))
+      copy(resolve(dirname(live), "cli-display.mjs"), STABLE_DISPLAY(HOME))
+      copy(resolve(dirname(live), "probe-result.mjs"), STABLE_PROBE_RESULT(HOME))
+      copy(resolve(dirname(live), "provider-manifest.mjs"), STABLE_PROVIDER_MANIFEST(HOME))
+      // A package checkout keeps the manifest under providers/; a stable copy
+      // already has provider-manifest.json beside the script. Support both so
+      // reinstalling from the stable script itself works.
+      const manifestSource = existsSync(resolve(dirname(live), "..", "providers", "manifest.json"))
+        ? resolve(dirname(live), "..", "providers", "manifest.json")
+        : resolve(dirname(live), "provider-manifest.json")
+      copy(manifestSource, STABLE_PROVIDER_MANIFEST_JSON(HOME))
       copyJsoncParser(STABLE_LIB_DIR(HOME))
     }
     mkdirSync(dirname(units.servicePath), { recursive: true })
@@ -1035,6 +1068,24 @@ async function main() {
       if (canary) {
         phaseHeading("Running canary")
         canaryStands = runCanary({ currentPoolText, scorerArgs, max, printOnly, models: coolingPoolMembers(currentPoolText) })
+        if (!canaryStands) {
+          let cached
+          try {
+            cached = readJsonFile(scoresPath)
+          } catch {
+            cached = undefined
+          }
+          const fallback = canaryFallbackPlan({ canary: true, canaryStands, scores: cached, now: Date.now(), ttlMs, reason })
+          if (fallback.reuse) {
+            skipScan = true
+            const ageMin = Math.round((Date.now() - Date.parse(cached.generatedAt)) / 60000)
+            console.log(c.green(`canary missed; reusing ${ageMin}m-old scores (ttl ${Math.round(ttlMs / 60000)}m)`))
+          } else {
+            phaseHeading("Full model scan (canary failed)")
+            runFullScan()
+            if (isTTY) console.error(c.green(symbols.ok + " full model scan complete"))
+          }
+        }
       } else if (skipScan) {
         phaseHeading("Reusing recent scores")
       } else {

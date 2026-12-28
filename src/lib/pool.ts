@@ -1052,10 +1052,11 @@ export const isTransientGatewayText = (text: string) => TRANSIENT_GATEWAY_PATTER
 //     past the cap yields undefined rather than a clamped number -- see that
 //     constant. A provider claiming a three-day window is not a source to be
 //     believed, and "at least 6h" would be a guess dressed as a fact.
-//   * LONGEST SPELLING FIRST. The unit alternations are ordered h|hr|hour ->
-//     hour|hr|h, because "2hr 17min" otherwise matches the bare "h", leaves
-//     "r 17min" unparsed, and silently reports 2h00 where the provider said
-//     2h17 -- a window that is too SHORT by exactly the part it dropped.
+//   * COMPOUND AND DECIMAL SPELLINGS. Providers say "Resets in 2hr 17min",
+//     "retry in 21.135242164s" and "Please retry in 1h27m32.036s". Reading
+//     only the first integer silently dropped the rest (2h00 instead of 2h17)
+//     or missed the window entirely (15m guess instead of 21s), so parse every
+//     number+unit pair after `resets/retry in`.
 export const statedCooldown = (text: string, maxMs?: number): number | undefined => {
   // A limit-shaped window may be honoured up to MAX_QUOTA_COOLDOWN_MS (24h), so a
   // provider-stated 12h rate limit is not treated as a 15m guess. The 6h cap is
@@ -1069,13 +1070,24 @@ export const statedCooldown = (text: string, maxMs?: number): number | undefined
   }
   const bounded = (ms: number) =>
     Number.isFinite(ms) && ms > 0 && ms <= cap ? ms : undefined
-  const hm = /resets?\s+in\s+(\d+)\s*(?:hour|hr|h)s?\s*(\d+)?\s*(?:minute|min|m)?s?/i.exec(text)
-  if (hm) return bounded((Number(hm[1]) * 60 + (hm[2] ? Number(hm[2]) : 0)) * 60 * 1000)
-  const m = /resets?\s+in\s+(\d+)\s*(?:minute|min|m)s?/i.exec(text)
-  if (m) return bounded(Number(m[1]) * 60 * 1000)
-  const s = /retry[\s-]?in\s+(\d+)\s*(?:second|sec|s)s?/i.exec(text)
-  if (s) return bounded(Number(s[1]) * 1000)
-  return undefined
+  const lead = /(?:resets?|retry(?:\s+again)?)\s+in\s+([\s\S]{0,80})/i.exec(text)
+  if (!lead) return undefined
+  const unitRe = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)/gi
+  let total = 0
+  let matched = 0
+  for (const part of lead[1].matchAll(unitRe)) {
+    const value = Number(part[1])
+    if (!Number.isFinite(value)) {
+      matched = 0
+      break
+    }
+    const unit = part[2].toLowerCase()
+    const factor = unit.startsWith("h") ? 60 * 60 * 1000 : unit.startsWith("m") ? 60 * 1000 : 1000
+    total += value * factor
+    matched++
+  }
+  if (matched === 0) return undefined
+  return bounded(Math.round(total))
 }
 
 export const retryAfterMs = (headers?: Record<string, string>, maxMs?: number): number | undefined => {
@@ -2221,50 +2233,78 @@ export function routingSlots(s: State, snap: Snapshot, now = Date.now()): { usab
   return { usable, fallback }
 }
 
-export function pickSlot(s: State, snap: Snapshot, neededContext?: number, preferProvider?: string, exclude?: ReadonlySet<string>): Slot | undefined {
+export function pickSlot(
+  s: State,
+  snap: Snapshot,
+  neededContext?: number,
+  preferProvider?: string,
+  exclude?: ReadonlySet<string>,
+  accept?: (slot: Slot) => boolean,
+): Slot | undefined {
   const { usable, fallback } = routingSlots(s, snap)
   const base = usable.length > 0 ? usable : fallback
   if (base.length === 0) return undefined
+  const allowed = accept ? base.filter(accept) : base
+  if (allowed.length === 0) return undefined
   // A parent that already failed against a slot model must not be routed to it
   // again. If every candidate is excluded, fall back to the full set: a bad pair
   // is better than refusing a spawn outright.
-  const filtered = exclude && exclude.size > 0 ? base.filter((slot) => !exclude.has(slot.model)) : base
-  const pool = filtered.length > 0 ? filtered : base
-  // A subagent replays the caller session's assistant history (including its
-  // reasoning blocks), and opencode refuses to carry those across protocols. When
-  // the caller's provider is known, prefer slots on that same provider so the
-  // replay stays inside one protocol; fall back to the normal ordered fill when
-  // none is usable, so an unknown/absent caller provider never blocks a spawn.
-  const preferred = preferProvider ? pool.filter((slot) => providerOf(slot.model) === preferProvider) : pool
-  const pickFrom = preferred.length > 0 ? preferred : pool
+  const filtered = exclude && exclude.size > 0 ? allowed.filter((slot) => !exclude.has(slot.model)) : allowed
+  const pool = filtered.length > 0 ? filtered : allowed
   const effective = (slot: Slot) => Math.min(slot.context ?? Number.POSITIVE_INFINITY, slot.tpm ?? Number.POSITIVE_INFINITY)
   const leastLoaded = (best: Slot, slot: Slot) =>
     loadOf(snap.counts, slot.index) < loadOf(snap.counts, best.index) ? slot : best
-  if (neededContext === undefined) {
-    // Every usable slot is at its ceiling: spread the burst over the least-loaded
-    // usable slot rather than refusing the work. The condition is not "every slot
-    // is full" -- a cooling slot frees the others.
-    return pickByPass(pickFrom, snap.counts) ?? pickFrom.reduce(leastLoaded, pickFrom[0])
-  }
-  const adequate = pickFrom.filter((slot) => effective(slot) >= neededContext)
-  const adequateKnown = adequate.filter((slot) => Number.isFinite(effective(slot)))
-  const candidates = adequate.length > 0 ? adequate : pickFrom
-  const smallest = (best: Slot, slot: Slot) =>
-    Number.isFinite(effective(slot)) && effective(slot) < effective(best) ? slot : best
-  if (adequateKnown.length === 0) {
-    // No known adequate slot: prefer the largest known effective capacity among the
-    // candidates (best chance of fitting), then normal pass/load rules. Unknown
-    // slots are not preferred over known ones, so an adequate pool of only
-    // unknown slots still lands here.
-    const known = pickFrom.filter((slot) => Number.isFinite(effective(slot)))
-    if (known.length > 0) {
-      const largest = Math.max(...known.map((slot) => effective(slot)))
-      const largestSlots = known.filter((slot) => effective(slot) === largest)
-      return pickByPass(largestSlots, snap.counts) ?? largestSlots.reduce(leastLoaded, largestSlots[0])
+  const choose = (pickFrom: Slot[]): Slot | undefined => {
+    if (pickFrom.length === 0) return undefined
+    if (neededContext === undefined) {
+      // Every usable slot is at its ceiling: spread the burst over the least-loaded
+      // usable slot rather than refusing the work. The condition is not "every slot
+      // is full" -- a cooling slot frees the others.
+      return pickByPass(pickFrom, snap.counts) ?? pickFrom.reduce(leastLoaded, pickFrom[0])
     }
-    return pickByPass(candidates, snap.counts) ?? candidates.reduce(leastLoaded, candidates[0])
+    const adequate = pickFrom.filter((slot) => effective(slot) >= neededContext)
+    const adequateKnown = adequate.filter((slot) => Number.isFinite(effective(slot)))
+    const candidates = adequate.length > 0 ? adequate : pickFrom
+    const smallest = (best: Slot, slot: Slot) =>
+      Number.isFinite(effective(slot)) && effective(slot) < effective(best) ? slot : best
+    if (adequateKnown.length === 0) {
+      // No known adequate slot: prefer the largest known effective capacity among the
+      // candidates (best chance of fitting), then normal pass/load rules. Unknown
+      // slots are not preferred over known ones, so an adequate pool of only
+      // unknown slots still lands here.
+      const known = pickFrom.filter((slot) => Number.isFinite(effective(slot)))
+      if (known.length > 0) {
+        const largest = Math.max(...known.map((slot) => effective(slot)))
+        const largestSlots = known.filter((slot) => effective(slot) === largest)
+        return pickByPass(largestSlots, snap.counts) ?? largestSlots.reduce(leastLoaded, largestSlots[0])
+      }
+      return pickByPass(candidates, snap.counts) ?? candidates.reduce(leastLoaded, candidates[0])
+    }
+    return pickByPass(candidates, snap.counts, smallest) ?? candidates.reduce(leastLoaded, candidates[0])
   }
-  return pickByPass(candidates, snap.counts, smallest) ?? candidates.reduce(leastLoaded, candidates[0])
+  // A subagent replays the caller session's assistant history (including its
+  // reasoning blocks), and opencode refuses to carry those across protocols. When
+  // the caller's provider is known, prefer slots on that same provider so the
+  // replay stays inside one protocol. The preference is SOFT: it only holds while
+  // that provider has a slot with room under its ceiling (and enough context when
+  // one is needed). Otherwise it is the hottest-slot pin the preference was meant
+  // to avoid: one same-provider slot at its ceiling absorbing every spawn while
+  // other providers sit idle. Fall back to the normal ordered fill in that case.
+  if (preferProvider) {
+    const preferred = pool.filter((slot) => providerOf(slot.model) === preferProvider)
+    if (preferred.length > 0) {
+      const hasRoom = (slot: Slot) => underCeiling(slot, snap.counts)
+      const fits = (slot: Slot) =>
+        neededContext === undefined || !Number.isFinite(effective(slot)) || effective(slot) >= neededContext
+      const preferredOpen = preferred.filter((slot) => hasRoom(slot) && fits(slot))
+      const elsewhereOpen = pool.filter((slot) => providerOf(slot.model) !== preferProvider && hasRoom(slot) && fits(slot))
+      if (preferredOpen.length > 0 || elsewhereOpen.length === 0) {
+        const chosen = choose(preferred)
+        if (chosen) return chosen
+      }
+    }
+  }
+  return choose(pool)
 }
 
 /**

@@ -249,6 +249,37 @@ test("failed install does not write the state file", async () => {
   }
 })
 
+test("falls back to the installed stable script when the package copy has no scripts/", async () => {
+  const home = scratch()
+  try {
+    const packageRoot = join(home, "package-without-scripts")
+    mkdirSync(packageRoot, { recursive: true })
+    writeFileSync(join(packageRoot, "package.json"), '{"name":"@lawaty/lacode","version":"1.0.0"}\n')
+    const statePath = writeTimerArtifacts(home, "0.9.0")
+    const calls = []
+    const result = await runTimerMigration({
+      env: {},
+      platform: "linux",
+      version: "1.0.0",
+      packageRoot,
+      home,
+      run: makeRun(calls),
+    })
+    assert.deepEqual(result, { action: "installed", version: "1.0.0" })
+    const installer = calls.find((call) => call[0] === process.execPath)
+    assert.ok(installer, "stable installer should run")
+    assert.equal(
+      installer[1],
+      timerMigrationStableScriptPath(home),
+      `installer must fall back to the stable script, got ${installer[1]}`,
+    )
+    assert.deepEqual(installer.slice(2), ["--install-timer", "--stable"])
+    assert.equal(JSON.parse(readFileSync(statePath, "utf8")).timersVersion, "1.0.0")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("skipped when no version is known", async () => {
   const home = scratch()
   try {

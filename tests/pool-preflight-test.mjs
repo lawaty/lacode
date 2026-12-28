@@ -404,6 +404,40 @@ const spawn = async (hooks, callID, sessionID = "parent") => {
   }
 }
 
+// 13. A provider refusal observed on the probe session settles the probe at once
+//     with the real classification, instead of burning the deadline as timeout.
+{
+  const dir = scratch()
+  const s = pool.state({ id: `early-feedback-${process.pid}`, dir })
+  pool.init(s, () => {})
+  const client = {
+    session: {
+      create: async () => ({ data: { id: "probe-early" } }),
+      prompt: async (options) => {
+        probe.noteProbeError(options.path.id, "Rate limit exceeded: free-models-per-day")
+        return new Promise(() => {})
+      },
+      abort: async () => ({}),
+      delete: async () => ({}),
+    },
+  }
+  const started = Date.now()
+  const outcomes = await probe.probeFirst(client, {
+    state: s,
+    directory: dir,
+    models: ["test/limited"],
+    timeoutMs: 2000,
+    graceMs: 0,
+    benchFailures: true,
+  })
+  const elapsed = Date.now() - started
+  assert(elapsed < 1000, `early provider feedback must settle before the deadline, took ${elapsed}ms`)
+  assert(outcomes.length === 1 && outcomes[0].ok === false, `expected one failed outcome, got ${JSON.stringify(outcomes)}`)
+  assert(outcomes[0].reason === "daily-quota", `the real reason must be classified, got ${outcomes[0].reason}`)
+  const record = JSON.parse(readFileSync(join(dir, "limit.test__limited.json"), "utf8"))
+  assert(record.reason === "daily-quota", `the cooldown must record the real reason, got ${record.reason}`)
+}
+
 for (const dir of made) rmSync(dir, { recursive: true, force: true })
 
 if (failures > 0) {
