@@ -14,7 +14,7 @@ This inventory captures useful behavior and operational lessons, not a promise t
 | YKB autonomous primary agent | Not carried into the new foundation; requires authority, interruption, and permission design |
 | Review Mode | Not carried into the new foundation; requires user-controlled review/staging semantics |
 | Notifications and remote SSH awareness | Parent-session notifications are rebuilt in Session Experience; SSH/remote awareness remains deferred |
-| Pause/resume and shortcuts | Same-session pause/resume tool is rebuilt; shortcut/TUI delivery remains deferred |
+| Pause/resume and shortcuts | Same-session pause/resume is rebuilt for LaCode-managed workers; native Task children remain under OpenCode's native controls; shortcut/TUI delivery remains deferred |
 | Timeline | Worker timeline projection is rebuilt; rich UI remains deferred |
 | Vocabulary/transcription and clipboard forwarding | Deferred pending an independent value and supportability review |
 | TUI/sidebar | Deferred; keep the plugin surface lightweight |
@@ -31,7 +31,7 @@ The incident also exposed operational blind spots:
 - routed model and actual resumed model can differ;
 - no-claim abort paths can lose failure cause;
 - cancellation may bypass happy-path after-hook accounting;
-- pinned/root sessions can bypass pool-only guards;
+- root/pinned sessions are observed for recurrence and quota-failure evidence but are not automatically admitted to Model Capacity;
 - an agent-visible availability recheck can re-enable a shared exhausted quota;
 - prompt instructions alone cannot enforce retry limits;
 - a paid-slot admission allowance is not a lifetime spend cap.
