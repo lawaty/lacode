@@ -85,6 +85,12 @@ export class OpenCodeWorkerObserver {
   private async fail(worker: Worker, cause: FailureCause, reason = cause) {
     const current = await this.repository.find(worker.id)
     if (!current) return
+    // Aborted events commonly follow an already-confirmed watchdog, recurrence,
+    // or user stop. They are stop acknowledgements, not a new model failure.
+    if (cause === "aborted" && (
+      current.status === "stopped" ||
+      (current.status === "unknown" && current.terminalReason?.includes("abort pending"))
+    )) return
     // OpenCode can publish the same session.error more than once; do not
     // multiply cooldown strikes for one stopped execution.
     if (current.status === "stopped" && current.lastFailureCause === cause) return
