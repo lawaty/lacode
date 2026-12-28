@@ -168,3 +168,14 @@ test("paid spend expires per charge timestamp rather than at a fixed hour bounda
   timestamp = 60 * 60_000 + 1
   assert.equal((await capacity.snapshot()).paidSpend.cents, 50)
 })
+
+test("paid claim accounting keeps the admission policy snapshot after policy changes", async () => {
+  const state = emptyModelCapacityState()
+  state.slots = parseSlots({ slots: [{ model: "paid/model", lastResort: true }] }).slots
+  const repository = memoryRepository(state)
+  const capacity = await createModelCapacity({ repository, paidReserve: 5, now: () => 100 })
+  assert.equal((await capacity.claim({ id: "paid-snapshot", slotIndex: 1, ownerSession: "parent" })).acquired, true)
+  await capacity.updatePaidReserve(0)
+  const released = await capacity.releaseWithUsage("paid-snapshot")
+  assert.equal(released.chargedCents, 5)
+})
