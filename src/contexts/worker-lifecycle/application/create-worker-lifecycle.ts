@@ -225,6 +225,8 @@ export async function createWorkerLifecycle(options: {
     stop,
     resumeReference,
     markResumed,
+    findBySession: (sessionHandle: string) => options.workers.findBySession(sessionHandle),
+    find: (workerId: string) => options.workers.find(workerId),
     complete: (workerId: string) => terminal(workerId, "completed"),
     fail: (workerId: string, reason: string) => terminal(workerId, "failed", reason),
     observeAction,
