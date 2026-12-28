@@ -133,7 +133,10 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     runtime: dispatchRuntime,
   })
   const dispatchTool = createLaCodeDispatchTool(dispatchCoordinator, client, directory)
-  const observer = new OpenCodeWorkerObserver(client, directory, workerRepository, lifecycle, log)
+  const observer = new OpenCodeWorkerObserver(
+    client, directory, workerRepository, lifecycle, log,
+    model => modelCapacity.authoritativeSuccess(model).then(() => undefined),
+  )
   const watchdogPolicy = { ...DEFAULT_WATCHDOG_POLICY, ...settings.watchdog }
   const watchdog = createRunWorkerWatchdog({
     workers: workerRepository,
