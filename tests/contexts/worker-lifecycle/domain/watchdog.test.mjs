@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { evaluateWorker, DEFAULT_WATCHDOG_POLICY } from "../../../../src/contexts/worker-lifecycle/domain/watchdog.ts"
+import { evaluateWorker, DEFAULT_WATCHDOG_POLICY, normalizeWatchdogPolicy } from "../../../../src/contexts/worker-lifecycle/domain/watchdog.ts"
 
 const worker = (overrides = {}) => ({
   id: "worker-1", targetId: "parent-1",
@@ -68,4 +68,12 @@ test("an in-flight tool call suppresses silence alarms but not the absolute runt
 test("idle and waiting delegated workers are not watched as active work", () => {
   assert.equal(evaluateWorker(worker({ status: "idle" }), 3 * 60 * 60_000).kind, "healthy")
   assert.equal(evaluateWorker(worker({ status: "waiting" }), 3 * 60 * 60_000).kind, "healthy")
+})
+
+test("normalizes valid watchdog overrides and rejects non-positive values", () => {
+  assert.deepEqual(normalizeWatchdogPolicy({ intervalMs: 15_000 }), {
+    ...DEFAULT_WATCHDOG_POLICY, intervalMs: 15_000,
+  })
+  assert.throws(() => normalizeWatchdogPolicy({ intervalMs: 0 }), /positive finite number/)
+  assert.throws(() => normalizeWatchdogPolicy({ maxRunMs: Number.NaN }), /positive finite number/)
 })
