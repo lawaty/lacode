@@ -1,0 +1,57 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import { parseSlots } from "../../../../src/contexts/model-capacity/domain/slot.ts"
+import { orderedCandidates, pickSlot, routingSlots } from "../../../../src/contexts/model-capacity/domain/routing.ts"
+
+const slots = parseSlots({ slots: [
+  { model: "p/first", weight: 2, ceiling: 4, context: 128000 },
+  { model: "p/second", weight: 1, context: 256000 },
+  { model: "q/third", weight: 1, context: 512000 },
+] }).slots
+const snapshot = (claims = [], cooldowns = new Map()) => ({ claims, cooldowns })
+
+test("weighted passes fill each slot to weight before the next pass", () => {
+  assert.equal(pickSlot(slots, snapshot()).index, 1)
+  assert.equal(pickSlot(slots, snapshot([{ slotIndex: 1 }])).index, 1)
+  assert.equal(pickSlot(slots, snapshot([{ slotIndex: 1 }, { slotIndex: 1 }])).index, 2)
+})
+
+test("context-aware routing selects the smallest known adequate model", () => {
+  assert.equal(pickSlot(slots, snapshot(), {}, { neededContext: 200000 }).model, "p/second")
+})
+
+test("ordered candidates put the selected slot first and keep alternates", () => {
+  const result = orderedCandidates(slots, snapshot(), {}, { neededContext: 200000 })
+  assert.equal(result[0].model, "p/second")
+  assert.equal(result.length, 2)
+})
+
+test("standby capacity only replaces long-cooled or quarantined primary capacity", () => {
+  const configured = parseSlots({
+    slots: [{ model: "p/a", weight: 1 }, { model: "p/b", weight: 1 }],
+    standbySlots: [{ model: "s/backup", weight: 1 }],
+  }).slots
+  const short = routingSlots(configured, snapshot([], new Map([["p/a", { model: "p/a", until: 20 * 60_000, strikes: 1, reason: "quota", lastFailureAt: 0 }]])), {}, 0)
+  assert.equal(short.primary.some(slot => slot.standby), false)
+  const long = routingSlots(configured, snapshot([], new Map([["p/a", { model: "p/a", until: 2 * 60 * 60_000, strikes: 1, reason: "quota", lastFailureAt: 0 }]])), {}, 0)
+  assert.equal(long.primary.some(slot => slot.standby), true)
+})
+
+test("paid last-resort models are not mixed into ordinary routing", () => {
+  const configured = parseSlots({ slots: [
+    { model: "p/free", weight: 1 },
+    { model: "paid/model", weight: 1, lastResort: true },
+  ] }).slots
+  const result = routingSlots(configured, snapshot())
+  assert.equal(result.primary.length, 1)
+  assert.equal(result.lastResort.length, 0)
+  const exhausted = routingSlots(configured, snapshot([], new Map([["p/free", {
+    model: "p/free", until: 100000, strikes: 1, reason: "quota", lastFailureAt: 0,
+  }]])), {}, 0)
+  assert.equal(exhausted.primary.length, 0)
+  assert.equal(exhausted.lastResort[0].model, "paid/model")
+  assert.equal(pickSlot(configured, snapshot(), {}, { includeLastResort: true, now: 0 }).model, "p/free")
+  assert.equal(pickSlot(configured, snapshot([], new Map([["p/free", {
+    model: "p/free", until: 100000, strikes: 1, reason: "quota", lastFailureAt: 0,
+  }]])), {}, { includeLastResort: true, now: 0 }).model, "paid/model")
+})
