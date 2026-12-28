@@ -63,3 +63,12 @@ test("uses OpenCode connected providers as the credential authority but keeps it
   assert.equal(providerReady("opencode/model", { connectedProviders: new Set() }), true)
   assert.equal(providerReady("provider/model", {}), true)
 })
+
+test("rejects models marked deprecated by the OpenCode catalog", () => {
+  const configured = parseSlots({ slots: [{ model: "p/deprecated" }] }).slots
+  const result = routingSlots(configured, snapshot(), {
+    connectedProviders: new Set(["p"]),
+    catalog: new Map([["p/deprecated", "deprecated"]]),
+  })
+  assert.equal(result.primary.length, 0)
+})
