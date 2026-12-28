@@ -84,10 +84,10 @@ export function validateMap(input: {
   if (nonBlank > spec.budget) add("budget", `${nonBlank} non-blank lines exceeds ${spec.budget}`)
   if (entries.length < spec.minEntries) add("charter", `Expected at least ${spec.minEntries} useful entries for: ${spec.charter}`)
   if (entries.length && !entries.some(entry => entry.marker === "binding")) add("charter", "At least one binding constraint is required")
-  if (/^\\s*(?:#{1,6}\\s*)?(?:\\*\\*)?(?:Context|Decision|Consequences|Alternatives|Status|Trade-?offs|Rationale)(?:\\*\\*)?\\s*(?::|$)/im.test(input.text)) {
+  if (/^\s*(?:#{1,6}\s*)?(?:\*\*)?(?:Context|Decision|Consequences|Alternatives|Status|Trade-?offs|Rationale)(?:\*\*)?\s*(?::|$)/im.test(input.text)) {
     add("schema", "Decision-record narrative is not allowed; record only the operative constraint")
   }
-  if (/\\b(?:archive of record|this (?:is|file is|map is) the only (?:copy|record)|exists only (?:in|here)|survives only here)\\b/i.test(input.text)) {
+  if (/\b(?:archive of record|this (?:is|file is|map is) the only (?:copy|record)|exists only (?:in|here)|survives only here)\b/i.test(input.text)) {
     add("archive", "The derived map must never claim to be the only copy or archive of record")
   }
   const starts = new Set(entries.map(entry => entry.startLine))
@@ -113,7 +113,16 @@ export function validateMap(input: {
     if (source.modifiedAt !== undefined && source.modifiedAt > verifiedAt + DAY) add("stale", `Source changed after verification; re-check ${entry.pointer}`, line)
     const numericClaims = entry.rule.match(/\b\d+(?:\.\d+)?\b/g) ?? []
     const sourceText = source.text ?? ""
-    for (const number of numericClaims) if (!sourceText.includes(number)) add("stale", `Numeric claim ${number} is absent from the cited source`, line)
+    for (const number of numericClaims) if (!sourceText.includes(number)) add("stale", \`Numeric claim \${number} is absent from the cited source\`, line)
+    const words = entry.rule.toLowerCase().match(/[a-z0-9_]+/g) ?? []
+    const normalizedSource = sourceText.toLowerCase().replace(/[^a-z0-9_]+/g, " ")
+    for (let offset = 0; offset <= words.length - 8; offset++) {
+      const phrase = words.slice(offset, offset + 8).join(" ")
+      if (phrase.length > 35 && normalizedSource.includes(phrase)) {
+        add("restatement", "Entry repeats a long verbatim span from its cited source; summarize the constraint and point to the source", line)
+        break
+      }
+    }
   }
   const seen = new Map<string, string>()
   for (const entry of entries) {
