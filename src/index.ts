@@ -20,11 +20,11 @@ import { OpenCodeNotificationRuntime } from "./contexts/session-experience/infra
 import { createWorkerControlTool } from "./contexts/session-experience/infrastructure/opencode/worker-control-tool.ts"
 import { createWorkerStatusTool } from "./contexts/session-experience/infrastructure/opencode/worker-status-tool.ts"
 import { CARTOGRAPHER_PROMPT } from "./contexts/project-knowledge/infrastructure/opencode/cartographer-prompt.ts"
-import { ProjectChangeTracker, type ProjectSnapshot } from "./contexts/project-knowledge/infrastructure/project-change-tracker.ts"
+import { ProjectChangeTracker } from "./contexts/project-knowledge/infrastructure/project-change-tracker.ts"
+import { createCartographerScheduler } from "./contexts/project-knowledge/application/create-cartographer-scheduler.ts"
+import { OpenCodeCartographerDispatcher } from "./contexts/project-knowledge/infrastructure/opencode/open-code-cartographer-dispatcher.ts"
 import { createLaCodeContextTool } from "./contexts/project-knowledge/infrastructure/opencode/lacode-context-tool.ts"
 import { FileProjectKnowledgeRepository } from "./contexts/project-knowledge/infrastructure/file-project-knowledge-repository.ts"
-import { maintainProjectKnowledge } from "./contexts/project-knowledge/application/maintain-project-knowledge.ts"
-import { auditProjectKnowledge } from "./contexts/project-knowledge/application/audit-project-knowledge.ts"
 
 const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {}) => {
   const settings = pluginOptions as {
@@ -197,67 +197,18 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
   }
 
   const projectChanges = new ProjectChangeTracker(directory, paths.data.state)
-  const cartographerEnabled = settings.cartographer?.enabled !== false
-  let cartographerInFlight = false
-  const cartographerSnapshots = new Map<string, ProjectSnapshot>()
-  const scheduleCartographer = async (sessionId: string) => {
-    if (!cartographerEnabled || !cartographerAgentReady || cartographerInFlight) return
-    cartographerInFlight = true
-    try {
-      const existingCartographer = (await workerRepository.list()).find(worker =>
+  const cartographerScheduler = createCartographerScheduler({
+    repository: knowledgeRepository,
+    changes: projectChanges,
+    dispatcher: new OpenCodeCartographerDispatcher(client, directory, dispatchCoordinator, cartographerAgentName),
+    workers: {
+      hasActiveCartographer: async () => (await workerRepository.list()).some(worker =>
         worker.agent === cartographerAgentName &&
         (worker.status === "starting" || worker.status === "running" || worker.status === "handed-off" || worker.status === "waiting" || worker.status === "unknown"),
-      )
-      if (existingCartographer) return
-      const projectSnapshot = await projectChanges.capture()
-      const changedFiles = await projectChanges.changedFiles(250, projectSnapshot)
-      const currentAudit = await auditProjectKnowledge(knowledgeRepository)
-      if (!changedFiles.length && currentAudit.ok) return
-      const missingMaps = (await Promise.all(["architecture.md", "contexts.md", "conventions.md", "workflows.md", "decisions.md", "vocab.md"].map(file => knowledgeRepository.readMap(file)))).some(value => value === undefined)
-      const mode = missingMaps ? "initialize" : changedFiles.length ? "update" : "review"
-      const session = await client.session.get({ path: { id: sessionId }, query: { directory } })
-      if (session.error || !session.data) return
-      const messages = await client.session.messages({ path: { id: sessionId }, query: { directory } })
-      if (messages.error) return
-      const parentMessage = [...(messages.data ?? [])].reverse().find(message => message.info.role === "assistant")
-      if (!parentMessage) return
-      const agent = cartographerAgentName
-      const requestId = "cartographer:" + sessionId + ":" + parentMessage.info.id
-      const result = await dispatchCoordinator.dispatch({
-        id: requestId,
-        parentSessionId: sessionId,
-        parentMessageId: parentMessage.info.id,
-        parentAgent: parentMessage.info.agent,
-        ...(session.data.permission ? { parentPermission: session.data.permission } : {}),
-        ...(parentMessage.info.variant ? { parentVariant: parentMessage.info.variant } : {}),
-        description: "Refresh the project context map",
-        prompt: [
-          "Maintain the six-file project navigation map under .lacode/context/ using the Cartographer instructions.",
-          "Mode: " + mode,
-          ...(currentAudit.issues.length ? ["Current map findings:", ...currentAudit.issues.slice(0, 30).map(issue => "- " + issue.file + (issue.line ? ":" + issue.line : "") + " [" + issue.kind + "] " + issue.message)] : []),
-          "Files changed since the last successful map run:",
-          ...changedFiles.map(file => "- " + file),
-          "Inspect only relevant files and immediate neighbors. Do not modify source or project documentation.",
-          "If no material architectural or workflow knowledge changed, leave the map untouched.",
-        ].join("\\n"),
-        subagentType: agent,
-        background: true,
-      })
-      if (result.kind === "dispatched" || result.kind === "resumed") {
-        cartographerSnapshots.set(result.receipt.taskId, projectSnapshot)
-        await log("Scheduled Cartographer update", { sessionId: result.receipt.taskId, changedFiles: changedFiles.length })
-      } else {
-        await log("Cartographer update was not scheduled", {
-          parentSessionId: sessionId,
-          reason: result.kind === "failed" ? result.reason : result.reason,
-        })
-      }
-    } catch (error) {
-      await log("Cartographer scheduling failed", { error: error instanceof Error ? error.message : String(error) })
-    } finally {
-      cartographerInFlight = false
-    }
-  }
+      ),
+    },
+    enabled: settings.cartographer?.enabled !== false,
+  })
 
   const watchdogTimer = setInterval(() => {
     void watchdog().then(() => observer.notifyAllPending()).catch(error => log("Worker watchdog sweep failed", {
@@ -303,20 +254,18 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
         await observer.onEvent(event)
         if (event.type === "session.idle") {
           const worker = await workerRepository.findBySession(event.properties.sessionID)
-          if (worker?.role === "root") void scheduleCartographer(event.properties.sessionID)
+          if (worker?.role === "root" && cartographerAgentReady) {
+            void cartographerScheduler.schedule(event.properties.sessionID).then(result => {
+              if (result.kind !== "skipped") return log("Cartographer scheduling result", result)
+            }).catch(error => log("Cartographer scheduling failed", {
+              error: error instanceof Error ? error.message : String(error),
+            }))
+          }
           if (worker?.role === "delegated" && worker.agent === cartographerAgentName) {
-            const lifecycle = await maintainProjectKnowledge(knowledgeRepository)
-            const audit = await auditProjectKnowledge(knowledgeRepository)
-            const snapshot = cartographerSnapshots.get(event.properties.sessionID)
-            if (audit.ok && snapshot && (worker.status === "idle" || worker.status === "completed")) {
-              await projectChanges.markSnapshot(snapshot)
-            }
-            if (worker.status === "idle" || worker.status === "completed" || worker.status === "stopped" || worker.status === "failed") {
-              cartographerSnapshots.delete(event.properties.sessionID)
-            }
+            const { lifecycle: knowledgeLifecycle, audit } = await cartographerScheduler.complete(event.properties.sessionID, worker.status)
             await log("Cartographer map validation completed", {
               sessionId: event.properties.sessionID,
-              removedProvisionalLines: lifecycle.removed.reduce((sum, item) => sum + item.lines, 0),
+              removedProvisionalLines: knowledgeLifecycle.removed.reduce((sum, item) => sum + item.lines, 0),
               issues: audit.issues.length,
               ok: audit.ok,
               ...(audit.issues.length ? { findings: audit.issues.slice(0, 20).map(issue => issue.file + (issue.line ? ":" + issue.line : "") + " [" + issue.kind + "] " + issue.message) } : {}),
