@@ -38,7 +38,7 @@ export type WorkerReceipt = {
   model: string
   slotIndex: number
   claimId: string
-  status: "pending" | "running" | "completed"
+  status: "pending" | "running" | "completed" | "stopped" | "failed"
   background: boolean
   output?: string
 }
