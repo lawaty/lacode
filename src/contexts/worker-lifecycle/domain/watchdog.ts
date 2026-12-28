@@ -14,6 +14,14 @@ export const DEFAULT_WATCHDOG_POLICY: WatchdogPolicy = {
   noProgressMs: 10 * 60_000,
   maxRunMs: 2 * 60 * 60_000,
 }
+export function normalizeWatchdogPolicy(overrides: Partial<WatchdogPolicy> = {}): WatchdogPolicy {
+  const policy = { ...DEFAULT_WATCHDOG_POLICY, ...overrides }
+  for (const [name, value] of Object.entries(policy)) {
+    if (!Number.isFinite(value) || value <= 0) throw new Error("Watchdog policy " + name + " must be a positive finite number")
+  }
+  return policy
+}
+
 export type WatchdogDecision =
   | { kind: "healthy" }
   | { kind: "stop"; reason: "silent" | "stalled" | "overran"; ageMs: number; idleMs: number; noProgressMs: number }
