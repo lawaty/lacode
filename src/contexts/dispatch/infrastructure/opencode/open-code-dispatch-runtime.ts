@@ -120,7 +120,8 @@ function retryableModelFailure(error: unknown): boolean {
   if (detail.status === 401 || detail.status === 404 || detail.status === 422 || detail.status === 429) return true
   if (detail.status === 403) return false
   if (detail.status === 400) return /model|quota|context|token|rate.?limit/.test(message)
-  return /quota|billing|insufficient credits|model.*not found|rate.?limit|context window/.test(message)
+  if (detail.status !== undefined && detail.status >= 500) return true
+  return true
 }
 
 export class OpenCodeDispatchRuntime implements DispatchRuntime {
