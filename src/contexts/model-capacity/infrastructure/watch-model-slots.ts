@@ -23,6 +23,11 @@ export function watchModelSlots(options: {
   let closed = false
 
   const report = (error: unknown) => options.onError?.(error)
+  const discardPending = () => {
+    pending = undefined
+    if (retry) clearTimeout(retry)
+    retry = undefined
+  }
   const applyPending = async () => {
     if (closed || !pending) return
     try {
@@ -47,12 +52,14 @@ export function watchModelSlots(options: {
         ...(options.configDirectory ? { configDirectory: options.configDirectory } : {}),
       })
       if (!source.slots.length) {
+        discardPending()
         report(new Error(source.problems.join("; ") || "Model pool reload produced no usable slots"))
         return
       }
       pending = source
       await applyPending()
     } catch (error) {
+      discardPending()
       report(error)
     }
   }
