@@ -87,8 +87,9 @@ export class OpenCodeWorkerObserver {
       id: this.workerId(info.id),
       targetId: info.parentID ?? info.id,
       reference: { runtime: "opencode", sessionHandle: info.id },
-      agent: "unknown",
-      actualModel: "unknown",
+      agent: info.agent ?? "unknown",
+      actualModel: info.model?.providerID && info.model.modelID
+        ? info.model.providerID + "/" + info.model.modelID : "unknown",
       role: info.parentID ? "delegated" : "root",
     })
   }
