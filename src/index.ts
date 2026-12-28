@@ -19,7 +19,7 @@ import { createWorkerNotificationService } from "./contexts/session-experience/a
 import { OpenCodeNotificationRuntime } from "./contexts/session-experience/infrastructure/opencode/open-code-notification-runtime.ts"
 import { createWorkerControlTool } from "./contexts/session-experience/infrastructure/opencode/worker-control-tool.ts"
 import { createWorkerStatusTool } from "./contexts/session-experience/infrastructure/opencode/worker-status-tool.ts"
-import { CARTOGRAPHER_PROMPT } from "./contexts/project-knowledge/infrastructure/opencode/cartographer-prompt.ts"
+import { CARTOGRAPHER_AGENT_NAME, createCartographerAgentDefinition } from "./contexts/project-knowledge/infrastructure/opencode/cartographer-agent.ts"
 import { ProjectChangeTracker } from "./contexts/project-knowledge/infrastructure/project-change-tracker.ts"
 import { createCartographerScheduler } from "./contexts/project-knowledge/application/create-cartographer-scheduler.ts"
 import { OpenCodeCartographerDispatcher } from "./contexts/project-knowledge/infrastructure/opencode/open-code-cartographer-dispatcher.ts"
@@ -150,7 +150,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
   let cartographerAgentReady = false
   const workerControlTool = createWorkerControlTool(lifecycle, dispatchCoordinator, client, directory)
   const workerStatusTool = createWorkerStatusTool(workerRepository)
-  const cartographerAgentName = "lacode-context"
+  const cartographerAgentName = CARTOGRAPHER_AGENT_NAME
   const notifications = createWorkerNotificationService({
     workers: {
       list: () => workerRepository.list(),
@@ -227,25 +227,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
         })
         return
       }
-      mutable.agent[cartographerAgentName] = {
-          description: "LaCode Cartographer. Maintains the project's concise, validated .lacode/context navigation map.",
-          mode: "subagent",
-          temperature: 0.1,
-          prompt: CARTOGRAPHER_PROMPT,
-          permission: {
-            read: { "*": "allow", ".env*": "deny", "*/.env*": "deny", "**/.env*": "deny", "**/*.pem": "deny", "**/*.key": "deny" },
-            glob: "allow", grep: { "*": "allow", ".env*": "deny", "*/.env*": "deny", "**/.env*": "deny", "**/*.pem": "deny", "**/*.key": "deny" }, list: "allow",
-            edit: { "*": "deny", ".lacode/context/**": "allow", "*/.lacode/context/**": "allow" },
-            bash: {
-              "*": "deny", "pwd": "allow", "ls *": "allow", "find *": "allow",
-              "wc *": "allow", "stat *": "allow", "git status*": "allow",
-              "git log*": "allow", "git ls-files*": "allow",
-            },
-            task: { "*": "deny" },
-            question: "deny",
-            external_directory: { "*": "deny" },
-          },
-        }
+      mutable.agent[cartographerAgentName] = createCartographerAgentDefinition()
       cartographerAgentReady = true
     },
     tool: { lacode_dispatch: dispatchTool, lacode_context: contextTool, lacode_worker_control: workerControlTool, lacode_status: workerStatusTool },
