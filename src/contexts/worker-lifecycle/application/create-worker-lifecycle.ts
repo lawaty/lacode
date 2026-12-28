@@ -64,6 +64,26 @@ export async function createWorkerLifecycle(options: {
     return updated
   }
 
+  async function toolStarted(workerId: string, callId: string): Promise<Worker> {
+    const current = await options.workers.find(workerId)
+    if (!current) throw new Error(`Unknown worker: ${workerId}`)
+    const calls = [...new Set([...(current.activeToolCalls ?? []), callId])].slice(-64)
+    const updated = { ...recordWorkerActivity(current, now(), false), activeToolCalls: calls }
+    await options.workers.save(updated)
+    if (updated.capacityClaimId) await options.capacityHeartbeat?.(updated.capacityClaimId, now())
+    return updated
+  }
+
+  async function toolFinished(workerId: string, callId: string): Promise<Worker> {
+    const current = await options.workers.find(workerId)
+    if (!current) throw new Error(`Unknown worker: ${workerId}`)
+    const calls = (current.activeToolCalls ?? []).filter(id => id !== callId)
+    const updated = recordWorkerActivity({ ...current, activeToolCalls: calls }, now(), false)
+    await options.workers.save(updated)
+    if (updated.capacityClaimId) await options.capacityHeartbeat?.(updated.capacityClaimId, now())
+    return updated
+  }
+
   async function activate(workerId: string): Promise<Worker> {
     const current = await options.workers.find(workerId)
     if (!current) throw new Error(`Unknown worker: ${workerId}`)
@@ -167,6 +187,8 @@ export async function createWorkerLifecycle(options: {
   return {
     register,
     progress,
+    toolStarted,
+    toolFinished,
     activate,
     idle,
     resetActionHistory,
