@@ -19,17 +19,16 @@ export async function createModelCapacity(options: {
   const availability = async (): Promise<ModelAvailability> => options.availability ? options.availability() : {}
 
   async function prune(state: ModelCapacityState, timestamp: number) {
+    state.paidSpendEvents ??= []
+    state.paidSpendEvents = state.paidSpendEvents.filter(event => event.at > timestamp - 60 * 60_000 && event.at <= timestamp)
     const active = activeClaims(state, timestamp, options.claimTtlMs)
     const activeIds = new Set(active.map(claim => claim.id))
     const expiredPaid = state.claims.filter(claim => !activeIds.has(claim.id) && claim.lastResort)
     if (expiredPaid.length) {
-      const current = currentPaidSpend(state, timestamp)
       const fallbackCharge = expiredPaid.length * paidPolicy.centsPerSlotPerHour
-      state.paidSpend = {
-        windowStart: current.cents === 0 ? timestamp : current.windowStart,
-        cents: current.cents + fallbackCharge,
-      }
+      state.paidSpendEvents.push({ at: timestamp, cents: fallbackCharge })
     }
+    state.paidSpend = currentPaidSpend(state, timestamp)
     state.claims = active
   }
 
@@ -216,11 +215,9 @@ export async function createModelCapacity(options: {
           : undefined
         chargedCents = cost ?? paidPolicy.centsPerSlotPerHour
         const timestamp = now()
-        const current = currentPaidSpend(state, timestamp)
-        state.paidSpend = {
-          windowStart: current.cents === 0 ? timestamp : current.windowStart,
-          cents: current.cents + chargedCents,
-        }
+        state.paidSpendEvents ??= []
+        state.paidSpendEvents.push({ at: timestamp, cents: chargedCents })
+        state.paidSpend = currentPaidSpend(state, timestamp)
       }
       state.claims = state.claims.filter(item => item.id !== claimId)
       return { released: true, ...(chargedCents === undefined ? {} : { chargedCents }) }
@@ -268,11 +265,9 @@ export async function createModelCapacity(options: {
     if (!Number.isFinite(cents) || cents < 0) throw new Error("Paid usage must be a non-negative amount in cents")
     return options.repository.transact(state => {
       const timestamp = now()
-      const current = currentPaidSpend(state, timestamp)
-      state.paidSpend = {
-        windowStart: current.cents === 0 ? timestamp : current.windowStart,
-        cents: current.cents + cents,
-      }
+      state.paidSpendEvents ??= []
+      state.paidSpendEvents.push({ at: timestamp, cents })
+      state.paidSpend = currentPaidSpend(state, timestamp)
       return { ...state.paidSpend }
     })
   }
