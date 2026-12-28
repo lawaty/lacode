@@ -207,6 +207,16 @@ export async function createWorkerLifecycle(options: {
     return current.reference
   }
 
+  async function confirmStopped(workerId: string, reason: string): Promise<Worker> {
+    const current = await options.workers.find(workerId)
+    if (!current) throw new Error(`Unknown worker: ${workerId}`)
+    await options.workers.recordStop(workerId, true, now(), reason)
+    await releaseWorkerCapacity(workerId)
+    const updated = await options.workers.find(workerId)
+    if (!updated) throw new Error("Worker disappeared after confirmed stop")
+    return updated
+  }
+
   async function markResumed(workerId: string): Promise<Worker> {
     const resumed = await transition(workerId, "running", "Resumed by the owning agent/spawner in the same session")
     const updated = { ...resumed, parentNotifiedAt: undefined, parentNotificationAttemptedAt: undefined }
@@ -274,6 +284,7 @@ export async function createWorkerLifecycle(options: {
     stop,
     resumeReference,
     markResumed,
+    confirmStopped,
     markParentNotified,
     markParentNotificationAttempt,
     waitForChild,
