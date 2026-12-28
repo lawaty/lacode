@@ -1,11 +1,9 @@
 import { tool } from "@opencode-ai/plugin"
 import { z } from "zod"
-import type { PluginInput } from "@opencode-ai/plugin"
 import type { WorkerRepository } from "../../../worker-lifecycle/application/ports.ts"
 import { projectWorkerTimeline } from "../../domain/timeline.ts"
 
-type Client = PluginInput["client"]
-export function createWorkerStatusTool(repository: WorkerRepository, client: Client, directory: string) {
+export function createWorkerStatusTool(repository: WorkerRepository) {
   return tool({
     description: "Show the current LaCode worker timeline for this parent session, including task IDs needed for pause or resume.",
     args: {
