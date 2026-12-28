@@ -13,6 +13,8 @@ export async function createWorkerLifecycle(options: {
   actionPolicy?: ActionRecurrencePolicy
   failureBlockAt?: number
   capacityHeartbeat?: (claimId: string, timestamp: number) => Promise<boolean>
+  capacityRelease?: (claimId: string) => Promise<boolean>
+  capacityReacquire?: (worker: Worker) => Promise<boolean>
 }) {
   const now = options.now ?? Date.now
   const actions = new ActionRecurrenceDetector(options.actionPolicy)
@@ -25,18 +27,19 @@ export async function createWorkerLifecycle(options: {
   const recordFailure = createRecordFailure({ policy: failures, workers: options.workers, persistSnapshot })
 
   async function register(input: {
-    id: string; targetId: string; reference: WorkerReference; agent: string; actualModel?: string; role?: "root" | "delegated"; capacityClaimId?: string
+    id: string; targetId: string; reference: WorkerReference; agent: string; actualModel?: string; role?: "root" | "delegated"; capacityClaimId?: string; capacitySlotIndex?: number
   }): Promise<Worker> {
     const existing = await options.workers.findBySession(input.reference.sessionHandle)
     if (existing) {
       const updated = {
         ...existing,
         ...(input.capacityClaimId ? { capacityClaimId: input.capacityClaimId } : {}),
+        ...(input.capacitySlotIndex ? { capacitySlotIndex: input.capacitySlotIndex } : {}),
         ...(input.actualModel && input.actualModel !== "unknown" ? { actualModel: input.actualModel } : {}),
         ...(input.agent && input.agent !== "unknown" ? { agent: input.agent } : {}),
         updatedAt: Math.max(now(), existing.updatedAt),
       }
-      if (updated.capacityClaimId !== existing.capacityClaimId || updated.actualModel !== existing.actualModel || updated.agent !== existing.agent) {
+      if (updated.capacityClaimId !== existing.capacityClaimId || updated.capacitySlotIndex !== existing.capacitySlotIndex || updated.actualModel !== existing.actualModel || updated.agent !== existing.agent) {
         await options.workers.save(updated)
         return updated
       }
@@ -147,6 +150,7 @@ export async function createWorkerLifecycle(options: {
     if (!current) throw new Error(`Unknown worker: ${workerId}`)
     const updated = transitionWorker(current, status, Math.max(now(), current.updatedAt), reason).worker
     await options.workers.save(updated)
+    if ((status === "completed" || status === "failed") && current.capacityClaimId) await options.capacityRelease?.(current.capacityClaimId)
     return updated
   }
 
@@ -159,6 +163,7 @@ export async function createWorkerLifecycle(options: {
     catch (error) { result = { stopped: false, detail: error instanceof Error ? error.message : String(error) } }
     const persistedReason = result.stopped ? reason : `${reason}; abort pending: ${result.detail ?? "OpenCode did not confirm the abort"}`
     await options.workers.recordStop(workerId, result.stopped, now(), persistedReason)
+    if (result.stopped && current.capacityClaimId) await options.capacityRelease?.(current.capacityClaimId)
     const worker = await options.workers.find(workerId)
     if (!worker) throw new Error("Worker disappeared after stop operation")
     return { worker, ...result }
@@ -177,6 +182,10 @@ export async function createWorkerLifecycle(options: {
     if (current.lastFailureCause) {
       const decision = failures.decisionFor(current.targetId, current.actualModel, current.lastFailureCause as FailureObservation["cause"])
       if (decision.kind === "block") throw new Error(decision.reason ?? "Repeated identical failure blocks unchanged resume")
+    }
+    if (current.capacityClaimId && current.capacitySlotIndex !== undefined) {
+      const acquired = await options.capacityReacquire?.(current)
+      if (!acquired) throw new Error("No model capacity is available to resume this worker")
     }
     return current.reference
   }
