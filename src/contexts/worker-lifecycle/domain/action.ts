@@ -10,9 +10,9 @@ export type ActionSignature = { tool: string; argumentsFingerprint: string; outp
 
 const SENSITIVE_KEY = /token|secret|password|authorization|api.?key|credential|cookie/i
 const SENSITIVE_VALUE = [
-  /(Bearer\\s+)[A-Za-z0-9._~+\\/-]+/gi,
-  /\\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\\b/g,
-  /((?:api[_-]?key|access[_-]?token|client[_-]?secret)\\s*[:=]\\s*)[^\\s,;]+/gi,
+  /(Bearer\s+)[A-Za-z0-9._~+\/-]+/gi,
+  /\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g,
+  /((?:api[_-]?key|access[_-]?token|client[_-]?secret)\s*[:=]\s*)[^\s,;]+/gi,
 ]
 function canonical(value: unknown, depth = 0): unknown {
   if (depth > 8) return "[depth-limited]"
