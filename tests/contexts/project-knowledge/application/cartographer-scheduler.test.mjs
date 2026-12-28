@@ -72,3 +72,23 @@ test("manual Cartographer review forces a run and carries its focus", async () =
   assert.equal(dispatched[0].mode, "review")
   assert.equal(dispatched[0].focus, "quota and dispatch boundaries")
 })
+
+test("failed or stopped Cartographer runs release the scheduler slot without acknowledging changes", async () => {
+  let marked = 0
+  const scheduler = createCartographerScheduler({
+    repository: repository(),
+    changes: {
+      capture: async () => ({ "src.ts": "changed" }),
+      changedFiles: async () => ["src.ts"],
+      markSnapshot: async () => { marked++ },
+    },
+    dispatcher: { dispatch: async () => ({ kind: "dispatched", taskId: "failed-child" }) },
+    workers: { hasActiveCartographer: async () => false },
+  })
+  await scheduler.schedule("parent")
+  const completed = await scheduler.complete("failed-child", "failed")
+  assert.equal(completed.audit.ok, true)
+  assert.equal(marked, 0)
+  const retry = await scheduler.schedule("parent")
+  assert.equal(retry.kind, "dispatched")
+})
