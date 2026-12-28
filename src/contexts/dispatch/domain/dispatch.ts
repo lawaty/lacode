@@ -7,6 +7,7 @@ export type DispatchRequest = {
   parentSessionId: string
   parentMessageId: string
   parentAgent: string
+  parentPermission?: Array<{ permission: string; pattern: string; action: "allow" | "ask" | "deny" }>
   parentVariant?: string
   description: string
   prompt: string
