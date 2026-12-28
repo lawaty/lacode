@@ -39,6 +39,7 @@ test("delegated workers release capacity while waiting and restore the same clai
     find: async id => records.get(id),
     findBySession: async id => [...records.values()].find(worker => worker.reference.sessionHandle === id),
     save: async worker => { records.set(worker.id, worker) },
+    create: async worker => { records.set(worker.id, worker) },
     savePolicySnapshots: async () => {},
     loadPolicySnapshots: async () => ({}),
     recordAction: async () => {},
