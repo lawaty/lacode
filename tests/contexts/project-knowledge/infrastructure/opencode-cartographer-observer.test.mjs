@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { OpenCodeCartographerObserver } from "../../../../../src/contexts/project-knowledge/infrastructure/opencode/open-code-cartographer-observer.ts"
+import { OpenCodeCartographerObserver } from "../../../../src/contexts/project-knowledge/infrastructure/opencode/open-code-cartographer-observer.ts"
 
 test("Cartographer observer schedules root idle work and completes terminal child sessions", async () => {
   const records = new Map([
