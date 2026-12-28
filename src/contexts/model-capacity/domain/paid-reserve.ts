@@ -25,7 +25,12 @@ export function evaluatePaidReserve(input: {
   return { allowed: true, budgetCents, spentCents, inFlightCents, remainingCents, reason: "No ordinary capacity is routable and rolling-hour paidReserve headroom remains." }
 }
 
-export type PaidAssistantUsage = { input: number; output: number; models: string[] }
+export type PaidAssistantUsage = {
+  input: number
+  output: number
+  models: string[]
+  byModel?: Record<string, { input: number; output: number }>
+}
 
 export function assistantUsage(messages: Array<{
   info?: {
@@ -38,18 +43,25 @@ export function assistantUsage(messages: Array<{
   let input = 0
   let output = 0
   const models = new Set<string>()
+  const byModel: Record<string, { input: number; output: number }> = {}
   for (const message of messages) {
     if (message.info?.role !== "assistant") continue
     const tokens = message.info.tokens
-    if (tokens) {
-      input += Number(tokens.input) || 0
-      output += (Number(tokens.output) || 0) + (Number(tokens.reasoning) || 0)
-    }
-    if (message.info.providerID && message.info.modelID) {
-      models.add(message.info.providerID + "/" + message.info.modelID)
+    const model = message.info.providerID && message.info.modelID
+      ? message.info.providerID + "/" + message.info.modelID
+      : undefined
+    const messageInput = Number(tokens?.input) || 0
+    const messageOutput = (Number(tokens?.output) || 0) + (Number(tokens?.reasoning) || 0)
+    input += messageInput
+    output += messageOutput
+    if (model) {
+      models.add(model)
+      byModel[model] ??= { input: 0, output: 0 }
+      byModel[model]!.input += messageInput
+      byModel[model]!.output += messageOutput
     }
   }
-  return { input, output, models: [...models] }
+  return { input, output, models: [...models], byModel }
 }
 
 export function paidCostCents(input: {
