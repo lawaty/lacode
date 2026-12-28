@@ -1,17 +1,17 @@
 # Development method
 
-## Model first
+## Feature-first implementation
 
-For each capability, work in this order:
+Work vertically inside the owning bounded context. For each capability, use this order:
 
 1. **Context:** define ownership, responsibility, and boundaries.
 2. **Domain:** identify entities/value objects, state transitions, invariants, and policies.
-3. **Application:** define use cases, inputs, outputs, and expected failure outcomes.
-4. **Contracts:** define ports and runtime-independent DTOs/events.
-5. **Infrastructure:** implement OpenCode, filesystem, provider, process, and OS adapters.
-6. **Delivery:** expose tools, hooks, commands, CLI/TUI, or notifications only where required.
+3. **Application:** define use cases, inputs, outputs, and feature-owned ports.
+4. **Infrastructure:** implement the adapters this feature needs (OpenCode, filesystem, provider, process, OS).
+5. **Delivery:** expose tools, hooks, commands, CLI/TUI, or notifications from this feature only where required.
+6. **Composition:** wire completed feature modules in the root `src/index.ts`.
 
-Do not create abstractions or directories just to satisfy a template. A small capability may live in one cohesive module while respecting dependency direction.
+Do not create abstractions or directories just to satisfy a template. A small capability may live in one cohesive module while respecting dependency direction. There is no global infrastructure/application/domain/contracts layer.
 
 ## TDD loop
 
@@ -24,14 +24,14 @@ For each behavior:
 5. Refactor without changing behavior.
 6. Add contract/integration tests when crossing a runtime boundary.
 
-Tests should describe behavior and invariants, not mirror private implementation details.
+Tests should describe behavior and invariants, not mirror private implementation details. Keep tests grouped by feature and layer.
 
 ## Work slicing
 
 - Deliver one vertical capability slice at a time.
 - Keep changes small enough to review and revert.
 - Do not mix unrelated refactors with behavior changes.
-- Update domain/contracts/docs when behavior changes.
+- Update the owning feature's domain/contracts/docs when behavior changes.
 - Record material architectural changes in this document or an ADR.
 - Do not mark a capability complete based only on compilation.
 
