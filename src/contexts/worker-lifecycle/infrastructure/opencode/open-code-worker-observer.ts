@@ -40,13 +40,13 @@ export class OpenCodeWorkerObserver {
   }
 
   private async register(info: SessionInfo): Promise<Worker | undefined> {
-    if (!info.parentID) return
     return this.lifecycle.register({
       id: this.workerId(info.id),
-      targetId: info.parentID,
+      targetId: info.parentID ?? info.id,
       reference: { runtime: "opencode", sessionHandle: info.id },
       agent: "unknown",
       actualModel: "unknown",
+      role: info.parentID ? "delegated" : "root",
     })
   }
 
@@ -99,9 +99,16 @@ export class OpenCodeWorkerObserver {
   }
 
   private async observeMessage(info: Extract<Event, { type: "message.updated" }>["properties"]["info"]) {
-    if (info.role !== "assistant") return
     const worker = await this.find(info.sessionID)
     if (!worker) return
+    if (info.role === "user") {
+      if (worker.role === "root") {
+        await this.lifecycle.resetActionHistory(worker.id)
+        await this.lifecycle.clearFailureStreak(worker.targetId)
+        await this.lifecycle.activate(worker.id)
+      }
+      return
+    }
     const updated = await this.updateModel(worker, info.providerID, info.modelID)
     // Provider/session failures are recorded from the authoritative session.error
     // event below; message.updated may be emitted repeatedly while the same
@@ -146,15 +153,23 @@ export class OpenCodeWorkerObserver {
         if (worker) await this.fail(worker, classifyFailure(event.properties.error))
         break
       }
+      case "session.status": {
+        if (event.properties.status.type !== "busy") break
+        const worker = await this.find(event.properties.sessionID)
+        if (worker) await this.lifecycle.activate(worker.id)
+        break
+      }
       case "session.idle": {
         const worker = await this.find(event.properties.sessionID)
-        if (worker && worker.status === "unknown" && worker.terminalReason?.includes("watchdog abort pending")) {
+        if (worker?.role === "root" && worker.status === "running") {
+          await this.lifecycle.idle(worker.id)
+        } else if (worker && worker.status === "unknown" && worker.terminalReason?.includes("watchdog abort pending")) {
           await this.lifecycle.recordFailure({
             workerId: worker.id, targetId: worker.targetId, actualModel: worker.actualModel,
             cause: "timeout", occurredAt: Date.now(),
           })
           await this.log("Worker became idle after a watchdog abort request; marked stopped with its context retained", { workerId: worker.id })
-        } else if (worker && worker.status !== "stopped" && worker.status !== "completed" && worker.status !== "failed" && worker.status !== "unknown") {
+        } else if (worker?.role === "delegated" && worker.status !== "stopped" && worker.status !== "completed" && worker.status !== "failed" && worker.status !== "unknown") {
           await this.lifecycle.complete(worker.id)
           await this.log("Worker completed", { workerId: worker.id })
         }
@@ -163,7 +178,7 @@ export class OpenCodeWorkerObserver {
       case "session.deleted": {
         const worker = await this.find(event.properties.info.id)
         if (worker && worker.status !== "completed" && worker.status !== "failed") {
-          await this.lifecycle.transition(worker.id, "unknown", "OpenCode session was deleted before terminal state was observed")
+          await this.lifecycle.transition(worker.id, worker.role === "root" ? "completed" : "unknown", "OpenCode session was deleted before terminal state was observed")
         }
         break
       }
@@ -173,8 +188,19 @@ export class OpenCodeWorkerObserver {
   async hydrate(): Promise<void> {
     const sessions = await this.client.session.list({ query: { directory: this.directory } })
     if (sessions.error) throw sessions.error
-    for (const session of sessions.data ?? []) {
-      if (!session.parentID) continue
+    const listedSessions = sessions.data ?? []
+    const knownSessionIds = new Set(listedSessions.map(session => session.id))
+    const existingWorkers = await this.repository.list()
+    for (const existing of existingWorkers) {
+      if (existing.status === "running" || existing.status === "starting" || existing.status === "handed-off") {
+        if (!knownSessionIds.has(existing.reference.sessionHandle)) {
+          await this.lifecycle.transition(existing.id, "unknown", "Runtime session was not found during lifecycle recovery")
+        }
+      }
+    }
+    const statusResult = await this.client.session.status({ query: { directory: this.directory } })
+    const statuses = statusResult.error ? {} : statusResult.data ?? {}
+    for (const session of listedSessions) {
       const worker = await this.register(session)
       if (!worker) continue
       const messages = await this.client.session.messages({
@@ -185,7 +211,13 @@ export class OpenCodeWorkerObserver {
         await this.log("Unable to restore worker message history", { workerId: worker.id, error: String(messages.error) })
         continue
       }
-      for (const message of messages.data ?? []) {
+      const history = messages.data ?? []
+      let lastUserIndex = 0
+      for (let index = history.length - 1; index >= 0; index--) {
+        if (history[index]?.info.role === "user") { lastUserIndex = index; break }
+      }
+      if (worker.role === "root") await this.lifecycle.resetActionHistory(worker.id)
+      for (const message of history.slice(lastUserIndex)) {
         if (message.info.role === "assistant") {
           await this.updateModel(worker, message.info.providerID, message.info.modelID)
         }
@@ -194,6 +226,10 @@ export class OpenCodeWorkerObserver {
           await this.observeToolPart({ type: "message.part.updated", properties: { part } } as Event)
         }
       }
+      const status = (statuses as Record<string, { type: string }>)[session.id]
+      if (status?.type === "busy") await this.lifecycle.activate(worker.id)
+      else if (worker.role === "root" && status?.type === "idle" && worker.status === "running") await this.lifecycle.idle(worker.id)
+      else if (worker.role === "delegated" && status?.type === "idle" && worker.status !== "stopped" && worker.status !== "completed" && worker.status !== "failed") await this.lifecycle.complete(worker.id)
     }
   }
 }
