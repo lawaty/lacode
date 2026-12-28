@@ -201,7 +201,8 @@ export class OpenCodeWorkerObserver {
       case "session.deleted": {
         const worker = await this.find(event.properties.info.id)
         if (worker && worker.status !== "completed" && worker.status !== "failed") {
-          await this.lifecycle.transition(worker.id, worker.role === "root" ? "completed" : "unknown", "OpenCode session was deleted before terminal state was observed")
+          if (worker.role === "root") await this.lifecycle.complete(worker.id)
+          else await this.lifecycle.fail(worker.id, "OpenCode session was deleted before terminal state was observed")
         }
         break
       }
