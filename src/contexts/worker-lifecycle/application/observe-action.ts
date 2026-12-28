@@ -9,6 +9,7 @@ export function createObserveAction(deps: {
   runtime: RuntimeWorkerControl
   now: () => number
   persistSnapshot: () => Promise<void>
+  releaseCapacity: (workerId: string) => Promise<void>
 }) {
   return async (action: ActionObservation) => {
     const recurrence = deps.detector.observe(action)
@@ -47,6 +48,7 @@ export function createObserveAction(deps: {
     }
     try {
       await deps.workers.recordRecurrenceStop(worker.id, worker.reference, recurrence, stopped, deps.now(), detail)
+      if (stopped) await deps.releaseCapacity(worker.id)
     } catch (error) {
       const warning = error instanceof Error ? error.message : String(error)
       persistenceWarning = [persistenceWarning, warning].filter(Boolean).join("; ")
