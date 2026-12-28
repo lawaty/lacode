@@ -192,10 +192,18 @@ export class OpenCodeWorkerObserver {
       case "session.status": {
         if (event.properties.status.type !== "busy") break
         const worker = await this.find(event.properties.sessionID)
-        if (worker?.role === "delegated" && (worker.status === "waiting" || worker.status === "idle")) {
-          await this.lifecycle.resumeForChildResult(worker.id)
-        } else if (worker) {
-          await this.lifecycle.activate(worker.id)
+        if (!worker) break
+        try {
+          if (worker.role === "delegated" && (worker.status === "waiting" || worker.status === "idle")) {
+            await this.lifecycle.resumeForChildResult(worker.id, true)
+          } else {
+            await this.lifecycle.activate(worker.id)
+          }
+        } catch (error) {
+          const reason = "A busy session could not pass lifecycle/capacity reconciliation: " +
+            (error instanceof Error ? error.message : String(error))
+          await this.lifecycle.stop(worker.id, reason)
+          await this.log("Stopped a busy worker that could not be safely reconciled", { workerId: worker.id, reason })
         }
         break
       }
