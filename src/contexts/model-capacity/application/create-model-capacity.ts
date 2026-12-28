@@ -263,8 +263,9 @@ export async function createModelCapacity(options: {
 
   async function recordPaidUsage(cents: number) {
     if (!Number.isFinite(cents) || cents < 0) throw new Error("Paid usage must be a non-negative amount in cents")
-    return options.repository.transact(state => {
+    return options.repository.transact(async state => {
       const timestamp = now()
+      await prune(state, timestamp)
       state.paidSpendEvents ??= []
       state.paidSpendEvents.push({ at: timestamp, cents })
       state.paidSpend = currentPaidSpend(state, timestamp)
