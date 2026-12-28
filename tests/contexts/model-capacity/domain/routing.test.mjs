@@ -72,3 +72,14 @@ test("rejects models marked deprecated by the OpenCode catalog", () => {
   })
   assert.equal(result.primary.length, 0)
 })
+
+test("keeps OpenCode alpha and beta preview models routable", () => {
+  const configured = parseSlots({ slots: [
+    { model: "p/alpha" }, { model: "p/beta" },
+  ] }).slots
+  const result = routingSlots(configured, snapshot(), {
+    connectedProviders: new Set(["p"]),
+    catalog: new Map([["p/alpha", "alpha"], ["p/beta", "beta"]]),
+  })
+  assert.equal(result.primary.length, 2)
+})
