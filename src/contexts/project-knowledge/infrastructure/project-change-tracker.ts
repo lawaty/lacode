@@ -3,7 +3,7 @@ import { dirname, join, relative, resolve, sep } from "node:path"
 import { randomUUID } from "node:crypto"
 
 const IGNORED = new Set([
-  ".git", ".hg", ".svn", "node_modules", "dist", "build", "out", "coverage",
+  ".git", ".hg", ".svn", ".opencode", "node_modules", "dist", "build", "out", "coverage",
   ".next", ".turbo", ".cache", ".venv", "venv", "__pycache__", "vendor",
   "derived", "derived_outputs", "artifacts", "corpus", "corpora",
 ])
@@ -30,6 +30,7 @@ export class ProjectChangeTracker {
       if (depth > 12 || visited >= 20_000) return
       let entries
       try { entries = await readdir(directory, { withFileTypes: true }) } catch { return }
+      entries.sort((a, b) => a.name.localeCompare(b.name))
       for (const entry of entries) {
         if (visited >= 20_000) break
         if (relative(this.root, directory) === ".lacode" && entry.name === "context") {
