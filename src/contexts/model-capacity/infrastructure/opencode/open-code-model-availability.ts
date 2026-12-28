@@ -29,9 +29,12 @@ export async function loadOpenCodeModelAvailability(
       const [provider, ...modelParts] = slot.model.split("/")
       const modelID = modelParts.join("/")
       const providerRecord = providers.get(provider ?? "")
+      if (provider === "opencode") continue
       if (providerRecord?.models && typeof providerRecord.models === "object") {
         const model = providerRecord.models[modelID]
         catalog.set(slot.model, model ? model.status ?? "active" : "missing")
+      } else if (provider && connectedProviders.has(provider)) {
+        catalog.set(slot.model, "missing")
       }
     }
     return { connectedProviders, catalog }
