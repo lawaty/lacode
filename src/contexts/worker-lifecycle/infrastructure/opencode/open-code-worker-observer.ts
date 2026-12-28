@@ -239,7 +239,7 @@ export class OpenCodeWorkerObserver {
             await this.log("Worker turn completed; session remains resumable", { workerId: worker.id })
           }
         }
-        await this.notifyPending(event.properties.sessionID, true)
+        await this.notifyPending(event.properties.sessionID)
         if (worker?.role === "delegated") await this.notifyPending(worker.targetId)
         break
       }
