@@ -161,7 +161,10 @@ export class FileWorkerRepository implements WorkerRepository {
       const worker = state.workers[workerId]
       if (!worker) throw new Error(`Unknown worker: ${workerId}`)
       const next = stopped ? "stopped" : "unknown"
-      state.workers[workerId] = transitionWorker(worker, next, Math.max(now, worker.updatedAt), reason).worker
+      const updated = transitionWorker(worker, next, Math.max(now, worker.updatedAt), reason).worker
+      state.workers[workerId] = stopped
+        ? { ...updated, stopAttempts: 0, stopRequestedAt: undefined }
+        : { ...updated, stopAttempts: (worker.stopAttempts ?? 0) + 1, stopRequestedAt: now }
     })
   }
 
