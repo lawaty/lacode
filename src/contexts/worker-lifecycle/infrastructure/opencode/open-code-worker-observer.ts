@@ -14,6 +14,15 @@ type NotificationService = {
   notifyAllPending(): Promise<void>
 }
 
+function sanitizeFailureMessage(value: string): string {
+  return value
+    .replace(/Bearer\\s+[^\\s"'<>]+/gi, "Bearer [REDACTED]")
+    .replace(/\\b(?:sk|rk|pk)-[A-Za-z0-9_-]{12,}\\b/gi, "[REDACTED]")
+    .replace(/\\bgh[pousr]_[A-Za-z0-9]{20,}\\b/gi, "[REDACTED]")
+    .replace(/\\bxox[baprs]-[A-Za-z0-9-]{10,}\\b/gi, "[REDACTED]")
+    .slice(0, 1000)
+}
+
 function failureMessage(error: unknown): string {
   if (error instanceof Error) return error.message
   if (error && typeof error === "object") {
@@ -23,9 +32,9 @@ function failureMessage(error: unknown): string {
       : typeof value.message === "string" ? value.message : "OpenCode session failed"
     const status = typeof (value.data as { statusCode?: unknown } | undefined)?.statusCode === "number"
       ? (value.data as { statusCode: number }).statusCode : undefined
-    return status === undefined ? message : "HTTP " + status + ": " + message
+    return sanitizeFailureMessage(status === undefined ? message : "HTTP " + status + ": " + message)
   }
-  return String(error ?? "OpenCode session failed")
+  return sanitizeFailureMessage(String(error ?? "OpenCode session failed"))
 }
 
 function classifyFailure(error: unknown): FailureCause {
