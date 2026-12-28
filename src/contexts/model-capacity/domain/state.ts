@@ -45,7 +45,7 @@ export function currentPaidSpend(state: ModelCapacityState, now: number, windowM
     return { ...state.paidSpend }
   }
   return {
-    windowStart: active.length ? Math.min(...active.map(event => event.at)) : now,
+    windowStart: active.reduce((earliest, event) => Math.min(earliest, event.at), now),
     cents: active.reduce((total, event) => total + event.cents, 0),
   }
 }
