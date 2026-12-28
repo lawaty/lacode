@@ -11,8 +11,7 @@ import { createOpenCodeModelAvailabilityLoader } from "./contexts/model-capacity
 import { watchModelSlots } from "./contexts/model-capacity/infrastructure/watch-model-slots.ts"
 import { createModelCapacity } from "./contexts/model-capacity/application/create-model-capacity.ts"
 import { assistantUsage } from "./contexts/model-capacity/domain/paid-reserve.ts"
-import type { ModelFailureKind } from "./contexts/model-capacity/domain/quota.ts"
-import type { FailureCause } from "./contexts/worker-lifecycle/domain/failure-recurrence.ts"
+import { createWorkerFailureRecorder } from "./contexts/model-capacity/infrastructure/opencode/worker-failure-recorder.ts"
 import { FileDispatchRepository } from "./contexts/dispatch/infrastructure/file-dispatch-repository.ts"
 import { OpenCodeDispatchRuntime } from "./contexts/dispatch/infrastructure/opencode/open-code-dispatch-runtime.ts"
 import { createLaCodeDispatchTool } from "./contexts/dispatch/infrastructure/opencode/lacode-dispatch-tool.ts"
@@ -173,18 +172,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
   const observer = new OpenCodeWorkerObserver(
     client, directory, workerRepository, lifecycle, log,
     model => modelCapacity.authoritativeSuccess(model).then(() => undefined),
-    (model, cause: FailureCause, reason) => {
-      const detail = reason.toLowerCase()
-      const kind: ModelFailureKind | undefined = cause === "rate-limit" ? "rate-limit"
-        : cause === "quota-exhausted" ? (/daily|per.?day|day limit/.test(detail) ? "daily-quota" : "quota")
-        : cause === "provider-error" ? (/http 401|http 403|unauthorized|authentication|invalid api key|forbidden/.test(detail) ? "auth"
-          : /model.*not found|unknown model/.test(detail) ? "model-missing"
-          : /context length|context window|too many tokens/.test(detail) ? "context-overflow" : "provider-error")
-        : cause === "timeout" ? "timeout"
-        : cause === "empty-response" ? "empty-response"
-        : cause === "unknown" ? "unknown" : undefined
-      return kind ? modelCapacity.recordFailure({ model, kind, reason }).then(() => undefined) : Promise.resolve()
-    },
+    createWorkerFailureRecorder(modelCapacity),
     notifications,
   )
   let watchdogPolicy = DEFAULT_WATCHDOG_POLICY
