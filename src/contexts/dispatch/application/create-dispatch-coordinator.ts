@@ -64,6 +64,7 @@ export async function createDispatchCoordinator(options: {
         slotIndex: slot.index,
         ownerSession: request.parentSessionId,
         workerSession: result.reference.sessionHandle,
+        model: slot.model,
       })
       if (!restored.acquired) return { kind: "unresolved", attemptId: attempt.id, reason: restored.reason ?? "Unable to restore active capacity claim." }
       const bound = await options.capacity.bindWorkerSession(claim, result.reference.sessionHandle)
@@ -261,7 +262,7 @@ export async function createDispatchCoordinator(options: {
             if (worker.status === "running" || worker.status === "starting" || worker.status === "handed-off" || worker.status === "unknown") {
               const restored = await options.capacity.restoreClaim({
                 id: claimId(request.id, slot.index), slotIndex: slot.index,
-                ownerSession: request.parentSessionId, workerSession: existing.sessionHandle,
+                ownerSession: request.parentSessionId, workerSession: existing.sessionHandle, model: slot.model,
               })
               if (!restored.acquired) return { kind: "unresolved", attemptId: existing.id, reason: restored.reason ?? "Active worker capacity could not be restored." }
             }
@@ -285,6 +286,7 @@ export async function createDispatchCoordinator(options: {
         id: claim,
         slotIndex: slot.index,
         ownerSession: request.parentSessionId,
+        model: slot.model,
       })
       if (!acquired.acquired) {
         failures.push({ model: slot.model, reason: acquired.reason ?? "Capacity claim was not acquired." })
