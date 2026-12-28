@@ -14,13 +14,14 @@ export function createWorkerNotificationService(options: {
   async function preferences() {
     return normalizePreferences(await options.preferences?.read() ?? {})
   }
-  async function notifyPending(parentSessionId: string, parentKnownIdle = false): Promise<void> {
+  async function notifyPending(parentSessionId: string): Promise<void> {
     if (inFlight.has(parentSessionId)) return
     inFlight.add(parentSessionId)
     try {
       const prefs = await preferences()
       if (!prefs.notifications) return
-      if (!parentKnownIdle && await options.runtime.isBusy(parentSessionId)) return
+      // An idle event is only a hint; the session may have become busy again before delivery.
+      if (await options.runtime.isBusy(parentSessionId)) return
       const terminal = (await options.workers.list()).filter(worker =>
         worker.targetId === parentSessionId && worker.handoff?.notifyOnCompletion &&
         worker.parentNotifiedAt === undefined &&
