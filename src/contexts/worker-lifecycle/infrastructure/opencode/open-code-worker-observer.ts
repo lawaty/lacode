@@ -105,13 +105,8 @@ export class OpenCodeWorkerObserver {
     // OpenCode can publish the same session.error more than once; do not
     // multiply cooldown strikes for one stopped execution.
     if (current.status === "stopped" && current.lastFailureCause === cause) return
-    await this.lifecycle.recordFailure({
-      workerId: current.id,
-      targetId: current.targetId,
-      actualModel: current.actualModel,
-      cause,
-      occurredAt: Date.now(),
-    })
+    // Persist the shared model cooldown before publishing the worker as stopped.
+    // Dispatch may observe that terminal state and immediately refresh candidates.
     if (cause !== "aborted" && cause !== "tool-error") {
       try {
         await this.onModelFailure(current.actualModel, cause, reason)
@@ -122,6 +117,13 @@ export class OpenCodeWorkerObserver {
         })
       }
     }
+    await this.lifecycle.recordFailure({
+      workerId: current.id,
+      targetId: current.targetId,
+      actualModel: current.actualModel,
+      cause,
+      occurredAt: Date.now(),
+    })
     await this.log("Worker paused after execution failure", { workerId: current.id, cause, model: current.actualModel, reason })
     await this.notifyPending(current.targetId)
   }
