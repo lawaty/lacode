@@ -120,3 +120,26 @@ test("foreground dispatch returns the completed result instead of a pending rece
   assert.equal(result.output, "done")
   assert.equal(calls.some(item => item[0] === "prompt"), true)
 })
+
+test("does not fail over after a background prompt error if the child already made meaningful progress", async () => {
+  const fake = fakeClient()
+  let aborts = 0
+  fake.client.session.promptAsync = async () => ({ error: Object.assign(new Error("quota exhausted"), { status: 429 }) })
+  fake.client.session.messages = async ({ path }) => path.id === "child"
+    ? ({ data: [{
+      info: {
+        id: "assistant-partial", role: "assistant", providerID: "p", modelID: "a",
+        time: { created: Date.now() + 1 }, tokens: { output: 4 },
+      },
+      parts: [{ type: "text", text: "partial implementation" }],
+    }] })
+    : ({ data: [] })
+  fake.client.session.abort = async () => { aborts++; return { data: true } }
+  const result = await new OpenCodeDispatchRuntime(fake.client, "/project").start({
+    request: request(), slot: { index: 1, model: "p/a", weight: 1 }, attemptId: "attempt-progressed",
+  })
+  assert.equal(result.kind, "started")
+  assert.equal(result.meaningfulProgress, true)
+  assert.equal(result.output, "partial implementation")
+  assert.equal(aborts, 0)
+})
