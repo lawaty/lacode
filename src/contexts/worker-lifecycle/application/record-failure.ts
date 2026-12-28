@@ -10,8 +10,10 @@ export function createRecordFailure(deps: {
   return async (observation: FailureObservation) => {
     const decision = deps.policy.record(observation)
     await deps.workers.recordFailure(observation, decision)
-    await deps.persistSnapshot()
+    let snapshotError: unknown
+    try { await deps.persistSnapshot() } catch (error) { snapshotError = error }
     await deps.releaseCapacity(observation.workerId)
+    if (snapshotError) throw snapshotError
     return decision
   }
 }
