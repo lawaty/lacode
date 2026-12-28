@@ -203,7 +203,18 @@ export async function createWorkerLifecycle(options: {
   }
 
   async function markResumed(workerId: string): Promise<Worker> {
-    return transition(workerId, "running", "Resumed by the owning agent/spawner in the same session")
+    const resumed = await transition(workerId, "running", "Resumed by the owning agent/spawner in the same session")
+    const updated = { ...resumed, parentNotifiedAt: undefined }
+    await options.workers.save(updated)
+    return updated
+  }
+
+  async function markParentNotified(workerId: string): Promise<Worker> {
+    const current = await options.workers.find(workerId)
+    if (!current) throw new Error(`Unknown worker: ${workerId}`)
+    const updated = { ...current, parentNotifiedAt: now(), updatedAt: Math.max(now(), current.updatedAt) }
+    await options.workers.save(updated)
+    return updated
   }
 
   async function terminal(workerId: string, status: "completed" | "failed", reason?: string): Promise<Worker> {
@@ -226,6 +237,7 @@ export async function createWorkerLifecycle(options: {
     stop,
     resumeReference,
     markResumed,
+    markParentNotified,
     findBySession: (sessionHandle: string) => options.workers.findBySession(sessionHandle),
     find: (workerId: string) => options.workers.find(workerId),
     complete: (workerId: string) => terminal(workerId, "completed"),
