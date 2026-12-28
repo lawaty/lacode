@@ -191,3 +191,18 @@ test("task_id cannot be used to resume another parent's worker", async () => {
   assert.equal(result.kind, "failed")
   assert.equal(h.calls.some(item => item[0] === "resume"), false)
 })
+
+test("resume updates actual model attribution returned by the runtime", async () => {
+  const worker = {
+    id: "opencode:child-1", targetId: "parent", agent: "coder", actualModel: "provider/pinned",
+    reference: { runtime: "opencode", sessionHandle: "child-1" }, status: "stopped",
+  }
+  const h = harness({ existingWorkers: [worker] })
+  h.runtime.resume = async input => ({
+    kind: "started", reference: input.worker.reference,
+    actualModel: "provider/actual", meaningfulProgress: false,
+  })
+  const result = await (await h.coordinator).dispatch(request({ taskId: "child-1" }))
+  assert.equal(result.kind, "resumed")
+  assert.ok(h.calls.some(item => item[0] === "actual-model" && item[1] === "provider/actual"))
+})
