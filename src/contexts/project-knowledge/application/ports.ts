@@ -22,6 +22,7 @@ export interface CartographerDispatchPort {
     mode: "initialize" | "update" | "review"
     findings: string[]
     focus?: string
+    attemptKey?: string
   }): Promise<{ kind: "dispatched" | "resumed" | "failed" | "unresolved"; taskId?: string; reason?: string }>
 }
 export interface CartographerWorkerPort {
