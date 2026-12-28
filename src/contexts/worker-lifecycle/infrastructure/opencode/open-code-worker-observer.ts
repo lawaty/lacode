@@ -155,6 +155,7 @@ export class OpenCodeWorkerObserver {
       occurredAt: Date.now(),
     })
     await this.log("Worker paused after execution failure", { workerId: current.id, cause, model: current.actualModel })
+    await this.notifyPending(current.targetId)
   }
 
   private async correlateNativeTask(part: Extract<Event, { type: "message.part.updated" }>["properties"]["part"]) {
@@ -195,6 +196,7 @@ export class OpenCodeWorkerObserver {
           repetitions: result.recurrence.repetitions,
           stopped: result.stopped,
         })
+        await this.notifyPending(worker.targetId)
       } else {
         await this.lifecycle.progress(worker.id, true)
       }
@@ -281,16 +283,35 @@ export class OpenCodeWorkerObserver {
           }
           await this.log("Worker became idle after an abort request; marked stopped with its context retained", { workerId: worker.id })
         } else if (worker?.role === "delegated" && worker.status !== "stopped" && worker.status !== "completed" && worker.status !== "failed" && worker.status !== "unknown") {
-          await this.lifecycle.complete(worker.id)
-          await this.log("Worker completed", { workerId: worker.id })
+          const children = await this.repository.list()
+          const pendingChildWork = children.some(child =>
+            child.targetId === worker.reference.sessionHandle &&
+            (
+              child.status === "starting" || child.status === "running" || child.status === "handed-off" || child.status === "waiting" ||
+              (child.handoff?.notifyOnCompletion && child.parentNotifiedAt === undefined &&
+                (child.status === "completed" || child.status === "stopped" || child.status === "failed"))
+            ),
+          )
+          if (pendingChildWork) {
+            await this.lifecycle.waitForChild(worker.id)
+            await this.log("Parent worker is waiting for delegated child results", { workerId: worker.id })
+          } else {
+            await this.lifecycle.complete(worker.id)
+            await this.log("Worker completed", { workerId: worker.id })
+          }
         }
+        await this.notifyPending(event.properties.sessionID, true)
+        if (worker?.role === "delegated") await this.notifyPending(worker.targetId)
         break
       }
       case "session.deleted": {
         const worker = await this.find(event.properties.info.id)
         if (worker && worker.status !== "completed" && worker.status !== "failed") {
           if (worker.role === "root") await this.lifecycle.complete(worker.id)
-          else await this.lifecycle.fail(worker.id, "OpenCode session was deleted before terminal state was observed")
+          else {
+            await this.lifecycle.fail(worker.id, "OpenCode session was deleted before terminal state was observed")
+            await this.notifyPending(worker.targetId)
+          }
         }
         break
       }
