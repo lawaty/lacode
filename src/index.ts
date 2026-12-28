@@ -148,7 +148,6 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
   })
   const dispatchTool = createLaCodeDispatchTool(dispatchCoordinator, client, directory)
   let cartographerAgentReady = false
-  const contextTool = createLaCodeContextTool(dispatchCoordinator, client, directory, () => cartographerAgentReady)
   const workerControlTool = createWorkerControlTool(lifecycle, dispatchCoordinator, client, directory)
   const workerStatusTool = createWorkerStatusTool(workerRepository)
   const cartographerAgentName = "lacode-context"
@@ -209,6 +208,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     },
     enabled: settings.cartographer?.enabled !== false,
   })
+  const contextTool = createLaCodeContextTool(cartographerScheduler, () => cartographerAgentReady)
 
   const watchdogTimer = setInterval(() => {
     void watchdog().then(() => observer.notifyAllPending()).catch(error => log("Worker watchdog sweep failed", {
