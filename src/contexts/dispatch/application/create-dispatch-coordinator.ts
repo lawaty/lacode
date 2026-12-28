@@ -109,6 +109,7 @@ export async function createDispatchCoordinator(options: {
             role: "delegated",
             capacityClaimId: claim,
             capacitySlotIndex: slot.index,
+            capacityModel: worker.capacityModel,
             handoff: { ...worker.handoff, notifyOnCompletion: false },
           })
         }
