@@ -32,7 +32,7 @@ export class ProjectChangeTracker {
       try { entries = await readdir(directory, { withFileTypes: true }) } catch { return }
       for (const entry of entries) {
         if (visited >= 20_000) break
-        if (entry.name === ".lacode" && directory === this.root) {
+        if (relative(this.root, directory) === ".lacode" && entry.name === "context") {
           // The map is output from this process and must never trigger itself.
           continue
         }
@@ -58,10 +58,9 @@ export class ProjectChangeTracker {
     const current = await this.current()
     let previous: Snapshot = {}
     try { previous = JSON.parse(await readFile(this.statePath, "utf8")) as Snapshot } catch { /* first scan */ }
-    return Object.keys(current)
-      .filter(path => previous[path] !== current[path])
-      .sort()
-      .slice(0, limit)
+    const changed = Object.keys(current).filter(path => previous[path] !== current[path])
+    const removed = Object.keys(previous).filter(path => current[path] === undefined)
+    return [...changed, ...removed].sort().slice(0, limit)
   }
   async markCurrent(): Promise<void> {
     const snapshot = await this.current()
