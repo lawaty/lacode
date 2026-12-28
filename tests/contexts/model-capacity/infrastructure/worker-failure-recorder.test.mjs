@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { createWorkerFailureRecorder } from "../../../../../src/contexts/model-capacity/infrastructure/opencode/worker-failure-recorder.ts"
+import { createWorkerFailureRecorder } from "../../../../src/contexts/model-capacity/infrastructure/opencode/worker-failure-recorder.ts"
 
 test("maps asynchronous worker failures to model-specific cooldown classes", async () => {
   const recorded = []
