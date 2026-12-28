@@ -405,8 +405,9 @@ export class OpenCodeWorkerObserver {
       const status = (statuses as Record<string, { type: string }>)[session.id]
       if (status?.type === "busy") {
         const current = await this.repository.find(worker.id)
-        if (current?.status === "waiting") await this.lifecycle.resumeForChildResult(worker.id)
-        else await this.lifecycle.activate(worker.id)
+        if (current?.role === "delegated" && (current.status === "waiting" || current.status === "idle")) {
+          await this.lifecycle.resumeForChildResult(worker.id)
+        } else await this.lifecycle.activate(worker.id)
       }
     }
 
