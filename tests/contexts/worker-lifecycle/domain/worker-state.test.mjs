@@ -40,3 +40,16 @@ test("meaningful activity updates progress independently from activity", () => {
   const progress = recordWorkerActivity(activity, 120, true)
   assert.equal(progress.lastProgressAt, 120)
 })
+
+test("root sessions persist as idle between user turns", () => {
+  const root = createWorker({
+    id: "root-1", targetId: "root-1",
+    reference: { runtime: "opencode", sessionHandle: "root-1" },
+    agent: "primary", actualModel: "provider/model", role: "root", now: 100,
+  })
+  assert.equal(root.role, "root")
+  assert.equal(root.status, "idle")
+  const running = transitionWorker(root, "running", 110).worker
+  const idle = transitionWorker(running, "idle", 120).worker
+  assert.equal(idle.status, "idle")
+})
