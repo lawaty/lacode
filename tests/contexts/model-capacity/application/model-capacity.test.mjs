@@ -83,3 +83,42 @@ test("restores an already-running worker claim even after its model enters coold
   assert.equal(restored.acquired, true)
   assert.equal(restored.claim.model, "provider/a")
 })
+
+test("paid token spend is charged incrementally across same-session resumes", async () => {
+  const state = emptyModelCapacityState()
+  state.slots = parseSlots({ slots: [
+    { model: "paid/model", lastResort: true, paidInput: 0.01, paidOutput: 0.02 },
+  ] }).slots
+  const repository = memoryRepository(state)
+  const capacity = await createModelCapacity({ repository, paidReserve: 5, now: () => 100 })
+  const firstClaim = await capacity.claim({ id: "paid-worker", slotIndex: 1, ownerSession: "parent", workerSession: "child" })
+  assert.equal(firstClaim.acquired, true)
+  const firstRelease = await capacity.releaseWithUsage("paid-worker", {
+    input: 1_000_000, output: 500_000, models: ["paid/model"],
+  })
+  assert.equal(firstRelease.chargedCents, 2)
+
+  const secondClaim = await capacity.claim({ id: "paid-worker", slotIndex: 1, ownerSession: "parent", workerSession: "child" })
+  assert.equal(secondClaim.acquired, true)
+  const secondRelease = await capacity.releaseWithUsage("paid-worker", {
+    input: 1_500_000, output: 1_000_000, models: ["paid/model"],
+  })
+  assert.equal(secondRelease.chargedCents, 1.5)
+  assert.equal((await capacity.snapshot()).paidSpend.cents, 3.5)
+})
+
+test("expired paid claims are conservatively charged their slot allowance", async () => {
+  const state = emptyModelCapacityState()
+  state.slots = parseSlots({ slots: [{ model: "paid/model", lastResort: true }] }).slots
+  const repository = memoryRepository(state)
+  let timestamp = 100
+  const capacity = await createModelCapacity({
+    repository, paidReserve: 5, now: () => timestamp, claimTtlMs: 1000,
+  })
+  const claim = await capacity.claim({ id: "paid-claim", slotIndex: 1, ownerSession: "parent" })
+  assert.equal(claim.acquired, true)
+  timestamp = 2000
+  const snapshot = await capacity.snapshot()
+  assert.equal(snapshot.claims.length, 0)
+  assert.equal(snapshot.paidSpend.cents, 5)
+})
