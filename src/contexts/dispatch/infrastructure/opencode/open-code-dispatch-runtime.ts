@@ -84,16 +84,25 @@ const meaningful = (message: MessageWithParts | undefined) =>
 const outputText = (message: MessageWithParts | undefined) =>
   message?.parts.filter(part => part.type === "text" && part.text).map(part => part.text).join("\n") ?? ""
 
+function safeFailureMessage(message: string): string {
+  return message
+    .replace(/Bearer\s+[^\s"'<>]+/gi, "Bearer [REDACTED]")
+    .replace(/\b(?:sk|rk|pk)-[A-Za-z0-9_-]{12,}\b/gi, "[REDACTED]")
+    .replace(/\bgh[pousr]_[A-Za-z0-9]{20,}\b/gi, "[REDACTED]")
+    .replace(/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/gi, "[REDACTED]")
+    .slice(0, 1000)
+}
+
 function errorDetails(error: unknown): { message: string; status?: number } {
   if (error instanceof Error) {
     const value = error as Error & { status?: number; data?: { statusCode?: number; message?: string } }
-    return { message: value.data?.message ?? value.message, status: value.data?.statusCode ?? value.status }
+    return { message: safeFailureMessage(value.data?.message ?? value.message), status: value.data?.statusCode ?? value.status }
   }
   if (error && typeof error === "object") {
     const value = error as { message?: string; status?: number; statusCode?: number; data?: { message?: string; statusCode?: number } }
-    return { message: value.data?.message ?? value.message ?? "OpenCode request failed", status: value.data?.statusCode ?? value.statusCode ?? value.status }
+    return { message: safeFailureMessage(value.data?.message ?? value.message ?? "OpenCode request failed"), status: value.data?.statusCode ?? value.statusCode ?? value.status }
   }
-  return { message: String(error ?? "OpenCode request failed") }
+  return { message: safeFailureMessage(String(error ?? "OpenCode request failed")) }
 }
 
 function classify(error: unknown): { cause: FailureCause; modelCause: "rate-limit" | "quota" | "provider-error" | "timeout" | "empty-response" | "model-missing" | "auth" | "unavailable" | "context-overflow" | "protocol" | "unknown" } {
