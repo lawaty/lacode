@@ -2,7 +2,7 @@ import type { createModelCapacity } from "../../application/create-model-capacit
 import type { ModelFailureKind } from "../../domain/quota.ts"
 import type { FailureCause } from "../../../worker-lifecycle/domain/failure-recurrence.ts"
 
-type Capacity = ReturnType<typeof createModelCapacity>
+type Capacity = Awaited<ReturnType<typeof createModelCapacity>>
 
 export function createWorkerFailureRecorder(capacity: Capacity) {
   return async (model: string, cause: FailureCause, reason: string): Promise<void> => {
