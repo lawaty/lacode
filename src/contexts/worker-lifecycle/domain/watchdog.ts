@@ -5,21 +5,24 @@ export type WatchdogPolicy = {
   minimumAgeMs: number
   silentIdleMs: number
   noProgressMs: number
+  maxRunMs: number
 }
 export const DEFAULT_WATCHDOG_POLICY: WatchdogPolicy = {
   intervalMs: 30_000,
   minimumAgeMs: 5 * 60_000,
   silentIdleMs: 3 * 60_000,
   noProgressMs: 10 * 60_000,
+  maxRunMs: 30 * 60_000,
 }
 export type WatchdogDecision =
   | { kind: "healthy" }
-  | { kind: "stop"; reason: "silent" | "stalled"; ageMs: number; idleMs: number; noProgressMs: number }
+  | { kind: "stop"; reason: "silent" | "stalled" | "overran"; ageMs: number; idleMs: number; noProgressMs: number }
   | { kind: "retry-stop"; ageMs: number; attempts: number }
 
 export function evaluateWorker(worker: Worker, now: number, policy = DEFAULT_WATCHDOG_POLICY): WatchdogDecision {
   if (!Number.isFinite(now) || now < worker.updatedAt) throw new Error("Watchdog time must be monotonic")
-  if (policy.intervalMs <= 0 || policy.minimumAgeMs <= 0 || policy.silentIdleMs <= 0 || policy.noProgressMs <= 0) {
+  const maxRunMs = policy.maxRunMs ?? DEFAULT_WATCHDOG_POLICY.maxRunMs
+  if (policy.intervalMs <= 0 || policy.minimumAgeMs <= 0 || policy.silentIdleMs <= 0 || policy.noProgressMs <= 0 || maxRunMs <= 0) {
     throw new Error("Watchdog policy values must be positive")
   }
   const ageMs = now - worker.createdAt
@@ -32,7 +35,8 @@ export function evaluateWorker(worker: Worker, now: number, policy = DEFAULT_WAT
       : { kind: "healthy" }
   }
   if (worker.status !== "starting" && worker.status !== "running" && worker.status !== "handed-off") return { kind: "healthy" }
-  if (ageMs < policy.minimumAgeMs) return { kind: "healthy" }
+  if (ageMs >= maxRunMs) return { kind: "stop", reason: "overran", ageMs, idleMs, noProgressMs }
+  if (ageMs < policy.minimumAgeMs || (worker.activeToolCalls?.length ?? 0) > 0) return { kind: "healthy" }
   if (idleMs >= policy.silentIdleMs) return { kind: "stop", reason: "silent", ageMs, idleMs, noProgressMs }
   if (noProgressMs >= policy.noProgressMs) return { kind: "stop", reason: "stalled", ageMs, idleMs, noProgressMs }
   return { kind: "healthy" }
