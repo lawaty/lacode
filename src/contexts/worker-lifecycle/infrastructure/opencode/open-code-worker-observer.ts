@@ -75,11 +75,11 @@ export class OpenCodeWorkerObserver {
     const taskHandle = typeof metadata.taskId === "string"
       ? metadata.taskId
       : typeof metadata.task_id === "string" ? metadata.task_id
-      : part.state.output.match(/<task\\b[^>]*\\bid="([^"]+)"/i)?.[1]
+      : part.state.output.match(/<task\b[^>]*\bid="([^"]+)"/i)?.[1]
     const childSessionID = typeof metadata.sessionId === "string"
       ? metadata.sessionId
       : typeof metadata.sessionID === "string" ? metadata.sessionID
-      : part.state.output.match(/\\bses_[A-Za-z0-9]+\\b/)?.[0]
+      : part.state.output.match(/\bses_[A-Za-z0-9]+\b/)?.[0]
     if (!childSessionID || !taskHandle) return
     const child = await this.find(childSessionID)
     if (child) await this.lifecycle.attachTaskHandle(child.id, taskHandle)
