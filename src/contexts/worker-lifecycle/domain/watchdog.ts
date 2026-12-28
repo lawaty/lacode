@@ -12,7 +12,7 @@ export const DEFAULT_WATCHDOG_POLICY: WatchdogPolicy = {
   minimumAgeMs: 5 * 60_000,
   silentIdleMs: 3 * 60_000,
   noProgressMs: 10 * 60_000,
-  maxRunMs: 30 * 60_000,
+  maxRunMs: 2 * 60 * 60_000,
 }
 export type WatchdogDecision =
   | { kind: "healthy" }
@@ -35,8 +35,9 @@ export function evaluateWorker(worker: Worker, now: number, policy = DEFAULT_WAT
       : { kind: "healthy" }
   }
   if (worker.status !== "starting" && worker.status !== "running" && worker.status !== "handed-off") return { kind: "healthy" }
+  if ((worker.activeToolCalls?.length ?? 0) > 0) return { kind: "healthy" }
   if (ageMs >= maxRunMs) return { kind: "stop", reason: "overran", ageMs, idleMs, noProgressMs }
-  if (ageMs < policy.minimumAgeMs || (worker.activeToolCalls?.length ?? 0) > 0) return { kind: "healthy" }
+  if (ageMs < policy.minimumAgeMs) return { kind: "healthy" }
   if (idleMs >= policy.silentIdleMs) return { kind: "stop", reason: "silent", ageMs, idleMs, noProgressMs }
   if (noProgressMs >= policy.noProgressMs) return { kind: "stop", reason: "stalled", ageMs, idleMs, noProgressMs }
   return { kind: "healthy" }
