@@ -12,6 +12,7 @@ export async function createWorkerLifecycle(options: {
   now?: () => number
   actionPolicy?: ActionRecurrencePolicy
   failureBlockAt?: number
+  capacityHeartbeat?: (claimId: string, timestamp: number) => Promise<boolean>
 }) {
   const now = options.now ?? Date.now
   const actions = new ActionRecurrenceDetector(options.actionPolicy)
@@ -24,7 +25,7 @@ export async function createWorkerLifecycle(options: {
   const recordFailure = createRecordFailure({ policy: failures, workers: options.workers, persistSnapshot })
 
   async function register(input: {
-    id: string; targetId: string; reference: WorkerReference; agent: string; actualModel?: string; role?: "root" | "delegated"
+    id: string; targetId: string; reference: WorkerReference; agent: string; actualModel?: string; role?: "root" | "delegated"; capacityClaimId?: string
   }): Promise<Worker> {
     const existing = await options.workers.findBySession(input.reference.sessionHandle)
     if (existing) return existing
@@ -42,6 +43,7 @@ export async function createWorkerLifecycle(options: {
       : observed
     const updated = meaningful ? { ...activated, lastFailureCause: undefined } : activated
     await options.workers.save(updated)
+    if (updated.capacityClaimId) await options.capacityHeartbeat?.(updated.capacityClaimId, now())
     if (meaningful) {
       failures.recordSuccessfulProgress(updated.targetId, updated.actualModel)
       await persistSnapshot()
