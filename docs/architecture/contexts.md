@@ -57,7 +57,7 @@ This is a target shape, not a mandate to create empty directories. A feature may
 2. Dispatch asks its runtime adapter to start a worker and observes startup evidence.
 3. Once meaningful progress is established, Worker Lifecycle owns observation, recurrence detection, stop, and resume.
 4. Runtime adapters report facts (including actual session/model/cause); they do not decide whether a pattern is pathological.
-5. Model Capacity owns quota identity and capacity claims for the full lifetime of consuming work, including pinned/root sessions where they consume governed capacity.
+5. Model Capacity owns quota identity and capacity claims for LaCode-routed worker sessions. Arbitrary externally pinned root sessions are observed by Worker Lifecycle but are not automatically admitted or counted by the model pool.
 6. Session Experience reads authoritative state and invokes application use cases; its projections never own worker truth.
 7. Project Knowledge remains independent of runtime session IDs.
 
@@ -66,7 +66,7 @@ This is a target shape, not a mandate to create empty directories. A feature may
 - A model identifier is not a quota identity. Model Capacity owns shared quota-bucket mapping.
 - A runtime session ID is not a domain worker identity. Store it in a WorkerReference.
 - Dispatch retry policy ends at confirmed handoff; lifecycle recovery never silently becomes dispatch retry.
-- Worker Lifecycle detects recurring behavior across pooled, pinned, root, free, and paid sessions; it is not a paid-model feature.
+- Worker Lifecycle detects recurring behavior across pooled, pinned, root, free, and paid sessions; it is not a paid-model feature. Root-session recurrence protection does not imply root-session pool-capacity accounting.
 - Time-based hang detection and deterministic recurrence detection are separate policies with separate reasons.
 - Timeline and notifications are projections; delivery failure cannot mutate authoritative state.
 - OpenCode SDK types stay inside the infrastructure folder of the feature that uses them.
