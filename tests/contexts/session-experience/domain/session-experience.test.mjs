@@ -12,9 +12,9 @@ const worker = (status, updatedAt) => ({
 })
 
 test("timeline is a sorted projection and does not mutate worker records", () => {
-  const workers = [worker("completed", 30), worker("running", 10), worker("waiting", 20)]
+  const workers = [worker("completed", 40), worker("running", 10), worker("waiting", 20), worker("idle", 30)]
   const events = projectWorkerTimeline(workers)
-  assert.deepEqual(events.map(event => event.kind), ["progress", "waiting", "completed"])
+  assert.deepEqual(events.map(event => event.kind), ["progress", "waiting", "idle", "completed"])
   assert.equal(workers[0].status, "completed")
 })
 
