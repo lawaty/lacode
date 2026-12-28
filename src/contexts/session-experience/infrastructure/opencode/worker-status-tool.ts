@@ -24,6 +24,7 @@ export function createWorkerStatusTool(repository: WorkerRepository) {
           "task_id: " + worker.reference.sessionHandle,
           "agent: " + worker.agent,
           "model: " + worker.actualModel,
+          "control: " + (worker.handoff ? "LaCode worker control" : "OpenCode native Task control"),
           "updated: " + new Date(event.at).toISOString(),
           worker.terminalReason ? "reason: " + worker.terminalReason : "",
         ].filter(Boolean).join("\n")
