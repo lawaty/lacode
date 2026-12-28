@@ -19,6 +19,7 @@ export class OpenCodeCartographerDispatcher implements CartographerDispatchPort 
     mode: "initialize" | "update" | "review"
     findings: string[]
     focus?: string
+    attemptKey?: string
   }) {
     const session = await this.client.session.get({
       path: { id: input.parentSessionId }, query: { directory: this.directory },
@@ -34,7 +35,7 @@ export class OpenCodeCartographerDispatcher implements CartographerDispatchPort 
     if (!parentMessage) return { kind: "failed" as const, reason: "No assistant message is available as the Cartographer parent context." }
 
     const result = await this.coordinator.dispatch({
-      id: "cartographer:" + input.parentSessionId + ":" + parentMessage.info.id,
+      id: "cartographer:" + input.parentSessionId + ":" + parentMessage.info.id + (input.attemptKey ? ":" + input.attemptKey : ""),
       parentSessionId: input.parentSessionId,
       parentMessageId: parentMessage.info.id,
       parentAgent: parentMessage.info.agent ?? "build",
