@@ -50,6 +50,14 @@ export function createOpenCodeModelAvailabilityLoader(client: Client, directory:
       return fresh
     }
     // A transient provider API failure must not erase a previously authoritative disconnected state.
-    return lastKnown
+    if (!lastKnown.connectedProviders) return lastKnown
+    const catalog = new Map(lastKnown.catalog ?? [])
+    for (const slot of slots) {
+      const provider = slot.model.split("/", 1)[0] ?? ""
+      if (lastKnown.connectedProviders.has(provider) && !catalog.has(slot.model)) {
+        catalog.set(slot.model, "missing")
+      }
+    }
+    return { ...lastKnown, catalog }
   }
 }
