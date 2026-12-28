@@ -51,9 +51,15 @@ export function createWorkerNotificationService(options: {
       const sections: string[] = []
       for (const worker of pending) {
         await options.workers.markAttempt(worker.id)
-        const output = prefs.includeWorkerOutput
-          ? await options.runtime.workerOutput(worker.reference.sessionHandle, prefs.maxOutputCharacters)
-          : ""
+        let output = ""
+        if (prefs.includeWorkerOutput) {
+          try { output = await options.runtime.workerOutput(worker.reference.sessionHandle, prefs.maxOutputCharacters) }
+          catch (error) {
+            await options.log?.("Worker output could not be loaded; delivering the terminal status without it", {
+              workerId: worker.id, error: error instanceof Error ? error.message : String(error),
+            })
+          }
+        }
         sections.push([
           "[lacode-notification:" + worker.id + "]",
           "Delegated worker " + worker.status + ": " + worker.handoff!.description,
