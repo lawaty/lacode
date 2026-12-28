@@ -22,7 +22,6 @@ export async function auditProjectKnowledge(repository: ProjectKnowledgeReposito
       resolve: (pointer, section) => resolved.get(pointer + "\\0" + (section ?? "")) ?? { exists: false },
     })
     issues.push(...result)
-    const entries = parseMapEntries(text)
     maps.push({
       file: spec.file,
       entries: entries.length,
