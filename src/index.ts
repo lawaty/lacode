@@ -151,7 +151,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     workers: lifecycle,
     runtime: dispatchRuntime,
   })
-  const dispatchTool = createLaCodeDispatchTool(dispatchCoordinator, client, directory)
+  const dispatchTool = createLaCodeDispatchTool(dispatchCoordinator, client, directory, workerRepository)
   let cartographerAgentReady = false
   const workerControlTool = createWorkerControlTool(lifecycle, dispatchCoordinator, client, directory)
   const workerStatusTool = createWorkerStatusTool(workerRepository)
