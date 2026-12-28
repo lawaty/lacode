@@ -1,6 +1,6 @@
 import { mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises"
 import { dirname, join, relative, resolve, sep } from "node:path"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 
 const IGNORED = new Set([
   ".git", ".hg", ".svn", ".opencode", "node_modules", "dist", "build", "out", "coverage",
@@ -18,10 +18,7 @@ export class ProjectChangeTracker {
     this.statePath = join(stateDirectory, "lacode", "project-snapshots", this.key(), "snapshot.json")
   }
   private key() {
-    // The state path is scoped by the absolute project root without exposing it in the filename.
-    let hash = 2166136261
-    for (const char of this.root) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619)
-    return (hash >>> 0).toString(16)
+    return createHash("sha256").update(this.root).digest("hex").slice(0, 24)
   }
   private async current(): Promise<Snapshot> {
     const result: Snapshot = {}
