@@ -115,7 +115,10 @@ export async function createWorkerLifecycle(options: {
   async function idle(workerId: string): Promise<Worker> {
     const current = await options.workers.find(workerId)
     if (!current) throw new Error(`Unknown worker: ${workerId}`)
-    if ((current.role !== "root" && current.role !== "delegated") || current.status !== "running") return current
+    const canIdle = current.role === "root"
+      ? current.status === "running"
+      : current.status === "running" || current.status === "starting" || current.status === "handed-off"
+    if (!canIdle) return current
     const updated = transitionWorker(current, "idle", Math.max(now(), current.updatedAt), "Execution turn completed; session remains resumable").worker
     await options.workers.save(updated)
     if (current.role === "delegated") await releaseWorkerCapacity(workerId)
