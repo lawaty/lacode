@@ -87,6 +87,7 @@ export class FileWorkerRepository implements WorkerRepository {
   }
 
   private async query<T>(operation: (state: PersistedState) => T): Promise<T> {
+    await mkdir(dirname(this.filePath), { recursive: true })
     const release = await acquireLock(this.lockPath)
     try { return operation(await this.read()) }
     finally { await release() }
