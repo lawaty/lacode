@@ -264,7 +264,10 @@ export class OpenCodeWorkerObserver {
     const knownSessionIds = new Set(listedSessions.map(session => session.id))
     const existingWorkers = await this.repository.list()
     for (const existing of existingWorkers) {
-      if (existing.status === "running" || existing.status === "starting" || existing.status === "handed-off") {
+      if (
+        existing.status === "running" || existing.status === "starting" || existing.status === "handed-off" ||
+        existing.status === "waiting" || existing.status === "idle"
+      ) {
         if (!knownSessionIds.has(existing.reference.sessionHandle)) {
           await this.lifecycle.transition(existing.id, "unknown", "Runtime session was not found during lifecycle recovery")
         }
