@@ -151,6 +151,15 @@ export class FileWorkerRepository implements WorkerRepository {
     })
   }
 
+  recordStop(workerId: string, stopped: boolean, now: number, reason: string) {
+    return this.transact(state => {
+      const worker = state.workers[workerId]
+      if (!worker) throw new Error(`Unknown worker: ${workerId}`)
+      const next = stopped ? "stopped" : "unknown"
+      state.workers[workerId] = transitionWorker(worker, next, Math.max(now, worker.updatedAt), reason).worker
+    })
+  }
+
   loadPolicySnapshots() {
     return this.query(state => ({
       ...(state.policies.actions ? { actions: state.policies.actions } : {}),
