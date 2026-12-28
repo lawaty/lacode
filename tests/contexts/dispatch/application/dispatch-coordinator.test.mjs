@@ -89,7 +89,7 @@ function harness({ candidates = [slot(1, "p/a"), slot(2, "q/b")], starts = [], r
   }
   return {
     coordinator: createDispatchCoordinator({ repository, capacity, workers, runtime, now: () => 100 }),
-    calls, attempts, workersBySession, runtime,
+    calls, attempts, workersBySession, runtime, workers,
   }
 }
 
@@ -244,4 +244,19 @@ test("unresolved same-session resume preserves the worker reference and marks it
   assert.equal(result.kind, "unresolved")
   assert.ok(h.calls.some(item => item[0] === "transition" && item[1] === "unknown"))
   assert.equal(h.calls.some(item => item[0] === "release"), false)
+})
+
+test("ambiguous resume is returned as pending reconciliation, not a terminal failure", async () => {
+  const worker = {
+    id: "opencode:child-1", targetId: "parent", agent: "coder", actualModel: "provider/pinned",
+    reference: { runtime: "opencode", sessionHandle: "child-1" }, status: "unknown",
+    terminalReason: "Resume start is ambiguous: response was lost",
+  }
+  const h = harness({ existingWorkers: [worker] })
+  h.workers.resumeReference = async () => { throw new Error("The previous resume may already be running.") }
+  const result = await (await h.coordinator).dispatch(request({ taskId: "child-1" }))
+  assert.equal(result.kind, "unresolved")
+  assert.equal(result.attemptId, "resume:opencode:child-1")
+  assert.match(result.reason, /previous resume may already be running/)
+  assert.equal(h.calls.some(item => item[0] === "resume"), false)
 })
