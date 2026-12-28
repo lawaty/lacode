@@ -31,6 +31,7 @@ export function createObserveAction(deps: {
       return {
         kind: "trip" as const,
         stopped: false,
+        recurrence,
         detail: "Worker reference unavailable; stop requires reconciliation.",
         persistenceWarning,
       }
