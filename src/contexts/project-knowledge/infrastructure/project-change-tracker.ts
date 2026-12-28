@@ -8,7 +8,7 @@ const IGNORED = new Set([
   "derived", "derived_outputs", "artifacts", "corpus", "corpora",
 ])
 const IGNORED_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip", ".gz", ".tgz", ".mp4", ".mp3", ".wav", ".woff", ".woff2", ".ttf", ".otf", ".sqlite", ".db"])
-type Snapshot = Record<string, string>
+export type ProjectSnapshot = Record<string, string>
 
 export class ProjectChangeTracker {
   private readonly root: string
@@ -20,7 +20,7 @@ export class ProjectChangeTracker {
   private key() {
     return createHash("sha256").update(this.root).digest("hex").slice(0, 24)
   }
-  private async current(): Promise<Snapshot> {
+  async capture(): Promise<ProjectSnapshot> {
     const result: Snapshot = {}
     let visited = 0
     const walk = async (directory: string, depth: number): Promise<void> => {
@@ -52,16 +52,18 @@ export class ProjectChangeTracker {
     await walk(this.root, 0)
     return result
   }
-  async changedFiles(limit = 250): Promise<string[]> {
-    const current = await this.current()
-    let previous: Snapshot = {}
+  async changedFiles(limit = 250, captured?: ProjectSnapshot): Promise<string[]> {
+    const current = captured ?? await this.capture()
+    let previous: ProjectSnapshot = {}
     try { previous = JSON.parse(await readFile(this.statePath, "utf8")) as Snapshot } catch { /* first scan */ }
     const changed = Object.keys(current).filter(path => previous[path] !== current[path])
     const removed = Object.keys(previous).filter(path => current[path] === undefined)
     return [...changed, ...removed].sort().slice(0, limit)
   }
   async markCurrent(): Promise<void> {
-    const snapshot = await this.current()
+    await this.markSnapshot(await this.capture())
+  }
+  async markSnapshot(snapshot: ProjectSnapshot): Promise<void> {
     await mkdir(dirname(this.statePath), { recursive: true })
     const temporary = this.statePath + "." + randomUUID() + ".tmp"
     await writeFile(temporary, JSON.stringify(snapshot), { encoding: "utf8", mode: 0o600 })
