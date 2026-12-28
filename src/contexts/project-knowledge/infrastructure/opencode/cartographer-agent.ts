@@ -27,6 +27,9 @@ export function createCartographerAgentDefinition() {
       },
       task: { "*": "deny" },
       question: "deny",
+      websearch: "deny",
+      webfetch: "deny",
+      codesearch: "deny",
       external_directory: { "*": "deny" },
     },
   }
