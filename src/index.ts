@@ -9,6 +9,7 @@ import { FileModelCapacityRepository } from "./contexts/model-capacity/infrastru
 import { resolveModelSlots } from "./contexts/model-capacity/infrastructure/resolve-model-slots.ts"
 import { loadOpenCodeModelAvailability } from "./contexts/model-capacity/infrastructure/opencode/open-code-model-availability.ts"
 import { createModelCapacity } from "./contexts/model-capacity/application/create-model-capacity.ts"
+import { assistantUsage } from "./contexts/model-capacity/domain/paid-reserve.ts"
 import { FileDispatchRepository } from "./contexts/dispatch/infrastructure/file-dispatch-repository.ts"
 import { OpenCodeDispatchRuntime } from "./contexts/dispatch/infrastructure/opencode/open-code-dispatch-runtime.ts"
 import { createLaCodeDispatchTool } from "./contexts/dispatch/infrastructure/opencode/lacode-dispatch-tool.ts"
@@ -72,7 +73,21 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     workers: workerRepository,
     runtime,
     capacityHeartbeat: (claimId, timestamp) => modelCapacity.heartbeat(claimId, timestamp),
-    capacityRelease: claimId => modelCapacity.release(claimId),
+    capacityRelease: async (claimId, worker) => {
+      let usage
+      if (worker) {
+        try {
+          const messages = await client.session.messages({
+            path: { id: worker.reference.sessionHandle },
+            query: { directory },
+          })
+          if (!messages.error) usage = assistantUsage(messages.data ?? [])
+        } catch {
+          // releaseWithUsage applies the conservative per-slot charge when usage is unavailable.
+        }
+      }
+      return (await modelCapacity.releaseWithUsage(claimId, usage)).released
+    },
     capacityReacquire: worker => {
       if (!worker.capacityClaimId || worker.capacitySlotIndex === undefined) return Promise.resolve(true)
       return modelCapacity.claim({
