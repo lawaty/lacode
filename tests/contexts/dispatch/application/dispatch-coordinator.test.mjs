@@ -213,3 +213,35 @@ test("resume updates actual model attribution returned by the runtime", async ()
   assert.equal(result.kind, "resumed")
   assert.ok(h.calls.some(item => item[0] === "actual-model" && item[1] === "provider/actual"))
 })
+
+test("ambiguous same-session resume is reconciled before returning a receipt", async () => {
+  const worker = {
+    id: "opencode:child-1", targetId: "parent", agent: "coder", actualModel: "provider/pinned",
+    reference: { runtime: "opencode", sessionHandle: "child-1", taskHandle: "child-1" },
+    status: "stopped", capacityClaimId: "claim-1", capacitySlotIndex: 1,
+  }
+  const h = harness({ existingWorkers: [worker], reconciliations: [{
+    kind: "started", reference: worker.reference, actualModel: "provider/actual",
+    meaningfulProgress: true, output: "resumed output",
+  }] })
+  h.runtime.resume = async () => ({ kind: "ambiguous", reason: "prompt request timed out" })
+  const result = await (await h.coordinator).dispatch(request({ taskId: "child-1" }))
+  assert.equal(result.kind, "resumed")
+  assert.equal(result.receipt.model, "provider/actual")
+  assert.equal(result.receipt.output, "resumed output")
+  assert.ok(h.calls.some(item => item[0] === "reconcile" && item[1].includes(":resume:")))
+})
+
+test("unresolved same-session resume preserves the worker reference and marks it unknown", async () => {
+  const worker = {
+    id: "opencode:child-1", targetId: "parent", agent: "coder", actualModel: "provider/pinned",
+    reference: { runtime: "opencode", sessionHandle: "child-1", taskHandle: "child-1" },
+    status: "stopped", capacityClaimId: "claim-1", capacitySlotIndex: 1,
+  }
+  const h = harness({ existingWorkers: [worker] })
+  h.runtime.resume = async () => ({ kind: "ambiguous", reason: "prompt request timed out" })
+  const result = await (await h.coordinator).dispatch(request({ taskId: "child-1" }))
+  assert.equal(result.kind, "unresolved")
+  assert.ok(h.calls.some(item => item[0] === "transition" && item[1] === "unknown"))
+  assert.equal(h.calls.some(item => item[0] === "release"), false)
+})
