@@ -23,8 +23,19 @@ export async function createWorkerLifecycle(options: {
   if (saved.actions) actions.restore(saved.actions)
   if (saved.failures) failures.restore(saved.failures)
   const persistSnapshot = () => options.workers.savePolicySnapshots({ actions: actions.snapshot(), failures: failures.snapshot() })
-  const observeAction = createObserveAction({ detector: actions, workers: options.workers, runtime: options.runtime, now, persistSnapshot })
-  const recordFailure = createRecordFailure({ policy: failures, workers: options.workers, persistSnapshot })
+  const releaseWorkerCapacity = async (workerId: string) => {
+    const worker = await options.workers.find(workerId)
+    if (worker?.capacityClaimId) {
+      try { await options.capacityRelease?.(worker.capacityClaimId) } catch { /* terminal lifecycle state remains authoritative */ }
+    }
+  }
+  const observeAction = createObserveAction({
+    detector: actions, workers: options.workers, runtime: options.runtime, now, persistSnapshot,
+    releaseCapacity: releaseWorkerCapacity,
+  })
+  const recordFailure = createRecordFailure({
+    policy: failures, workers: options.workers, persistSnapshot, releaseCapacity: releaseWorkerCapacity,
+  })
 
   async function register(input: {
     id: string; targetId: string; reference: WorkerReference; agent: string; actualModel?: string; role?: "root" | "delegated"; capacityClaimId?: string; capacitySlotIndex?: number
