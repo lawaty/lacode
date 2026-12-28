@@ -1,0 +1,105 @@
+# Configuration
+
+LaCode deliberately ships without invented model IDs or a default pool. Dispatch stays disabled until at least one usable slot is configured.
+
+## Model pool
+
+By default LaCode reads:
+
+1. `~/.config/lacode/pool.txt`
+2. `~/.config/lacode/pool.json` if the text file is missing or contains no usable slots.
+
+A `models` plugin option takes precedence over both files. An explicit `modelsFile` option short-circuits the default search.
+
+### Text format
+
+```text
+provider/strong-model 2 b:shared-provider
+provider/fast-model 1 c:200000 tpm:50000
+# standby
+provider/standby-model 1 b:shared-provider
+provider/paid-model 1 lastResort in:2.5 out:10
+```
+
+- The first token is the exact `provider/model-id`.
+- A numeric token sets weight.
+- `b:` groups models that share a provider quota bucket.
+- `c:` sets the context window; `tpm:` sets the TPM capacity.
+- `# standby` or `[standby]` begins the standby section.
+- `lastResort` marks a paid last-resort slot.
+- `in:` and `out:` are input/output USD prices per million tokens for measured paid usage.
+- `notify:on` or `notify:off` controls slot-level notification metadata.
+
+Standby slots are considered only after ordinary primary capacity is unavailable. Paid last-resort slots are considered only after primary and standby capacity are unavailable.
+
+### JSON format
+
+```json
+{
+  "slots": [
+    { "model": "provider/strong-model", "weight": 2, "bucket": "shared-provider" },
+    { "model": "provider/fast-model", "weight": 1, "context": 200000, "tpm": 50000 }
+  ],
+  "standbySlots": [
+    { "model": "provider/standby-model", "weight": 1 }
+  ],
+  "slots": [
+    { "model": "provider/paid-model", "lastResort": true, "paidInput": 2.5, "paidOutput": 10 }
+  ]
+}
+```
+
+Use one `slots` property containing all ordinary and last-resort slots; the example above is illustrative of the available fields. `fallbackSlots` remains accepted for compatibility but is deprecated.
+
+Pool changes are watched and applied live. A slot cannot be changed while an active worker holds its claim; the update is deferred until claims drain.
+
+## Paid last-resort admission
+
+`paidReserve` is an admission allowance in cents per paid slot per rolling hour. The default is 5 cents per paid slot. Set it to `0` or `false` to disable paid admission, or provide a positive numeric value.
+
+This is not a lifetime spend cap or a global dollar ceiling. Actual token usage is charged incrementally when model attribution and slot prices are available; when usage cannot be measured, LaCode uses the configured conservative per-slot allowance.
+
+## Worker watchdog
+
+The optional `watchdog` object overrides positive millisecond policy values:
+
+| Setting | Default |
+|---|---:|
+| `intervalMs` | 30,000 |
+| `minimumAgeMs` | 300,000 |
+| `silentIdleMs` | 180,000 |
+| `noProgressMs` | 600,000 |
+| `maxRunMs` | 7,200,000 |
+
+Active tool calls are exempt from silence and runtime backstops. Action recurrence and failure recurrence are independent of this time-based watchdog.
+
+## Cartographer
+
+Cartographer is enabled by default and runs after root sessions become idle when source files changed or the map audit finds problems. Set:
+
+```json
+{ "cartographer": { "enabled": false } }
+```
+
+LaCode injects a dedicated `lacode-context` subagent with read access to project source and write access only to `.lacode/context/`. If the project already defines that reserved agent name, LaCode preserves the user's definition and disables automatic/manual Cartographer runs rather than weakening its permissions.
+
+The `lacode_context` tool supports explicit `initialize`, `update`, and `review` modes.
+
+## Session Experience
+
+```json
+{
+  "sessionExperience": {
+    "notifications": true,
+    "includeWorkerOutput": true,
+    "maxOutputCharacters": 16000
+  }
+}
+```
+
+Notification output is capped at 64,000 characters. The defaults enable parent notifications and include a bounded worker-output excerpt.
+
+## Runtime requirements
+
+- Node.js 22.18 or newer.
+- OpenCode plugin SDK peer dependency `@opencode-ai/plugin@1.18.34`.
