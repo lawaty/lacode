@@ -41,8 +41,8 @@ function classifyFailure(error: unknown): FailureCause {
   const name = value.name ?? ""
   const message = `${value.data?.message ?? ""} ${value.data?.responseBody ?? ""}`.toLowerCase()
   if (name === "MessageAbortedError") return "aborted"
+  if (/quota|billing|usage limit|insufficient credits|daily limit|per.?day/.test(message)) return "quota-exhausted"
   if (value.data?.statusCode === 429 || /rate.?limit|too many requests/.test(message)) return "rate-limit"
-  if (/quota|billing|usage limit|insufficient credits/.test(message)) return "quota-exhausted"
   if (/timeout|timed out/.test(message)) return "timeout"
   if (/provider|authentication|unauthorized|forbidden/.test(message) || name === "ProviderAuthError" || name === "APIError") return "provider-error"
   if (/empty response|no content/.test(message)) return "empty-response"
