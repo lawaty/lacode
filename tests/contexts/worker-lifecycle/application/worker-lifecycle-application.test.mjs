@@ -28,3 +28,51 @@ test("recurrence stops the same worker reference and does not create replacement
   assert.equal(records.length, 3)
   assert.equal(releases, 1)
 })
+
+test("delegated workers release capacity while waiting and restore the same claim on child handoff", async () => {
+  const { createWorkerLifecycle } = await import("../../../../src/contexts/worker-lifecycle/application/create-worker-lifecycle.ts")
+  const records = new Map()
+  let releases = 0
+  let reacquires = 0
+  let restores = 0
+  const workers = {
+    find: async id => records.get(id),
+    findBySession: async id => [...records.values()].find(worker => worker.reference.sessionHandle === id),
+    save: async worker => { records.set(worker.id, worker) },
+    savePolicySnapshots: async () => {},
+    loadPolicySnapshots: async () => ({}),
+    recordAction: async () => {},
+    recordFailure: async () => {},
+    recordRecurrenceStop: async () => {},
+    list: async () => [...records.values()],
+  }
+  const lifecycle = await createWorkerLifecycle({
+    workers,
+    runtime: { stop: async () => ({ stopped: true }) },
+    capacityRelease: async () => { releases++; return true },
+    capacityReacquire: async () => { reacquires++; return true },
+    capacityRestore: async () => { restores++; return true },
+    now: () => 100,
+  })
+  const worker = await lifecycle.register({
+    id: "worker", targetId: "parent",
+    reference: { runtime: "opencode", sessionHandle: "child" },
+    agent: "coder", actualModel: "provider/model", role: "delegated",
+    capacityClaimId: "claim", capacitySlotIndex: 1,
+    handoff: { attemptId: "attempt", description: "work", parentAgent: "build", notifyOnCompletion: true },
+  })
+  await lifecycle.progress(worker.id, true)
+  const waiting = await lifecycle.waitForChild(worker.id)
+  assert.equal(waiting.status, "waiting")
+  assert.equal(releases, 1)
+  const resumedForChild = await lifecycle.resumeForChildResult(worker.id)
+  assert.equal(resumedForChild.status, "running")
+  assert.equal(restores, 1)
+  const idle = await lifecycle.idle(worker.id)
+  assert.equal(idle.status, "idle")
+  assert.equal(releases, 2)
+  await lifecycle.resumeReference(worker.id)
+  assert.equal(reacquires, 1)
+  const resumed = await lifecycle.markResumed(worker.id)
+  assert.equal(resumed.status, "running")
+})
