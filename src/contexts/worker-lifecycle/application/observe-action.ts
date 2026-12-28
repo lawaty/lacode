@@ -31,7 +31,7 @@ export function createObserveAction(deps: {
     } catch (error) {
       detail = error instanceof Error ? error.message : String(error)
     }
-    await deps.workers.recordRecurrenceStop(worker.id, worker.reference, recurrence, stopped, detail)
+    await deps.workers.recordRecurrenceStop(worker.id, worker.reference, recurrence, stopped, deps.now(), detail)
     return { kind: "trip" as const, stopped, recurrence, detail, observedAt: deps.now() }
   }
 }
