@@ -14,7 +14,7 @@ export interface WorkerRepository {
   save(worker: Worker): Promise<void>
   recordAction(workerId: string, action: ActionObservation, signature: string, recurrence?: ActionRecurrence): Promise<void>
   recordFailure(observation: FailureObservation, decision: FailureDecision): Promise<void>
-  recordRecurrenceStop(workerId: string, reference: WorkerReference, recurrence: ActionRecurrence, stopped: boolean, detail?: string): Promise<void>
+  recordRecurrenceStop(workerId: string, reference: WorkerReference, recurrence: ActionRecurrence, stopped: boolean, now: number, detail?: string): Promise<void>
   recordStop(workerId: string, stopped: boolean, now: number, reason: string): Promise<void>
   loadPolicySnapshots(): Promise<{ actions?: ActionDetectorSnapshot; failures?: FailurePolicySnapshot }>
   savePolicySnapshots(snapshots: { actions: ActionDetectorSnapshot; failures: FailurePolicySnapshot }): Promise<void>
