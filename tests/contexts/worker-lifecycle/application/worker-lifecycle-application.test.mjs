@@ -87,4 +87,14 @@ test("delegated workers release capacity while waiting and restore the same clai
   assert.equal((await lifecycle.waitForChild(waitingParent.id)).status, "waiting")
   assert.equal((await lifecycle.resumeReference(waitingParent.id)).sessionHandle, "waiting-parent-session")
   assert.equal((await lifecycle.markResumed(waitingParent.id)).status, "running")
+
+  const hydratedParent = await lifecycle.register({
+    id: "hydrated-parent", targetId: "root",
+    reference: { runtime: "opencode", sessionHandle: "hydrated-parent-session" },
+    agent: "build", actualModel: "provider/model", role: "delegated",
+  })
+  await lifecycle.progress(hydratedParent.id, true)
+  await lifecycle.waitForChild(hydratedParent.id)
+  assert.equal((await lifecycle.resumeForChildResult(hydratedParent.id, true)).status, "running")
+  assert.equal(restores, 1)
 })
