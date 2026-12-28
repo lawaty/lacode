@@ -24,7 +24,7 @@ function sanitizeFailureMessage(value: string): string {
 }
 
 function failureMessage(error: unknown): string {
-  if (error instanceof Error) return error.message
+  if (error instanceof Error) return sanitizeFailureMessage(error.message)
   if (error && typeof error === "object") {
     const value = error as { message?: unknown; data?: { message?: unknown; responseBody?: unknown } }
     const message = typeof value.data?.message === "string" ? value.data.message
