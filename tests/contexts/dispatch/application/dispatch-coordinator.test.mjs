@@ -260,3 +260,37 @@ test("ambiguous resume is returned as pending reconciliation, not a terminal fai
   assert.match(result.reason, /previous resume may already be running/)
   assert.equal(h.calls.some(item => item[0] === "resume"), false)
 })
+
+test("retries another model when an accepted background start fails before any meaningful progress", async () => {
+  const h = harness()
+  const originalRegister = h.workers.register
+  h.workers.register = async input => {
+    if (input.reference.sessionHandle === "child-1") {
+      const existing = h.workersBySession.get("child-1")
+      if (!existing) {
+        const created = await originalRegister(input)
+        const failed = {
+          ...created,
+          status: "stopped",
+          runStartedAt: 1,
+          lastFailureCause: "quota-exhausted",
+          terminalReason: "HTTP 429: quota exhausted",
+        }
+        h.workersBySession.set("child-1", failed)
+        return failed
+      }
+      const updated = { ...existing, handoff: input.handoff }
+      h.workersBySession.set("child-1", updated)
+      return updated
+    }
+    return originalRegister(input)
+  }
+  const result = await (await h.coordinator).dispatch(request())
+  assert.equal(result.kind, "dispatched")
+  assert.equal(result.receipt.taskId, "child-2")
+  assert.deepEqual(h.calls.filter(item => item[0] === "start").map(item => item[1]), ["p/a", "q/b"])
+  assert.ok(h.calls.some(item => item[0] === "release" && item[1] === "parent:call-1:1"))
+  const rejected = [...h.attempts.values()].find(item => item.slotIndex === 1)
+  assert.equal(rejected.status, "rejected")
+  assert.equal(h.workersBySession.get("child-1").handoff.notifyOnCompletion, false)
+})
