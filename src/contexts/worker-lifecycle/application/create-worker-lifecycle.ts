@@ -80,6 +80,19 @@ export async function createWorkerLifecycle(options: {
     await persistSnapshot()
   }
 
+  async function attachTaskHandle(workerId: string, taskHandle: string): Promise<Worker> {
+    if (!taskHandle.trim()) throw new Error("Task handle cannot be empty")
+    const current = await options.workers.find(workerId)
+    if (!current) throw new Error(`Unknown worker: ${workerId}`)
+    const updated = {
+      ...current,
+      reference: { ...current.reference, taskHandle: taskHandle.trim() },
+      updatedAt: Math.max(now(), current.updatedAt),
+    }
+    await options.workers.save(updated)
+    return updated
+  }
+
   async function setActualModel(workerId: string, model: string): Promise<Worker> {
     if (!model.trim()) throw new Error("Actual model cannot be empty")
     const current = await options.workers.find(workerId)
@@ -144,6 +157,7 @@ export async function createWorkerLifecycle(options: {
     resetActionHistory,
     clearFailureStreak,
     setActualModel,
+    attachTaskHandle,
     transition,
     stop,
     resumeReference,
