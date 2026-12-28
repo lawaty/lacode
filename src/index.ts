@@ -9,7 +9,7 @@ import { DEFAULT_WATCHDOG_POLICY } from "./contexts/worker-lifecycle/domain/watc
 const LaCode: Plugin = async ({ client, directory, worktree }) => {
   const paths = await client.path.get({ query: { directory } })
   if (paths.error) throw paths.error
-  const repository = new FileWorkerRepository(paths.data.state, worktree || directory)
+  const repository = new FileWorkerRepository(paths.state, worktree || directory)
   const runtime = new OpenCodeWorkerRuntime(client, directory)
   const lifecycle = await createWorkerLifecycle({ workers: repository, runtime })
   const log = async (message: string, extra?: Record<string, unknown>) => {
