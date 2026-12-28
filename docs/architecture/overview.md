@@ -2,42 +2,62 @@
 
 ## Architectural style
 
-LaCode is a **modular monolith** delivered as an OpenCode plugin. Use bounded contexts, explicit application use cases, and ports-and-adapters boundaries. Do not introduce distributed services, message brokers, dependency-injection frameworks, or generic runtime abstractions without a concrete need.
+LaCode is a **feature-first modular monolith** delivered as an OpenCode plugin. Bounded contexts are the primary code organization unit. Each context owns its domain, application use cases and ports, and infrastructure/delivery adapters. Do not split the entire codebase into global technical layers.
 
-## Logical structure
+Do not introduce distributed services, message brokers, dependency-injection frameworks, or generic runtime abstractions without a concrete need.
+
+## Source organization
 
 ```text
 src/
-  contexts/          # capability-owned domain policies and behavior
-  domain/            # genuinely shared domain primitives, kept small
-  application/       # use cases coordinating contexts and ports
-  contracts/         # ports, DTOs, event and persistence contracts
-  infrastructure/    # OpenCode, persistence, provider, process, OS adapters
-  index.ts           # composition root
+  index.ts                 # composition root; dependency wiring only
+  contexts/
+    dispatch/
+      domain/
+      application/
+      infrastructure/
+    model-capacity/
+      domain/
+      application/
+      infrastructure/
+    worker-lifecycle/
+      domain/
+      application/
+      infrastructure/
+    project-knowledge/
+      domain/
+      application/
+      infrastructure/
+    session-experience/
+      domain/
+      application/
+      infrastructure/
 
 tests/
-  unit/
-  application/
-  contract/
-  integration/
-  e2e/
+  contexts/
+    <context>/
+      domain/
+      application/
+      infrastructure/
 ```
 
-This is a logical guide, not a mandate to create empty folders. A small context may initially be one module. Put domain concepts near the context that owns them; use shared `domain/` only for concepts genuinely shared across contexts.
+The tree is a target shape, not a requirement to create empty folders. Add a layer when a feature has code that belongs there. Keep feature tests aligned with the owning context. The root entry point composes feature modules; it must not become a second application layer.
 
-## Dependency direction
+## Dependency direction inside a feature
 
 - Domain policies do not import application, infrastructure, or OpenCode SDK types.
-- Application use cases depend on domain behavior and contracts (ports), not concrete adapters.
-- Infrastructure implements contracts and translates runtime-specific details.
-- Delivery adapters invoke use cases and translate their outcomes for tools, hooks, commands, CLI/TUI, or notifications.
-- The plugin entry point composes dependencies; it contains no business policy.
+- Application use cases depend on domain behavior and ports defined by the feature.
+- Infrastructure implements those ports and translates runtime-specific details.
+- Delivery adapters (tools, hooks, commands, notifications) are owned by the feature whose use case they expose.
+- The feature's domain and application remain runtime-independent.
 
-Contracts define boundaries; they do not become a dumping ground for arbitrary types.
+## Cross-feature collaboration
+
+A feature should not reach into another feature's private implementation. Collaborate through narrow application-facing ports or explicit use-case interfaces owned by the capability being called. Avoid a global `shared/`, `common/`, or `contracts/` directory by default. Extract a shared primitive only after at least two real consumers demonstrate the same semantics and ownership is clear.
 
 ## Runtime boundary
 
-OpenCode is the supported host runtime. The infrastructure adapter translates plugin hooks/tools, session creation and parent-child relationships, model/agent selection, permission behavior, prompt submission, event streams, cancellation, resume, and session references.
+OpenCode is the supported host runtime. Each feature that needs host capabilities implements its own adapter under its own `infrastructure/` directory. The adapter translates plugin hooks/tools, session creation and parent-child relationships, model/agent selection, permission behavior, prompt submission, event streams, cancellation, resume, and session references.
 
 OpenCode SDK types must not leak into domain entities or application policies. Runtime-specific identifiers are stored in adapter-owned references.
 
@@ -51,7 +71,7 @@ If start outcome is ambiguous, reconcile it before another attempt. A later work
 
 ## Persistence
 
-Use the smallest persistence mechanism that satisfies concurrency, restart, and recovery requirements. Prefer versioned serializable state. Introduce a database only when file/host persistence is demonstrably insufficient.
+Persistence adapters are owned by the feature whose state they store. Use the smallest mechanism that satisfies concurrency, restart, and recovery requirements. Prefer versioned serializable state. Introduce a database only when file/host persistence is demonstrably insufficient.
 
 Separate authoritative state from derived projections:
 - authoritative dispatch, capacity, and lifecycle state;

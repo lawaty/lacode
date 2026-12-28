@@ -1,6 +1,6 @@
 # Testing strategy
 
-Test pure domain policies first, application sequencing with fakes second, then runtime contracts and integration.
+Test pure domain policies first, application sequencing with fakes second, then runtime contracts and integration. Tests are organized by feature under `tests/contexts/<context>/`, mirroring the source context rather than creating global technical-layer buckets.
 
 ## Test layers
 

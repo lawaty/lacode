@@ -1,9 +1,0 @@
-{
-  "agent": {
-    "general": { "disable": true }
-  },
-  "provider": {
-    "opencode": { "whitelist": [] },
-    "opencode-go": { "whitelist": [] }
-  }
-}

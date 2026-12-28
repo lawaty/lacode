@@ -1,4 +1,0 @@
-# Vocabulary
-- journal
-- projector
-- checkpoint

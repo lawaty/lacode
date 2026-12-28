@@ -23,6 +23,7 @@ nav:
       - Contracts: architecture/contracts.md
       - Design Decisions: architecture/design-decisions.md
       - Incident Analysis: architecture/incidents/quota-burn-2026-12-25.md
+      - Original Incident Report: architecture/incidents/quota-burn-source-report.md
   - Engineering:
       - Development Method: engineering/development.md
       - Testing Strategy: engineering/testing.md
