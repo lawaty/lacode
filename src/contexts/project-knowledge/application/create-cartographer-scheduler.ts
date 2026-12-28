@@ -67,16 +67,20 @@ export function createCartographerScheduler(options: {
   }
 
   async function complete(sessionId: string, status: string) {
-    const lifecycle = await maintainProjectKnowledge(options.repository)
-    const audit = await auditProjectKnowledge(options.repository)
-    const pending = snapshots.get(sessionId)
-    if (audit.ok && pending && (status === "idle" || status === "completed")) {
-      await options.changes.markSnapshot(pending.snapshot, pending.processedFiles)
+    const terminal = status === "idle" || status === "completed" || status === "stopped" || status === "failed"
+    try {
+      const lifecycle = await maintainProjectKnowledge(options.repository)
+      const audit = await auditProjectKnowledge(options.repository)
+      const pending = snapshots.get(sessionId)
+      if (audit.ok && pending && (status === "idle" || status === "completed")) {
+        await options.changes.markSnapshot(pending.snapshot, pending.processedFiles)
+      }
+      return { lifecycle, audit }
+    } finally {
+      // Validation/persistence errors must not strand the in-memory single-writer lease.
+      // Unacknowledged source changes remain visible to the next run.
+      if (terminal) snapshots.delete(sessionId)
     }
-    if (status === "idle" || status === "completed" || status === "stopped" || status === "failed") {
-      snapshots.delete(sessionId)
-    }
-    return { lifecycle, audit }
   }
 
   return { schedule, manual, complete }
