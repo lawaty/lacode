@@ -4,7 +4,7 @@ export type TimelineEvent = {
   id: string
   workerId: string
   at: number
-  kind: "started" | "progress" | "waiting" | "stopped" | "completed" | "failed"
+  kind: "started" | "progress" | "waiting" | "idle" | "stopped" | "completed" | "failed"
   summary: string
   model: string
 }
@@ -17,6 +17,7 @@ export function projectWorkerTimeline(workers: readonly Worker[]): TimelineEvent
       : worker.status === "failed" ? "failed"
       : worker.status === "stopped" ? "stopped"
       : worker.status === "waiting" ? "waiting"
+      : worker.status === "idle" ? "idle"
       : worker.status === "running" || worker.status === "starting" ? "progress" : "started",
     summary: worker.terminalReason ?? (worker.status === "waiting" ? "Waiting for delegated child work" : worker.status),
     model: worker.actualModel,
