@@ -18,7 +18,7 @@ export type PaidSpendWindow = { windowStart: number; cents: number }
 export type PaidSpendEvent = { at: number; cents: number }
 export type PaidUsageLedgerEntry = { inputTokens: number; outputTokens: number; updatedAt: number }
 export type ModelCapacityState = {
-  version: 1
+  version: 1 | 2
   slots: ModelSlot[]
   claims: CapacityClaim[]
   quota: QuotaState
@@ -27,7 +27,7 @@ export type ModelCapacityState = {
   paidUsage: Record<string, PaidUsageLedgerEntry>
 }
 export const emptyModelCapacityState = (): ModelCapacityState => ({
-  version: 1,
+  version: 2,
   slots: [],
   claims: [],
   quota: { cooldowns: {}, strikes: {}, quarantined: [] },
