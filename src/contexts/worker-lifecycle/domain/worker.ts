@@ -29,7 +29,7 @@ export type WorkerTransition = { worker: Worker; previous: WorkerStatus; next: W
 const transitions: Record<WorkerStatus, readonly WorkerStatus[]> = {
   idle: ["running", "stopping", "stopped", "completed", "failed", "unknown"],
   starting: ["running", "stopping", "stopped", "failed", "unknown"],
-  running: ["handed-off", "stopping", "stopped", "completed", "failed", "unknown"],
+  running: ["idle", "handed-off", "stopping", "stopped", "completed", "failed", "unknown"],
   "handed-off": ["running", "stopping", "stopped", "completed", "failed", "unknown"],
   stopping: ["stopped", "completed", "failed", "unknown"],
   stopped: ["starting", "running", "idle", "completed", "failed", "unknown"],
@@ -68,7 +68,7 @@ export function transitionWorker(worker: Worker, next: WorkerStatus, now: number
     updatedAt: now,
     lastActivityAt: now,
     ...(reason ? { terminalReason: reason } : next === "running" || next === "starting" ? { terminalReason: undefined } : {}),
-    ...(next === "running" ? { lastFailureCause: undefined } : {}),
+
   }
   return { worker: updated, previous: worker.status, next }
 }
