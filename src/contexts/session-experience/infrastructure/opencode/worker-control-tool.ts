@@ -25,6 +25,7 @@ export function createWorkerControlTool(
       const worker = await lifecycle.findBySession(args.task_id)
       if (!worker) return "<worker_error>No LaCode worker is registered for this task_id.</worker_error>"
       if (worker.targetId !== ctx.sessionID) return "<worker_error>This worker belongs to a different parent session.</worker_error>"
+      if (worker.role !== "delegated") return "<worker_error>Only delegated LaCode workers can be controlled through this tool; use OpenCode's native session controls for the root session.</worker_error>"
       const allowed = await ctx.ask({
         permission: "task",
         patterns: [worker.agent],
