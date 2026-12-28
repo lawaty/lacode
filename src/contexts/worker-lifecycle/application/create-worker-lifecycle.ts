@@ -103,16 +103,14 @@ export async function createWorkerLifecycle(options: {
   async function activate(workerId: string): Promise<Worker> {
     const current = await options.workers.find(workerId)
     if (!current) throw new Error(`Unknown worker: ${workerId}`)
-    if (current.status === "running") return current
-    if (current.status !== "starting" && current.status !== "idle" && current.status !== "handed-off" &&
-      current.status !== "stopped") return current
-    if (current.role === "delegated" && current.status === "stopped") {
-      await assertResumeAllowed(current)
-      if (current.capacityClaimId && current.capacitySlotIndex !== undefined) {
-        const restored = await options.capacityRestore?.(current)
-        if (!restored) throw new Error("Unable to restore the running worker's original model-capacity claim")
-      }
+    if (current.status !== "running" && current.status !== "starting" && current.status !== "idle" &&
+      current.status !== "handed-off" && current.status !== "stopped") return current
+    if (current.role === "delegated" && current.status === "stopped") await assertResumeAllowed(current)
+    if (current.role === "delegated" && current.capacityClaimId && current.capacitySlotIndex !== undefined) {
+      const restored = await options.capacityRestore?.(current)
+      if (!restored) throw new Error("Unable to restore the running worker's original model-capacity claim")
     }
+    if (current.status === "running") return current
     const transitioned = transitionWorker(current, "running", Math.max(now(), current.updatedAt)).worker
     const updated = current.role === "root" ? { ...transitioned, lastFailureCause: undefined } : transitioned
     await options.workers.save(updated)
