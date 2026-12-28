@@ -79,6 +79,7 @@ export async function createModelCapacity(options: {
     slotIndex: number
     ownerSession: string
     workerSession?: string
+    model?: string
   }): Promise<{ acquired: boolean; claim?: CapacityClaim; reason?: string }> {
     const timestamp = now()
     const available = await availability()
@@ -87,6 +88,7 @@ export async function createModelCapacity(options: {
       const existing = state.claims.find(item => item.id === input.id)
       if (existing) {
         const matches = existing.slotIndex === input.slotIndex && existing.ownerSession === input.ownerSession &&
+          (!input.model || existing.model === input.model) &&
           (!input.workerSession || !existing.workerSession || existing.workerSession === input.workerSession)
         if (matches) {
           existing.heartbeatAt = timestamp
@@ -96,6 +98,7 @@ export async function createModelCapacity(options: {
       }
       const slot = state.slots.find(item => item.index === input.slotIndex)
       if (!slot) return { acquired: false, reason: "Selected model slot no longer exists." }
+      if (input.model && slot.model !== input.model) return { acquired: false, reason: "Selected model slot changed after candidate selection." }
       const view = { claims: state.claims, cooldowns: new Map(Object.entries(state.quota.cooldowns)) }
       const routes = routingSlots(state.slots, view, { ...available, quarantined: new Set(state.quota.quarantined) }, timestamp)
       const candidates = slot.lastResort ? routes.lastResort : routes.primary
@@ -145,12 +148,14 @@ export async function createModelCapacity(options: {
     slotIndex: number
     ownerSession: string
     workerSession?: string
+    model?: string
   }): Promise<{ acquired: boolean; claim?: CapacityClaim; reason?: string }> {
     const timestamp = now()
     return options.repository.transact(async state => {
       const existing = state.claims.find(item => item.id === input.id)
       if (existing) {
         const matches = existing.slotIndex === input.slotIndex && existing.ownerSession === input.ownerSession &&
+          (!input.model || existing.model === input.model) &&
           (!input.workerSession || !existing.workerSession || existing.workerSession === input.workerSession)
         if (matches) {
           existing.heartbeatAt = timestamp
@@ -161,6 +166,7 @@ export async function createModelCapacity(options: {
       await prune(state, timestamp)
       const slot = state.slots.find(item => item.index === input.slotIndex)
       if (!slot) return { acquired: false, reason: "The worker's original model slot no longer exists." }
+      if (input.model && slot.model !== input.model) return { acquired: false, reason: "The worker's original model slot now refers to a different model." }
       const claim: CapacityClaim = {
         id: input.id,
         slotIndex: slot.index,
