@@ -138,8 +138,9 @@ export class OpenCodeWorkerObserver {
   private async correlateNativeTask(part: Extract<Event, { type: "message.part.updated" }>["properties"]["part"]) {
     if (part.type !== "tool" || part.tool !== "task" || part.state.status !== "completed") return
     const metadata = part.state.metadata ?? {}
-    const taskHandle = typeof metadata.taskId === "string"
-      ? metadata.taskId
+    const taskHandle = typeof metadata.jobId === "string"
+      ? metadata.jobId
+      : typeof metadata.taskId === "string" ? metadata.taskId
       : typeof metadata.task_id === "string" ? metadata.task_id
       : part.state.output.match(/<task\b[^>]*\bid="([^"]+)"/i)?.[1]
     const childSessionID = typeof metadata.sessionId === "string"
