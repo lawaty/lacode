@@ -1,7 +1,7 @@
 import { evaluatePaidReserve, normalizePaidReserve } from "../domain/paid-reserve.ts"
 import { clearCooldownAfterAuthoritativeSuccess, emptyQuotaState, recordModelFailure, type ModelFailureKind } from "../domain/quota.ts"
 import { orderedCandidates, quotaBucket, routingSlots, type ModelAvailability } from "../domain/routing.ts"
-import { activeClaims, currentPaidSpend, emptyModelCapacityState, type CapacityClaim, type ModelCapacityState } from "../domain/state.ts"
+import { activeClaims, currentPaidSpend, type CapacityClaim, type ModelCapacityState } from "../domain/state.ts"
 import type { ModelSlot } from "../domain/slot.ts"
 import type { ModelCapacityAvailability, ModelCapacityRepository } from "./ports.ts"
 
@@ -170,9 +170,14 @@ export async function createModelCapacity(options: {
   async function replaceSlots(slots: ModelSlot[]) {
     return options.repository.transact(async state => {
       await prune(state, now())
-      const claimed = new Set(state.claims.map(claim => `${claim.slotIndex}:${claim.model}`))
-      const next = new Set(slots.map(slot => `${slot.index}:${slot.model}`))
-      for (const identity of claimed) if (!next.has(identity)) throw new Error("Cannot replace or reorder model slots while a claim is active")
+      const claimed = state.claims
+      for (const claim of claimed) {
+        const previous = state.slots.find(slot => slot.index === claim.slotIndex && slot.model === claim.model)
+        const replacement = slots.find(slot => slot.index === claim.slotIndex && slot.model === claim.model)
+        if (!previous || !replacement || JSON.stringify(previous) !== JSON.stringify(replacement)) {
+          throw new Error("Cannot change a model slot while a capacity claim is active")
+        }
+      }
       state.slots = slots
     })
   }
