@@ -8,7 +8,13 @@ import type { createWorkerLifecycle } from "../../application/create-worker-life
 
 type Client = PluginInput["client"]
 type Lifecycle = Awaited<ReturnType<typeof createWorkerLifecycle>>
-type SessionInfo = { id: string; parentID?: string; title?: string }
+type SessionInfo = {
+  id: string
+  parentID?: string
+  title?: string
+  agent?: string
+  model?: { providerID?: string; modelID?: string }
+}
 type NotificationService = {
   notifyPending(parentSessionId: string): Promise<void>
   notifyAllPending(): Promise<void>
