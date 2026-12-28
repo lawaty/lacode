@@ -238,7 +238,6 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
         background: true,
       })
       if (result.kind === "dispatched" || result.kind === "resumed") {
-        await projectChanges.markCurrent()
         await log("Scheduled Cartographer update", { sessionId: result.receipt.taskId, changedFiles: changedFiles.length })
       } else {
         await log("Cartographer update was not scheduled", {
@@ -302,6 +301,9 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
           if (worker?.role === "delegated" && worker.agent === cartographerAgentName) {
             const lifecycle = await maintainProjectKnowledge(knowledgeRepository)
             const audit = await auditProjectKnowledge(knowledgeRepository)
+            if (audit.ok && (worker.status === "idle" || worker.status === "completed")) {
+              await projectChanges.markCurrent()
+            }
             await log("Cartographer map validation completed", {
               sessionId: event.properties.sessionID,
               removedProvisionalLines: lifecycle.removed.reduce((sum, item) => sum + item.lines, 0),
