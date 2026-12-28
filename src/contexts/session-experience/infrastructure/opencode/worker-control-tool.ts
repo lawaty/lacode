@@ -46,7 +46,9 @@ export function createWorkerControlTool(
           : "<worker_pause_pending task_id=\"" + args.task_id + "\">The abort was not confirmed: " + (result.detail ?? "unknown runtime state") + ". Reconcile this same session before resuming.</worker_pause_pending>"
       }
       const session = await client.session.get({ path: { id: ctx.sessionID }, query: { directory } })
+      if (session.error || !session.data) return "<worker_error>Unable to read the parent session before resuming the worker.</worker_error>"
       const messages = await client.session.messages({ path: { id: ctx.sessionID }, query: { directory } })
+      if (messages.error) return "<worker_error>Unable to read the parent message before resuming the worker.</worker_error>"
       const parentMessage = [...(messages.data ?? [])].reverse().find(message => message.info.id === ctx.messageID)
       const result = await coordinator.dispatch({
         id: "resume:" + args.task_id + ":" + ctx.callID,
