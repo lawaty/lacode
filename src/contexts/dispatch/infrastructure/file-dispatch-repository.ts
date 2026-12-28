@@ -74,7 +74,13 @@ export class FileDispatchRepository implements DispatchRepository {
       const index = state.attempts.findIndex(item => item.id === attempt.id)
       if (index < 0) {
         state.attempts.push({ ...attempt })
-        if (state.attempts.length > 2000) state.attempts.splice(0, state.attempts.length - 2000)
+        if (state.attempts.length > 2000) {
+          const removable = state.attempts
+            .filter(item => item.status === "rejected" || item.status === "started")
+            .sort((a, b) => a.updatedAt - b.updatedAt)
+          const remove = new Set(removable.slice(0, state.attempts.length - 2000).map(item => item.id))
+          state.attempts = state.attempts.filter(item => !remove.has(item.id))
+        }
         return
       }
       const previous = state.attempts[index]
