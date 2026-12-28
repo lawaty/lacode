@@ -45,3 +45,14 @@ test("a transient provider API failure does not erase the last authoritative ava
   const second = await loader()
   assert.equal(second.connectedProviders.has("provider"), true)
 })
+
+test("cached catalog marks a newly configured but unknown model as missing", async () => {
+  const client = { provider: { list: async () => ({
+    data: { connected: ["provider"], all: [{ id: "provider", models: { known: {} } }] },
+  }) } }
+  const loader = createOpenCodeModelAvailabilityLoader(client, "/project")
+  await loader()
+  client.provider.list = async () => ({ error: new Error("offline") })
+  const next = await loader(parseSlots({ slots: [{ model: "provider/new-model" }] }).slots)
+  assert.equal(next.catalog.get("provider/new-model"), "missing")
+})
