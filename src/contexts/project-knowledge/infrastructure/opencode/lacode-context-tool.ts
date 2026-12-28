@@ -33,7 +33,7 @@ export function createLaCodeContextTool(coordinator: Coordinator, client: Client
         ...(parentMessage?.info.variant ? { parentVariant: parentMessage.info.variant } : {}),
         description: "Cartographer " + args.mode,
         prompt,
-        subagentType: "context",
+        subagentType: "lacode-context",
         background: true,
       })
       if (result.kind === "failed") return "<context_error>" + result.reason + "</context_error>"
