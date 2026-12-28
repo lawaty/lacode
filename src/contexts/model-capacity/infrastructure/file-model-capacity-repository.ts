@@ -43,6 +43,11 @@ export class FileModelCapacityRepository implements ModelCapacityRepository {
       if (state.version !== 1 || !Array.isArray(state.slots) || !Array.isArray(state.claims) || !state.quota || !state.paidSpend) {
         throw new Error("Unsupported or corrupt model-capacity state")
       }
+      if (!Array.isArray(state.paidSpendEvents)) {
+        state.paidSpendEvents = state.paidSpend.cents > 0
+          ? [{ at: state.paidSpend.windowStart, cents: state.paidSpend.cents }]
+          : []
+      }
       state.paidUsage ??= {}
       state.quota.cooldowns ??= {}
       state.quota.strikes ??= {}
