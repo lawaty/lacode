@@ -60,6 +60,10 @@ export class OpenCodeWorkerObserver {
       if (!pending.length) return
 
       const parentWorker = await this.find(parentSessionId)
+      if (parentWorker?.role === "delegated" &&
+        (parentWorker.status === "stopped" || parentWorker.status === "completed" || parentWorker.status === "failed" || parentWorker.status === "unknown")) {
+        return
+      }
       if (parentWorker?.role === "delegated" && parentWorker.status === "waiting") {
         try {
           await this.lifecycle.resumeForChildResult(parentWorker.id)
@@ -365,9 +369,37 @@ export class OpenCodeWorkerObserver {
         }
       }
       const status = (statuses as Record<string, { type: string }>)[session.id]
-      if (status?.type === "busy") await this.lifecycle.activate(worker.id)
-      else if (worker.role === "root" && status?.type === "idle" && worker.status === "running") await this.lifecycle.idle(worker.id)
-      else if (worker.role === "delegated" && status?.type === "idle" && worker.status !== "stopped" && worker.status !== "completed" && worker.status !== "failed") await this.lifecycle.complete(worker.id)
+      if (status?.type === "busy") {
+        const current = await this.repository.find(worker.id)
+        if (current?.status === "waiting") await this.lifecycle.resumeForChildResult(worker.id)
+        else await this.lifecycle.activate(worker.id)
+      }
+    }
+
+    const allWorkers = await this.repository.list()
+    for (const worker of allWorkers) {
+      const status = (statuses as Record<string, { type: string }>)[worker.reference.sessionHandle]
+      if (status?.type === "idle") {
+        const current = await this.repository.find(worker.id)
+        if (!current) continue
+        if (current.role === "root" && current.status === "running") {
+          await this.lifecycle.idle(current.id)
+        } else if (current.role === "delegated" &&
+          current.status !== "stopped" && current.status !== "completed" && current.status !== "failed" && current.status !== "unknown") {
+          const pendingChildWork = allWorkers.some(child =>
+            child.targetId === current.reference.sessionHandle &&
+            (
+              child.status === "starting" || child.status === "running" || child.status === "handed-off" || child.status === "waiting" ||
+              (child.handoff?.notifyOnCompletion && child.parentNotifiedAt === undefined &&
+                (child.status === "completed" || child.status === "stopped" || child.status === "failed"))
+            ),
+          )
+          if (pendingChildWork) await this.lifecycle.waitForChild(current.id)
+          else await this.lifecycle.complete(current.id)
+        }
+      }
+      if (worker.role === "delegated") await this.notifyPending(worker.targetId)
+      await this.notifyPending(worker.reference.sessionHandle, status?.type === "idle")
     }
   }
 }
