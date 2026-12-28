@@ -16,10 +16,10 @@ type NotificationService = {
 
 function sanitizeFailureMessage(value: string): string {
   return value
-    .replace(/Bearer\\s+[^\\s"'<>]+/gi, "Bearer [REDACTED]")
-    .replace(/\\b(?:sk|rk|pk)-[A-Za-z0-9_-]{12,}\\b/gi, "[REDACTED]")
-    .replace(/\\bgh[pousr]_[A-Za-z0-9]{20,}\\b/gi, "[REDACTED]")
-    .replace(/\\bxox[baprs]-[A-Za-z0-9-]{10,}\\b/gi, "[REDACTED]")
+    .replace(/Bearer\s+[^\s"'<>]+/gi, "Bearer [REDACTED]")
+    .replace(/\b(?:sk|rk|pk)-[A-Za-z0-9_-]{12,}\b/gi, "[REDACTED]")
+    .replace(/\bgh[pousr]_[A-Za-z0-9]{20,}\b/gi, "[REDACTED]")
+    .replace(/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/gi, "[REDACTED]")
     .slice(0, 1000)
 }
 
