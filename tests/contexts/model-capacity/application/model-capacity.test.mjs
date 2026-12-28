@@ -66,7 +66,7 @@ test("rolling-hour paid usage expires without a lifetime spend cap", async () =>
   await capacity.recordPaidUsage(100)
   assert.equal((await capacity.snapshot()).paidSpend.cents, 100)
   timestamp += 60 * 60_000 + 1
-  assert.equal((await capacity.snapshot()).paidSpend.cents, 100)
+  assert.equal((await capacity.snapshot()).paidSpend.cents, 0)
   const candidates = await capacity.candidates()
   assert.equal(candidates.paidReserve, undefined)
 })
