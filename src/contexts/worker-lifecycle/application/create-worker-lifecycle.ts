@@ -105,7 +105,7 @@ export async function createWorkerLifecycle(options: {
     if (!current) throw new Error(`Unknown worker: ${workerId}`)
     if (current.status === "running") return current
     if (current.status !== "starting" && current.status !== "idle" && current.status !== "handed-off" &&
-      !(current.role === "root" && current.status === "stopped")) return current
+      current.status !== "stopped") return current
     const transitioned = transitionWorker(current, "running", Math.max(now(), current.updatedAt)).worker
     const updated = current.role === "root" ? { ...transitioned, lastFailureCause: undefined } : transitioned
     await options.workers.save(updated)
