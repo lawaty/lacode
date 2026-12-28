@@ -18,9 +18,12 @@ function failureMessage(error: unknown): string {
   if (error instanceof Error) return error.message
   if (error && typeof error === "object") {
     const value = error as { message?: unknown; data?: { message?: unknown; responseBody?: unknown } }
-    if (typeof value.data?.message === "string") return value.data.message
-    if (typeof value.data?.responseBody === "string") return value.data.responseBody
-    if (typeof value.message === "string") return value.message
+    const message = typeof value.data?.message === "string" ? value.data.message
+      : typeof value.data?.responseBody === "string" ? value.data.responseBody
+      : typeof value.message === "string" ? value.message : "OpenCode session failed"
+    const status = typeof (value.data as { statusCode?: unknown } | undefined)?.statusCode === "number"
+      ? (value.data as { statusCode: number }).statusCode : undefined
+    return status === undefined ? message : "HTTP " + status + ": " + message
   }
   return String(error ?? "OpenCode session failed")
 }
