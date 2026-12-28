@@ -7,7 +7,7 @@ import { createRunWorkerWatchdog } from "./contexts/worker-lifecycle/application
 import { DEFAULT_WATCHDOG_POLICY } from "./contexts/worker-lifecycle/domain/watchdog.ts"
 import { FileModelCapacityRepository } from "./contexts/model-capacity/infrastructure/file-model-capacity-repository.ts"
 import { resolveModelSlots } from "./contexts/model-capacity/infrastructure/resolve-model-slots.ts"
-import { loadOpenCodeModelAvailability } from "./contexts/model-capacity/infrastructure/opencode/open-code-model-availability.ts"
+import { createOpenCodeModelAvailabilityLoader } from "./contexts/model-capacity/infrastructure/opencode/open-code-model-availability.ts"
 import { watchModelSlots } from "./contexts/model-capacity/infrastructure/watch-model-slots.ts"
 import { createModelCapacity } from "./contexts/model-capacity/application/create-model-capacity.ts"
 import { assistantUsage } from "./contexts/model-capacity/domain/paid-reserve.ts"
