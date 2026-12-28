@@ -20,6 +20,7 @@ export interface DispatchCapacity {
   claim(input: { id: string; slotIndex: number; ownerSession: string; workerSession?: string }): Promise<{
     acquired: boolean; claim?: CapacityClaim; reason?: string
   }>
+  restoreClaim(input: { id: string; slotIndex: number; ownerSession: string; workerSession?: string }): Promise<{ acquired: boolean; claim?: CapacityClaim; reason?: string }>
   bindWorkerSession(claimId: string, workerSession: string): Promise<boolean>
   release(claimId: string): Promise<boolean>
   recordFailure(input: { model: string; kind: import("../../model-capacity/domain/quota.ts").ModelFailureKind; reason: string; retryAfterMs?: number }): Promise<unknown>
@@ -32,6 +33,8 @@ export interface DispatchWorkerLifecycle {
   findBySession(sessionHandle: string): Promise<Worker | undefined>
   resumeReference(workerId: string): Promise<WorkerReference>
   markResumed(workerId: string): Promise<Worker>
+  progress(workerId: string, meaningful?: boolean): Promise<Worker>
+  recordFailure(observation: { workerId: string; targetId: string; actualModel: string; cause: import("../../worker-lifecycle/domain/failure-recurrence.ts").FailureCause; occurredAt: number }): Promise<unknown>
 }
 export interface DispatchRuntime {
   start(input: { request: DispatchRequest; slot: ModelSlot; attemptId: string }): Promise<DispatchStartResult>
