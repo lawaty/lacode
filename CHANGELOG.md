@@ -9,6 +9,15 @@ commit as the changelog entry it describes.
 
 ## [Unreleased]
 
+## [3.0.0-beta.9] — router failover attribution and parent safety (2026-12-28)
+
+### Fixed
+
+- Router failovers no longer abort or block the parent session after two provider-wide quota/overload failures. The failure-streak guard treated parallel children or retries through a degraded provider as a parent loop and killed the caller (expert and root sessions were aborted mid-task); the deterministic tool-call loop guard (low-novelty repetition and step ceiling) remains.
+- No-claim failover now attributes the failure to the model the error named instead of the stale model reconstructed from session history, cools the right model once (no double strike), and records the abort under the task's own key so a resumed child's cancelled part shows its real cause instead of `no cause was recorded`.
+- Resumed task spawns bind their claim to the `task_id` child session, so limits on a resumed child take the owned-claim failover path.
+- `identifyPooledSession` falls back to the latest user message's model when no error model is available.
+
 ## [3.0.0-beta.8] — pool routing, preflight and refresh reliability (2026-12-28)
 
 ### Fixed
