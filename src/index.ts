@@ -117,12 +117,20 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     workers: workerRepository,
     lifecycle,
     policy: watchdogPolicy,
-    onStop: log,
+    onStop: async (message, extra) => {
+      await log(message, extra)
+      const workerId = typeof extra?.workerId === "string" ? extra.workerId : undefined
+      if (workerId) {
+        const worker = await workerRepository.find(workerId)
+        if (worker) await observer.notifyPending(worker.targetId)
+      }
+    },
   })
 
   try {
     await observer.hydrate()
     await watchdog()
+    await observer.notifyAllPending()
     await log("Worker lifecycle observer and watchdog initialized")
   } catch (error) {
     await log("Worker lifecycle recovery failed; event observation remains active", {
@@ -131,7 +139,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
   }
 
   const watchdogTimer = setInterval(() => {
-    void watchdog().catch(error => log("Worker watchdog sweep failed", {
+    void watchdog().then(() => observer.notifyAllPending()).catch(error => log("Worker watchdog sweep failed", {
       error: error instanceof Error ? error.message : String(error),
     }))
   }, watchdogPolicy.intervalMs)
