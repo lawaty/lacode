@@ -3,7 +3,7 @@ import type { ModelAvailability } from "../../domain/routing.ts"
 import type { ModelSlot } from "../../domain/slot.ts"
 
 type Client = PluginInput["client"]
-type ProviderRecord = { id?: unknown; models?: Record<string, unknown> }
+type ProviderRecord = { id?: unknown; models?: Record<string, { status?: string }> }
 
 export async function loadOpenCodeModelAvailability(
   client: Client,
@@ -22,7 +22,7 @@ export async function loadOpenCodeModelAvailability(
       if (typeof item?.id !== "string" || !item.id) continue
       providers.set(item.id, item)
       if (item.models && typeof item.models === "object") {
-        for (const modelID of Object.keys(item.models)) catalog.set(item.id + "/" + modelID, "active")
+        for (const [modelID, model] of Object.entries(item.models)) catalog.set(item.id + "/" + modelID, model?.status ?? "active")
       }
     }
     for (const slot of slots) {
@@ -30,7 +30,8 @@ export async function loadOpenCodeModelAvailability(
       const modelID = modelParts.join("/")
       const providerRecord = providers.get(provider ?? "")
       if (providerRecord?.models && typeof providerRecord.models === "object") {
-        catalog.set(slot.model, Object.prototype.hasOwnProperty.call(providerRecord.models, modelID) ? "active" : "missing")
+        const model = providerRecord.models[modelID]
+        catalog.set(slot.model, model ? model.status ?? "active" : "missing")
       }
     }
     return { connectedProviders, catalog }
