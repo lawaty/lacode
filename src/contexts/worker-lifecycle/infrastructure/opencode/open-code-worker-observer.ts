@@ -54,7 +54,7 @@ export class OpenCodeWorkerObserver {
         worker.targetId === parentSessionId &&
         worker.handoff?.notifyOnCompletion &&
         worker.parentNotifiedAt === undefined &&
-        (worker.status === "completed" || worker.status === "stopped" || worker.status === "failed"),
+        (worker.status === "idle" || worker.status === "completed" || worker.status === "stopped" || worker.status === "failed"),
       )
       if (!terminal.length) return
 
@@ -82,7 +82,7 @@ export class OpenCodeWorkerObserver {
         (parentWorker.status === "stopped" || parentWorker.status === "completed" || parentWorker.status === "failed" || parentWorker.status === "unknown")) {
         return
       }
-      if (parentWorker?.role === "delegated" && parentWorker.status === "waiting") {
+      if (parentWorker?.role === "delegated" && (parentWorker.status === "waiting" || parentWorker.status === "idle")) {
         try {
           await this.lifecycle.resumeForChildResult(parentWorker.id)
         } catch (error) {
@@ -156,7 +156,7 @@ export class OpenCodeWorkerObserver {
     const workers = await this.repository.list()
     const parents = new Set(workers
       .filter(worker => worker.handoff?.notifyOnCompletion && worker.parentNotifiedAt === undefined &&
-        (worker.status === "completed" || worker.status === "stopped" || worker.status === "failed"))
+        (worker.status === "idle" || worker.status === "completed" || worker.status === "stopped" || worker.status === "failed"))
       .map(worker => worker.targetId))
     for (const parent of parents) await this.notifyPending(parent)
   }
