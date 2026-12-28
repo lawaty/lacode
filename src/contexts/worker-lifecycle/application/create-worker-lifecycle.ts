@@ -161,7 +161,7 @@ export async function createWorkerLifecycle(options: {
     if (!current) throw new Error(`Unknown worker: ${workerId}`)
     const updated = transitionWorker(current, status, Math.max(now(), current.updatedAt), reason).worker
     await options.workers.save(updated)
-    if ((status === "completed" || status === "failed") && current.capacityClaimId) await options.capacityRelease?.(current.capacityClaimId)
+    if (status === "completed" || status === "failed") await releaseWorkerCapacity(workerId)
     return updated
   }
 
@@ -174,7 +174,7 @@ export async function createWorkerLifecycle(options: {
     catch (error) { result = { stopped: false, detail: error instanceof Error ? error.message : String(error) } }
     const persistedReason = result.stopped ? reason : `${reason}; abort pending: ${result.detail ?? "OpenCode did not confirm the abort"}`
     await options.workers.recordStop(workerId, result.stopped, now(), persistedReason)
-    if (result.stopped && current.capacityClaimId) await options.capacityRelease?.(current.capacityClaimId)
+    if (result.stopped) await releaseWorkerCapacity(workerId)
     const worker = await options.workers.find(workerId)
     if (!worker) throw new Error("Worker disappeared after stop operation")
     return { worker, ...result }
