@@ -76,9 +76,14 @@ export async function createModelCapacity(options: {
       if (existing) return { acquired: existing.slotIndex === input.slotIndex, claim: existing, reason: existing.slotIndex === input.slotIndex ? undefined : "Claim ID already belongs to another slot." }
       const slot = state.slots.find(item => item.index === input.slotIndex)
       if (!slot) return { acquired: false, reason: "Selected model slot no longer exists." }
+      const view = { claims: state.claims, cooldowns: new Map(Object.entries(state.quota.cooldowns)) }
+      const routes = routingSlots(state.slots, view, { ...available, quarantined: new Set(state.quota.quarantined) }, timestamp)
+      const currentlyRoutable = slot.lastResort
+        ? routes.primary.length === 0 && routes.lastResort.some(candidate => candidate.index === slot.index)
+        : routes.primary.some(candidate => candidate.index === slot.index)
+      if (!currentlyRoutable) return { acquired: false, reason: "Selected model slot is no longer routable." }
       if (slot.lastResort) {
-        const view = { claims: state.claims, cooldowns: new Map(Object.entries(state.quota.cooldowns)) }
-        const ordinaryAvailable = routingSlots(state.slots, view, { ...available, quarantined: new Set(state.quota.quarantined) }, timestamp).primary.length > 0
+        const ordinaryAvailable = routes.primary.length > 0
         const paidClaims = state.claims.filter(item => item.lastResort).length
         const decision = evaluatePaidReserve({
           policy: paidPolicy,
