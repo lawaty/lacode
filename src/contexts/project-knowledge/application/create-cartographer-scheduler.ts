@@ -17,8 +17,9 @@ export function createCartographerScheduler(options: {
 }) {
   const snapshots = new Map<string, Record<string, string>>()
   let inFlight = false
+  let manualSequence = 0
 
-  async function run(parentSessionId: string, requestedMode?: "initialize" | "update" | "review", focus?: string) {
+  async function run(parentSessionId: string, requestedMode?: "initialize" | "update" | "review", focus?: string, attemptKey?: string) {
     if (inFlight) return { kind: "skipped" as const, reason: "A Cartographer scheduling operation is already in progress." }
     if (snapshots.size > 0) return { kind: "skipped" as const, reason: "The previous Cartographer run is awaiting completion and audit." }
     inFlight = true
@@ -41,7 +42,9 @@ export function createCartographerScheduler(options: {
         issue.file + (issue.line ? ":" + issue.line : "") + " [" + issue.kind + "] " + issue.message,
       )
       const result = await options.dispatcher.dispatch({
-        parentSessionId, changedFiles, mode, findings, ...(focus ? { focus } : {}),
+        parentSessionId, changedFiles, mode, findings,
+        ...(focus ? { focus } : {}),
+        ...(attemptKey ? { attemptKey } : {}),
       })
       if ((result.kind === "dispatched" || result.kind === "resumed") && result.taskId) {
         snapshots.set(result.taskId, snapshot)
@@ -58,7 +61,8 @@ export function createCartographerScheduler(options: {
   }
 
   async function manual(parentSessionId: string, mode: "initialize" | "update" | "review", focus?: string) {
-    return run(parentSessionId, mode, focus)
+    manualSequence++
+    return run(parentSessionId, mode, focus, "manual-" + Date.now() + "-" + manualSequence)
   }
 
   async function complete(sessionId: string, status: string) {
