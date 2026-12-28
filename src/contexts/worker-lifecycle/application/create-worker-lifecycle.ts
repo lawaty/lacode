@@ -67,8 +67,9 @@ export async function createWorkerLifecycle(options: {
   async function progress(workerId: string, meaningful = true): Promise<Worker> {
     const current = await options.workers.find(workerId)
     if (!current) throw new Error(`Unknown worker: ${workerId}`)
+    if (current.status !== "starting" && current.status !== "running" && current.status !== "handed-off") return current
     const observed = recordWorkerActivity(current, now(), meaningful)
-    const activated = meaningful && (observed.status === "starting" || observed.status === "stopped" || observed.status === "unknown" || observed.status === "idle")
+    const activated = meaningful && observed.status === "starting"
       ? transitionWorker(observed, "running", Math.max(now(), observed.updatedAt)).worker
       : observed
     const updated = meaningful ? { ...activated, lastFailureCause: undefined } : activated
@@ -84,6 +85,7 @@ export async function createWorkerLifecycle(options: {
   async function toolStarted(workerId: string, callId: string): Promise<Worker> {
     const current = await options.workers.find(workerId)
     if (!current) throw new Error(`Unknown worker: ${workerId}`)
+    if (current.status !== "starting" && current.status !== "running" && current.status !== "handed-off") return current
     const calls = [...new Set([...(current.activeToolCalls ?? []), callId])].slice(-64)
     const updated = { ...recordWorkerActivity(current, now(), false), activeToolCalls: calls }
     await options.workers.save(updated)
@@ -94,6 +96,7 @@ export async function createWorkerLifecycle(options: {
   async function toolFinished(workerId: string, callId: string): Promise<Worker> {
     const current = await options.workers.find(workerId)
     if (!current) throw new Error(`Unknown worker: ${workerId}`)
+    if (current.status !== "starting" && current.status !== "running" && current.status !== "handed-off") return current
     const calls = (current.activeToolCalls ?? []).filter(id => id !== callId)
     const updated = recordWorkerActivity({ ...current, activeToolCalls: calls }, now(), false)
     await options.workers.save(updated)
