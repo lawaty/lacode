@@ -20,6 +20,7 @@ export type Worker = {
   lastActivityAt: number
   lastProgressAt?: number
   terminalReason?: string
+  capacityClaimId?: string
   lastFailureCause?: string
   stopAttempts?: number
   stopRequestedAt?: number
