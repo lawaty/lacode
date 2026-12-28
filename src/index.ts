@@ -123,16 +123,6 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
         workerSession: worker.reference.sessionHandle,
       }).then(result => result.acquired)
     },
-    capacityRelease: claimId => modelCapacity.release(claimId),
-    capacityReacquire: worker => {
-      if (!worker.capacityClaimId || worker.capacitySlotIndex === undefined) return Promise.resolve(true)
-      return modelCapacity.claim({
-        id: worker.capacityClaimId,
-        slotIndex: worker.capacitySlotIndex,
-        ownerSession: worker.targetId,
-        workerSession: worker.reference.sessionHandle,
-      }).then(result => result.acquired)
-    },
   })
   const dispatchRepository = new FileDispatchRepository(paths.data.state, worktree || directory)
   const dispatchRuntime = new OpenCodeDispatchRuntime(client, directory)
