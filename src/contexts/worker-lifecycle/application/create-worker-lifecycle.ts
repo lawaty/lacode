@@ -13,7 +13,7 @@ export async function createWorkerLifecycle(options: {
   actionPolicy?: ActionRecurrencePolicy
   failureBlockAt?: number
   capacityHeartbeat?: (claimId: string, timestamp: number) => Promise<boolean>
-  capacityRelease?: (claimId: string) => Promise<boolean>
+  capacityRelease?: (claimId: string, worker?: Worker) => Promise<boolean>
   capacityReacquire?: (worker: Worker) => Promise<boolean>
   capacityRestore?: (worker: Worker) => Promise<boolean>
 }) {
@@ -27,7 +27,7 @@ export async function createWorkerLifecycle(options: {
   const releaseWorkerCapacity = async (workerId: string) => {
     const worker = await options.workers.find(workerId)
     if (worker?.capacityClaimId) {
-      try { await options.capacityRelease?.(worker.capacityClaimId) } catch { /* terminal lifecycle state remains authoritative */ }
+      try { await options.capacityRelease?.(worker.capacityClaimId, worker) } catch { /* terminal lifecycle state remains authoritative */ }
     }
   }
   const observeAction = createObserveAction({
