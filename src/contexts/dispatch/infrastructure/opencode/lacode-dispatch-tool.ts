@@ -44,11 +44,15 @@ export function createLaCodeDispatchTool(coordinator: Coordinator, client: Clien
         // The runtime can safely fall back to the parent agent's default variant.
       }
 
+      const parentPermission = (ctx as unknown as {
+        extra?: { session?: { permission?: Array<{ permission: string; pattern: string; action: "allow" | "ask" | "deny" }> }
+      }).extra?.session?.permission
       const result = await coordinator.dispatch({
         id: `${ctx.sessionID}:${ctx.callID}`,
         parentSessionId: ctx.sessionID,
         parentMessageId: ctx.messageID,
         parentAgent: ctx.agent,
+        ...(parentPermission ? { parentPermission } : {}),
         ...(parentVariant ? { parentVariant } : {}),
         description: args.description,
         prompt: args.prompt,
