@@ -105,7 +105,7 @@ export async function createWorkerLifecycle(options: {
     if (!current) throw new Error(`Unknown worker: ${workerId}`)
     if (current.status !== "running" && current.status !== "starting" && current.status !== "idle" &&
       current.status !== "handed-off" && current.status !== "stopped") return current
-    if (current.role === "delegated" && current.status === "stopped") await assertResumeAllowed(current)
+    if (current.role === "delegated" && (current.status === "idle" || current.status === "stopped")) await assertResumeAllowed(current)
     if (current.role === "delegated" && current.capacityClaimId && current.capacitySlotIndex !== undefined) {
       const restored = await options.capacityRestore?.(current)
       if (!restored) throw new Error("Unable to restore the running worker's original model-capacity claim")
