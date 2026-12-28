@@ -68,7 +68,7 @@ The optional `watchdog` object overrides positive millisecond policy values:
 | `noProgressMs` | 600,000 |
 | `maxRunMs` | 7,200,000 |
 
-Active tool calls are exempt from silence and runtime backstops. Action recurrence and failure recurrence are independent of this time-based watchdog.
+Active tool calls suppress silence and no-progress alarms while legitimate tool work is in flight, but they do not bypass the absolute `maxRunMs` ceiling. Action recurrence and failure recurrence are independent of this time-based watchdog.
 
 ## Cartographer
 
@@ -78,7 +78,7 @@ Cartographer is enabled by default and runs after root sessions become idle when
 { "cartographer": { "enabled": false } }
 ```
 
-LaCode injects a dedicated `lacode-context` subagent with read access to project source and write access only to `.lacode/context/`. If the project already defines that reserved agent name, LaCode preserves the user's definition and disables automatic/manual Cartographer runs rather than weakening its permissions.
+LaCode injects a dedicated `lacode-context` subagent with read access to project source and write access only to `.lacode/context/`. Credential files, private keys, SSH/AWS stores, OpenCode configuration, and common secret-file patterns are denied to both read and grep. If the project already defines that reserved agent name, LaCode preserves the user's definition and disables automatic/manual Cartographer runs rather than weakening its permissions.
 
 The `lacode_context` tool supports explicit `initialize`, `update`, and `review` modes.
 
