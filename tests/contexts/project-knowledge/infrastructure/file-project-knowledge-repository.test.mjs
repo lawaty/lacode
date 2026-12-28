@@ -1,0 +1,36 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import { mkdtemp, mkdir, rm, writeFile, symlink } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { FileProjectKnowledgeRepository } from "../../../../src/contexts/project-knowledge/infrastructure/file-project-knowledge-repository.ts"
+
+test("writes only owned map files and safely resolves section citations", async () => {
+  const root = await mkdtemp(join(tmpdir(), "lacode-knowledge-"))
+  try {
+    await mkdir(join(root, "docs"), { recursive: true })
+    await writeFile(join(root, "docs", "guide.md"), "# Dispatch\n\nThe dispatch contract.\n")
+    const repository = new FileProjectKnowledgeRepository(root)
+    await repository.writeMap("architecture.md", "# Architecture\n")
+    const source = await repository.resolveSource("docs/guide.md", "Dispatch")
+    assert.equal(source.exists, true)
+    assert.equal(source.sectionFound, true)
+    assert.match(source.text, /dispatch contract/)
+    await assert.rejects(() => repository.writeMap("../outside.md", "no"))
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test("rejects citations that escape the project through paths or symlinks", async () => {
+  const root = await mkdtemp(join(tmpdir(), "lacode-knowledge-safe-"))
+  const outside = await mkdtemp(join(tmpdir(), "lacode-knowledge-outside-"))
+  try {
+    await writeFile(join(outside, "secret.md"), "# Secret\n")
+    await symlink(outside, join(root, "escape"))
+    const repository = new FileProjectKnowledgeRepository(root)
+    assert.equal((await repository.resolveSource("../secret.md")).exists, false)
+    assert.equal((await repository.resolveSource("escape/secret.md")).exists, false)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+    await rm(outside, { recursive: true, force: true })
+  }
+})
