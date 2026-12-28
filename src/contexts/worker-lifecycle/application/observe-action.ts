@@ -13,14 +13,27 @@ export function createObserveAction(deps: {
   return async (action: ActionObservation) => {
     const recurrence = deps.detector.observe(action)
     if (!action.completed) return { kind: "continue" as const }
-    const signature = actionSignature(action)
-    await deps.workers.recordAction(action.workerId, action, JSON.stringify(signature), recurrence)
-    await deps.persistSnapshot()
-    if (!recurrence) return { kind: "continue" as const }
+    let persistenceWarning: string | undefined
+    try {
+      const signature = actionSignature(action)
+      await deps.workers.recordAction(action.workerId, action, JSON.stringify(signature), recurrence)
+      await deps.persistSnapshot()
+    } catch (error) {
+      persistenceWarning = error instanceof Error ? error.message : String(error)
+    }
+    if (!recurrence) {
+      if (persistenceWarning) throw new Error(`Unable to persist worker action observation: ${persistenceWarning}`)
+      return { kind: "continue" as const }
+    }
 
     const worker = await deps.workers.find(action.workerId)
     if (!worker) {
-      return { kind: "trip" as const, stopped: false, detail: "Worker reference unavailable; stop requires reconciliation." }
+      return {
+        kind: "trip" as const,
+        stopped: false,
+        detail: "Worker reference unavailable; stop requires reconciliation.",
+        persistenceWarning,
+      }
     }
     let stopped = false
     let detail: string | undefined
@@ -31,7 +44,12 @@ export function createObserveAction(deps: {
     } catch (error) {
       detail = error instanceof Error ? error.message : String(error)
     }
-    await deps.workers.recordRecurrenceStop(worker.id, worker.reference, recurrence, stopped, deps.now(), detail)
-    return { kind: "trip" as const, stopped, recurrence, detail, observedAt: deps.now() }
+    try {
+      await deps.workers.recordRecurrenceStop(worker.id, worker.reference, recurrence, stopped, deps.now(), detail)
+    } catch (error) {
+      const warning = error instanceof Error ? error.message : String(error)
+      persistenceWarning = [persistenceWarning, warning].filter(Boolean).join("; ")
+    }
+    return { kind: "trip" as const, stopped, recurrence, detail, observedAt: deps.now(), persistenceWarning }
   }
 }
