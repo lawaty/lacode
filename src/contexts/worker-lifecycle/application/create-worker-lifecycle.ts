@@ -131,7 +131,8 @@ export async function createWorkerLifecycle(options: {
     if (!current) throw new Error(`Unknown worker: ${workerId}`)
     const canIdle = current.role === "root"
       ? current.status === "running"
-      : current.status === "running" || current.status === "starting" || current.status === "handed-off" || current.status === "waiting"
+      : current.status === "running" || current.status === "starting" || current.status === "handed-off" || current.status === "waiting" ||
+        (current.status === "unknown" && current.terminalReason?.includes("Resume start is ambiguous"))
     if (!canIdle) return current
     const transitioned = transitionWorker(current, "idle", Math.max(now(), current.updatedAt), "Execution turn completed; session remains resumable").worker
     const updated = { ...transitioned, activeToolCalls: [] }
