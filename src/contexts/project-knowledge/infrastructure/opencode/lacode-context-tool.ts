@@ -19,7 +19,7 @@ export function createLaCodeContextTool(
       const allowed = await ctx.ask({
         permission: "task",
         patterns: ["lacode-context"],
-        always: ["*"],
+        always: ["lacode-context"],
         metadata: { mode: args.mode, focus: args.focus ?? "" },
       })
       if (!allowed) return "<context_error>Cartographer dispatch was denied by the session permission policy.</context_error>"
