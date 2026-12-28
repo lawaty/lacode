@@ -29,7 +29,7 @@ export function createWorkerControlTool(
       const allowed = await ctx.ask({
         permission: "task",
         patterns: [worker.agent],
-        always: ["*"],
+        always: [worker.agent],
         metadata: { action: args.action, task_id: args.task_id, reason: args.reason ?? "" },
       })
       if (!allowed) return "<worker_error>Worker control was denied by the session permission policy.</worker_error>"
