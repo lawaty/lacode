@@ -23,7 +23,8 @@ test("context-aware routing selects the smallest known adequate model", () => {
 test("ordered candidates put the selected slot first and keep alternates", () => {
   const result = orderedCandidates(slots, snapshot(), {}, { neededContext: 200000 })
   assert.equal(result[0].model, "p/second")
-  assert.equal(result.length, 2)
+  assert.equal(result.length, 3)
+  assert.equal(result[1].model, "q/third")
 })
 
 test("standby capacity only replaces long-cooled or quarantined primary capacity", () => {
