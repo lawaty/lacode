@@ -10,6 +10,8 @@ test("tracks changed and deleted project files but excludes generated Cartograph
   const state = await mkdtemp(join(tmpdir(), "lacode-project-state-"))
   try {
     await mkdir(join(root, ".lacode", "context"), { recursive: true })
+    await mkdir(join(root, ".opencode"), { recursive: true })
+    await writeFile(join(root, ".opencode", "opencode.json"), "{}")
     await writeFile(join(root, "src.ts"), "one")
     await writeFile(join(root, ".lacode", "context", "architecture.md"), "map")
     const tracker = new ProjectChangeTracker(root, state)
