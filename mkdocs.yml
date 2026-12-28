@@ -1,0 +1,35 @@
+site_name: LaCode
+site_description: Reliability and control for agent-assisted software development
+site_url: https://lawaty.github.io/lacode/
+repo_url: https://github.com/lawaty/lacode
+repo_name: lawaty/lacode
+
+docs_dir: docs
+site_dir: site
+
+theme:
+  name: readthedocs
+
+nav:
+  - Home: index.md
+  - Product:
+      - Overview: product/overview.md
+      - Problems & Requirements: product/problems.md
+  - Architecture:
+      - Overview: architecture/overview.md
+      - Bounded Contexts: architecture/contexts.md
+      - Domain Model: architecture/domain-model.md
+      - Application Use Cases: architecture/use-cases.md
+      - Contracts: architecture/contracts.md
+      - Design Decisions: architecture/design-decisions.md
+  - Engineering:
+      - Development Method: engineering/development.md
+      - Testing Strategy: engineering/testing.md
+  - Capabilities:
+      - Retained Capabilities: capabilities/retained-capabilities.md
+
+markdown_extensions:
+  - admonition
+  - tables
+  - toc:
+      permalink: true
