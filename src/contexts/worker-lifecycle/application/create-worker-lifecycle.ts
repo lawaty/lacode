@@ -83,6 +83,9 @@ export async function createWorkerLifecycle(options: {
     const current = await options.workers.find(workerId)
     if (!current) throw new Error(`Unknown worker: ${workerId}`)
     if (current.status !== "stopped" && current.status !== "unknown") throw new Error(`Worker cannot be resumed from ${current.status}`)
+    if (current.status === "unknown" && current.terminalReason?.includes("watchdog abort pending")) {
+      throw new Error("Worker abort is not confirmed; retry stop or reconcile the same session before resuming")
+    }
     assertResumable(current)
     const latestDecision = await options.workers.loadPolicySnapshots()
     if (latestDecision.failures) failures.restore(latestDecision.failures)
