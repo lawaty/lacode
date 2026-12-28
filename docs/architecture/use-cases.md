@@ -11,9 +11,10 @@ Application use cases coordinate domain policies and ports. They remain independ
 3. Acquire a claim for each candidate before starting it.
 4. Ask Runtime Integration to start the worker and observe startup.
 5. On confirmed pre-start failure, record the actual cause/model, release the claim, and continue.
-6. On meaningful progress, persist WorkerReference, retain the claim, and return WorkerReceipt.
-7. On ambiguous outcome, reconcile before another attempt.
-8. If all candidates fail, return one consolidated failure.
+6. On accepted background start, persist WorkerReference and return a durable receipt; its pending status does not imply meaningful progress.
+7. Continue observing the session. Session creation and async prompt acceptance alone are not meaningful progress; asynchronous provider failures are attributed to the actual model and shared quota bucket.
+8. On ambiguous start outcome, reconcile before another attempt.
+9. If all eligible candidates fail before handoff, return one consolidated failure. After handoff, Worker Lifecycle and the parent spawner own continuation; Dispatch does not blindly create replacement work.
 
 Dispatch does not retry after handoff and does not decide whether worker output is correct.
 
