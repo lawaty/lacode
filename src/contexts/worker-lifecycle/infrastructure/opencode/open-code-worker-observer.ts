@@ -111,7 +111,7 @@ export class OpenCodeWorkerObserver {
       cause,
       occurredAt: Date.now(),
     })
-    if (cause !== "aborted" && cause !== "tool-error" && cause !== "no-capacity") {
+    if (cause !== "aborted" && cause !== "tool-error") {
       try {
         await this.onModelFailure(current.actualModel, cause, reason)
       } catch (error) {
