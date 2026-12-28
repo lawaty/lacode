@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { parseSlots } from "../../../../src/contexts/model-capacity/domain/slot.ts"
-import { orderedCandidates, pickSlot, routingSlots } from "../../../../src/contexts/model-capacity/domain/routing.ts"
+import { orderedCandidates, pickSlot, providerReady, routingSlots } from "../../../../src/contexts/model-capacity/domain/routing.ts"
 
 const slots = parseSlots({ slots: [
   { model: "p/first", weight: 2, ceiling: 4, context: 128000 },
@@ -55,4 +55,11 @@ test("paid last-resort models are not mixed into ordinary routing", () => {
   assert.equal(pickSlot(configured, snapshot([], new Map([["p/free", {
     model: "p/free", until: 100000, strikes: 1, reason: "quota", lastFailureAt: 0,
   }]])), {}, { includeLastResort: true, now: 0 }).model, "paid/model")
+})
+
+test("uses OpenCode connected providers as the credential authority but keeps its internal provider available", () => {
+  assert.equal(providerReady("provider/model", { connectedProviders: new Set(["provider"]) }), true)
+  assert.equal(providerReady("other/model", { connectedProviders: new Set(["provider"]) }), false)
+  assert.equal(providerReady("opencode/model", { connectedProviders: new Set() }), true)
+  assert.equal(providerReady("provider/model", {}), true)
 })
