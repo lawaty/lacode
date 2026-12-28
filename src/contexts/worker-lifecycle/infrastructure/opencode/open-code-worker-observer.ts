@@ -43,6 +43,7 @@ function classifyFailure(error: unknown): FailureCause {
   if (name === "MessageAbortedError") return "aborted"
   if (/quota|billing|usage limit|insufficient credits|daily limit|per.?day/.test(message)) return "quota-exhausted"
   if (value.data?.statusCode === 429 || /rate.?limit|too many requests/.test(message)) return "rate-limit"
+  if (value.data?.statusCode === 503 || /capacity exhausted|server overloaded|temporarily unavailable|server busy/.test(message)) return "no-capacity"
   if (/timeout|timed out/.test(message)) return "timeout"
   if (/provider|authentication|unauthorized|forbidden/.test(message) || name === "ProviderAuthError" || name === "APIError") return "provider-error"
   if (/empty response|no content/.test(message)) return "empty-response"
