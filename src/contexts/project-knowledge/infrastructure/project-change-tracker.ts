@@ -63,10 +63,20 @@ export class ProjectChangeTracker {
   async markCurrent(): Promise<void> {
     await this.markSnapshot(await this.capture())
   }
-  async markSnapshot(snapshot: ProjectSnapshot): Promise<void> {
+  async markSnapshot(snapshot: ProjectSnapshot, processedFiles?: string[]): Promise<void> {
     await mkdir(dirname(this.statePath), { recursive: true })
+    let acknowledged = snapshot
+    if (processedFiles) {
+      let previous: ProjectSnapshot = {}
+      try { previous = JSON.parse(await readFile(this.statePath, "utf8")) as ProjectSnapshot } catch { /* first scan */ }
+      acknowledged = { ...previous }
+      for (const file of processedFiles) {
+        if (Object.prototype.hasOwnProperty.call(snapshot, file)) acknowledged[file] = snapshot[file]!
+        else delete acknowledged[file]
+      }
+    }
     const temporary = this.statePath + "." + randomUUID() + ".tmp"
-    await writeFile(temporary, JSON.stringify(snapshot), { encoding: "utf8", mode: 0o600 })
+    await writeFile(temporary, JSON.stringify(acknowledged), { encoding: "utf8", mode: 0o600 })
     await rename(temporary, this.statePath)
   }
 }
