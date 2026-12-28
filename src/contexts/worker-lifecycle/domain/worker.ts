@@ -30,6 +30,7 @@ export type Worker = {
   terminalReason?: string
   capacityClaimId?: string
   capacitySlotIndex?: number
+  capacityModel?: string
   handoff?: WorkerHandoff
   parentNotifiedAt?: number
   parentNotificationAttemptedAt?: number
@@ -62,6 +63,7 @@ export type CreateWorkerInput = {
   actualModel?: string
   capacityClaimId?: string
   capacitySlotIndex?: number
+  capacityModel?: string
   handoff?: WorkerHandoff
   now: number
 }
@@ -85,6 +87,7 @@ export function createWorker(input: CreateWorkerInput): Worker {
     lastActivityAt: input.now,
     ...(input.capacityClaimId ? { capacityClaimId: input.capacityClaimId } : {}),
     ...(input.capacitySlotIndex === undefined ? {} : { capacitySlotIndex: input.capacitySlotIndex }),
+    ...(input.capacityModel ? { capacityModel: input.capacityModel } : {}),
     ...(input.handoff ? { handoff: input.handoff } : {}),
   }
 }
