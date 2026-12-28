@@ -7,12 +7,12 @@ const key = (s: ActionSignature) => JSON.stringify(s)
 export class ActionRecurrenceDetector {
   private history = new Map<string, ActionSignature[]>()
   private calls = new Map<string, Set<string>>()
-  constructor(private policy = DEFAULT_ACTION_RECURRENCE_POLICY) {}
+  constructor(private policy = DEFAULT_ACTION_RECURRENCE_POLICY) {\n    if (policy.identicalActionThreshold < 2 || policy.cycleRepeatThreshold < 2 || policy.maxHistory < 3 || policy.cyclePeriods.some(p => p < 2 || p > 3)) throw new Error("Invalid action recurrence policy")\n  }
   observe(action: ActionObservation): ActionRecurrence | undefined {
     if (!action.completed) return
     const calls = this.calls.get(action.workerId) ?? new Set<string>()
     if (calls.has(action.callId)) return
-    calls.add(action.callId); this.calls.set(action.workerId,calls)
+    calls.add(action.callId); if (calls.size > this.policy.maxHistory * 16) calls.delete(calls.values().next().value!); this.calls.set(action.workerId,calls)
     const history = this.history.get(action.workerId) ?? []
     history.push(actionSignature(action))
     if (history.length > this.policy.maxHistory) history.shift()

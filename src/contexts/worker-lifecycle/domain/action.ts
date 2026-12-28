@@ -5,7 +5,7 @@ const REDACT = /token|secret|password|authorization|api.?key|credential/i
 function canonical(value: unknown, depth = 0): unknown {
   if (depth > 6) return "[depth-limited]"
   if (value === null || typeof value === "boolean" || typeof value === "number") return value
-  if (typeof value === "string") return value.slice(0, 512)
+  if (typeof value === "string") return value.slice(0, 512).replace(/(Bearer\s+)[A-Za-z0-9._~+\/-]+/gi, "$1[redacted]").replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,})\b/g, "[redacted]")
   if (Array.isArray(value)) return value.slice(0, 80).map(v => canonical(v, depth + 1))
   if (typeof value === "object") return Object.fromEntries(Object.entries(value as Record<string, unknown>).sort(([a],[b]) => a.localeCompare(b)).slice(0,80).map(([k,v]) => [k, REDACT.test(k) ? "[redacted]" : canonical(v,depth+1)]))
   return typeof value
