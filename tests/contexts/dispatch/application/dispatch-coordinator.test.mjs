@@ -42,6 +42,13 @@ function harness({ candidates = [slot(1, "p/a"), slot(2, "q/b")], starts = [], r
       workersBySession.set(updated.reference.sessionHandle, updated)
       return updated
     },
+    setActualModel: async (id, model) => {
+      const worker = [...workersBySession.values()].find(item => item.id === id)
+      const updated = { ...worker, actualModel: model }
+      workersBySession.set(updated.reference.sessionHandle, updated)
+      calls.push(["actual-model", model])
+      return updated
+    },
     recordFailure: async input => calls.push(["worker-failure", input.cause]),
   }
   let startIndex = 0
@@ -75,7 +82,7 @@ function harness({ candidates = [slot(1, "p/a"), slot(2, "q/b")], starts = [], r
   }
   return {
     coordinator: createDispatchCoordinator({ repository, capacity, workers, runtime, now: () => 100 }),
-    calls, attempts, workersBySession,
+    calls, attempts, workersBySession, runtime,
   }
 }
 
