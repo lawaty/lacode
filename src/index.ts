@@ -145,7 +145,8 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     runtime: dispatchRuntime,
   })
   const dispatchTool = createLaCodeDispatchTool(dispatchCoordinator, client, directory)
-  const contextTool = createLaCodeContextTool(dispatchCoordinator, client, directory)
+  let cartographerAgentReady = false
+  const contextTool = createLaCodeContextTool(dispatchCoordinator, client, directory, () => cartographerAgentReady)
   const workerControlTool = createWorkerControlTool(lifecycle, dispatchCoordinator, client, directory)
   const cartographerAgentName = "lacode-context"
   const notifications = createWorkerNotificationService({
@@ -195,7 +196,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
   const cartographerEnabled = settings.cartographer?.enabled !== false
   let cartographerInFlight = false
   const scheduleCartographer = async (sessionId: string) => {
-    if (!cartographerEnabled || cartographerInFlight) return
+    if (!cartographerEnabled || !cartographerAgentReady || cartographerInFlight) return
     cartographerInFlight = true
     try {
       const existingCartographer = (await workerRepository.list()).find(worker =>
@@ -259,8 +260,13 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     config: async config => {
       const mutable = config as unknown as { agent?: Record<string, unknown> }
       mutable.agent ??= {}
-      if (!mutable.agent[cartographerAgentName]) {
-        mutable.agent[cartographerAgentName] = {
+      if (mutable.agent[cartographerAgentName]) {
+        await log("Cartographer agent name is already defined by the project; preserving that definition and disabling LaCode Cartographer automation.", {
+          agent: cartographerAgentName,
+        })
+        return
+      }
+      mutable.agent[cartographerAgentName] = {
           description: "LaCode Cartographer. Maintains the project's concise, validated .lacode/context navigation map.",
           mode: "subagent",
           temperature: 0.1,
@@ -280,7 +286,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
             external_directory: { "*": "deny" },
           },
         }
-      }
+      cartographerAgentReady = true
     },
     tool: { lacode_dispatch: dispatchTool, lacode_context: contextTool, lacode_worker_control: workerControlTool },
     event: async ({ event }) => {
