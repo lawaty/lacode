@@ -185,7 +185,7 @@ export async function createWorkerLifecycle(options: {
   async function resumeReference(workerId: string): Promise<WorkerReference> {
     const current = await options.workers.find(workerId)
     if (!current) throw new Error(`Unknown worker: ${workerId}`)
-    if (current.status !== "stopped" && current.status !== "unknown") throw new Error(`Worker cannot be resumed from ${current.status}`)
+    if (current.status !== "stopped" && current.status !== "unknown" && !(current.role === "delegated" && current.status === "idle")) throw new Error(`Worker cannot be resumed from ${current.status}`)
     if (current.status === "unknown" && current.terminalReason?.includes("abort pending")) {
       throw new Error("Worker abort is not confirmed; retry stop or reconcile the same session before resuming")
     }
@@ -223,7 +223,7 @@ export async function createWorkerLifecycle(options: {
   async function resumeForChildResult(workerId: string): Promise<Worker> {
     const current = await options.workers.find(workerId)
     if (!current) throw new Error(`Unknown worker: ${workerId}`)
-    if (current.status !== "waiting") return current
+    if (current.status !== "waiting" && !(current.role === "delegated" && current.status === "idle")) return current
     if (current.capacityClaimId && current.capacitySlotIndex !== undefined) {
       const restored = await options.capacityRestore?.(current)
       if (!restored) throw new Error("Unable to restore the parent worker's model-capacity claim for child-result delivery")
