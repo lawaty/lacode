@@ -113,7 +113,7 @@ export function validateMap(input: {
     if (source.modifiedAt !== undefined && source.modifiedAt > verifiedAt + DAY) add("stale", `Source changed after verification; re-check ${entry.pointer}`, line)
     const numericClaims = entry.rule.match(/\b\d+(?:\.\d+)?\b/g) ?? []
     const sourceText = source.text ?? ""
-    for (const number of numericClaims) if (!sourceText.includes(number)) add("stale", \`Numeric claim \${number} is absent from the cited source\`, line)
+    for (const number of numericClaims) if (!sourceText.includes(number)) add("stale", "Numeric claim " + number + " is absent from the cited source", line)
     const words = entry.rule.toLowerCase().match(/[a-z0-9_]+/g) ?? []
     const normalizedSource = sourceText.toLowerCase().replace(/[^a-z0-9_]+/g, " ")
     for (let offset = 0; offset <= words.length - 8; offset++) {
