@@ -292,12 +292,26 @@ export class OpenCodeDispatchRuntime implements DispatchRuntime {
   }
 
   async reconcile(attempt: DispatchAttemptRecord): Promise<DispatchReconciliation> {
-    const sessions = await this.api.session.list({ query: { directory: this.directory } })
-    if (sessions.error) return { kind: "unknown", reason: errorDetails(sessions.error).message }
-    const session = sessions.data?.find(item =>
-      item.metadata?.lacodeAttemptId === attempt.id || item.title?.includes(`[lacode:${attempt.id}]`),
-    )
+    let session
+    const isResume = Boolean(attempt.sessionHandle)
+    if (attempt.sessionHandle) {
+      const result = await this.api.session.get({
+        path: { id: attempt.sessionHandle },
+        query: { directory: this.directory },
+      })
+      if (result.error || !result.data) {
+        return { kind: "unknown", reason: result.error ? errorDetails(result.error).message : "The original worker session is no longer available." }
+      }
+      session = result.data
+    } else {
+      const sessions = await this.api.session.list({ query: { directory: this.directory } })
+      if (sessions.error) return { kind: "unknown", reason: errorDetails(sessions.error).message }
+      session = sessions.data?.find(item =>
+        item.metadata?.lacodeAttemptId === attempt.id || item.title?.includes(`[lacode:${attempt.id}]`),
+      )
+    }
     if (!session) {
+      if (isResume) return { kind: "not-started", reason: "The original worker session no longer exists; resume did not start." }
       if (Date.now() - attempt.createdAt < 15_000) return { kind: "unknown", reason: "OpenCode has not yet made the attempted child session visible; retry reconciliation without starting another worker." }
       return { kind: "not-started", reason: "No child session matching the durable dispatch attempt was found." }
     }
@@ -309,8 +323,14 @@ export class OpenCodeDispatchRuntime implements DispatchRuntime {
     if (statusResult.error) return { kind: "unknown", reason: errorDetails(statusResult.error).message }
     const status = statusResult.data?.[session.id]?.type
     const history = messages.data ?? []
-    const hasPrompt = history.some(message => message.info.role === "user")
+    const relevantHistory = isResume
+      ? history.filter(message => typeof message.info.time?.created === "number" && message.info.time.created >= attempt.createdAt)
+      : history
+    const hasPrompt = isResume
+      ? relevantHistory.some(message => message.info.role === "user")
+      : history.some(message => message.info.role === "user")
     if (!hasPrompt && status !== "busy") {
+      if (isResume) return { kind: "not-started", reason: "No new resume prompt was accepted by the existing session." }
       const abort = await this.api.session.abort({
         path: { id: session.id }, query: { directory: this.directory },
       }).catch(() => ({ data: false }))
@@ -318,8 +338,8 @@ export class OpenCodeDispatchRuntime implements DispatchRuntime {
         ? { kind: "not-started", reason: "Child session was created but no prompt was accepted; the empty session was aborted." }
         : { kind: "unknown", reason: "Child session exists but prompt acceptance is unknown; preserving the claim and session reference." }
     }
-    const assistant = [...history].reverse().find(message => message.info.role === "assistant")
-    const progress = history.some(message => meaningful(message))
+    const assistant = [...relevantHistory].reverse().find(message => message.info.role === "assistant")
+    const progress = relevantHistory.some(message => meaningful(message))
     return {
       kind: "started",
       reference: { runtime: "opencode", sessionHandle: session.id, taskHandle: session.id },
