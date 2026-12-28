@@ -25,7 +25,7 @@ export function evaluateWorker(worker: Worker, now: number, policy = DEFAULT_WAT
   if (policy.intervalMs <= 0 || policy.minimumAgeMs <= 0 || policy.silentIdleMs <= 0 || policy.noProgressMs <= 0 || maxRunMs <= 0) {
     throw new Error("Watchdog policy values must be positive")
   }
-  const ageMs = now - worker.createdAt
+  const ageMs = now - (worker.runStartedAt ?? worker.createdAt)
   const idleMs = now - worker.lastActivityAt
   const noProgressMs = now - (worker.lastProgressAt ?? worker.createdAt)
   if (worker.status === "unknown" && worker.terminalReason?.includes("abort pending")) {
