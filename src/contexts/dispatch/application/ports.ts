@@ -34,6 +34,7 @@ export interface DispatchWorkerLifecycle {
   resumeReference(workerId: string): Promise<WorkerReference>
   markResumed(workerId: string): Promise<Worker>
   progress(workerId: string, meaningful?: boolean): Promise<Worker>
+  setActualModel(workerId: string, model: string): Promise<Worker>
   recordFailure(observation: { workerId: string; targetId: string; actualModel: string; cause: import("../../worker-lifecycle/domain/failure-recurrence.ts").FailureCause; occurredAt: number }): Promise<unknown>
 }
 export interface DispatchRuntime {
