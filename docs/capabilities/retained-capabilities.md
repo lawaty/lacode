@@ -6,18 +6,18 @@ This inventory captures useful behavior and operational lessons, not a promise t
 
 | Capability | Direction |
 |---|---|
-| Model pool and shared quota handling | Preserve routing/cooldown semantics; redesign state ownership and attribution |
-| Weighted capacity and ordered fallback | Preserve simple ordered policy and claim lifecycle |
-| Watcher/hang recovery | Preserve stop-and-resume identity; add deterministic recurrence protection |
-| Cartographer/context map | Preserve concise validated portable knowledge |
-| YOLO permission preference | Re-evaluate explicit scope and deny boundaries |
-| YKB autonomous primary agent | Re-evaluate authority, interruption, and permissions |
-| Review Mode | Preserve user-controlled review semantics; redesign implementation |
-| Notifications and remote SSH awareness | Keep as projections/adapters |
-| Pause/resume and shortcuts | Preserve where host APIs support reliable semantics |
-| Timeline | Rebuild as read model, never source of truth |
-| Vocabulary/transcription and clipboard forwarding | Retain only where independently valuable and supportable |
-| TUI/sidebar | Optional, lightweight delivery surface |
+| Model pool and shared quota handling | Rebuilt in Model Capacity with shared quota buckets, cooldowns, weighted claims, ordered fallback, and live config reload |
+| Weighted capacity and ordered fallback | Rebuilt with claim-time ceiling enforcement and idempotent claim identity |
+| Watcher/hang recovery | Rebuilt in Worker Lifecycle with deterministic recurrence, silent-hang watchdog, stop confirmation, and same-session continuation |
+| Cartographer/context map | Rebuilt in Project Knowledge with six bounded maps, source citation validation, provisional expiry, change tracking, and restricted single-writer agent |
+| YOLO permission preference | Not carried into the new foundation; requires explicit scope and deny-boundary design |
+| YKB autonomous primary agent | Not carried into the new foundation; requires authority, interruption, and permission design |
+| Review Mode | Not carried into the new foundation; requires user-controlled review/staging semantics |
+| Notifications and remote SSH awareness | Parent-session notifications are rebuilt in Session Experience; SSH/remote awareness remains deferred |
+| Pause/resume and shortcuts | Same-session pause/resume tool is rebuilt; shortcut/TUI delivery remains deferred |
+| Timeline | Worker timeline projection is rebuilt; rich UI remains deferred |
+| Vocabulary/transcription and clipboard forwarding | Deferred pending an independent value and supportability review |
+| TUI/sidebar | Deferred; keep the plugin surface lightweight |
 
 ## Incident-derived lessons
 
@@ -38,35 +38,6 @@ The incident also exposed operational blind spots:
 
 These are design constraints and regression scenarios, not one-off patches.
 
-## Cartographer knowledge worth preserving
+## Explicitly deferred
 
-- Concise navigation maps, not copied source code.
-- Repository shape, entry points, architecture boundaries, data flow, and vocabulary.
-- Evidence-based updates with structural validation.
-- Drift detection and explicit provisional/disputed states.
-- Bounded file/line budgets.
-- Runtime-independent knowledge formats.
-
-## Model pool knowledge worth preserving
-
-- Shared provider/account quota identity.
-- Cooldown/quarantine and evidence-based re-admission.
-- Weighted concurrency and claim lifecycle.
-- Ordinary capacity, standby fallback, paid last resort.
-- Explicit paid-slot admission policy.
-- Explainable candidate ordering and exclusion reasons.
-
-Do not force three tier objects. An ordered policy is enough.
-
-## Watcher and recovery knowledge worth preserving
-
-- Dispatch retries only confirmed failures before meaningful progress.
-- Worker Lifecycle handles post-start recurrence, stalls, stop, and resume.
-- Recurrence protection applies to every execution path, not only pooled children.
-- Preserve the same worker/session reference for continuation.
-- The primary agent/spawner decides whether and how to continue after a stop.
-- Never silently launch replacement work for a task that may already have changed files.
-
-## Explicit re-evaluation list
-
-Timeline reliability, permission scope, YKB authority, Review Mode staging contract, SSH/notification security, voice/transcription, clipboard/image transport, and TUI/sidebar behavior must each receive explicit use cases, contracts, failure modes, and tests before implementation.
+SSH/remote notification transport, YKB autonomous authority, Review Mode staging, YOLO policy, transcription, clipboard/image forwarding, shortcuts, and TUI/sidebar behavior need their own use cases, contracts, failure modes, and tests before implementation.
