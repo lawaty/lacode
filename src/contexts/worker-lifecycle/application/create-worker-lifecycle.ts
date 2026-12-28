@@ -239,8 +239,8 @@ export async function createWorkerLifecycle(options: {
     if (!current) throw new Error(`Unknown worker: ${workerId}`)
     if (current.status !== "waiting" && !(current.role === "delegated" && current.status === "idle")) return current
     if (current.capacityClaimId && current.capacitySlotIndex !== undefined) {
-      const restored = await options.capacityRestore?.(current)
-      if (!restored) throw new Error("Unable to restore the parent worker's model-capacity claim for child-result delivery")
+      const acquired = await options.capacityReacquire?.(current)
+      if (!acquired) throw new Error("Unable to reacquire the parent worker's model-capacity claim for child-result delivery")
     }
     return transition(workerId, "running", "Resumed to process a delegated child result")
   }
