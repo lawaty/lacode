@@ -20,6 +20,9 @@ import { OpenCodeNotificationRuntime } from "./contexts/session-experience/infra
 import { CARTOGRAPHER_PROMPT } from "./contexts/project-knowledge/infrastructure/opencode/cartographer-prompt.ts"
 import { ProjectChangeTracker } from "./contexts/project-knowledge/infrastructure/project-change-tracker.ts"
 import { createLaCodeContextTool } from "./contexts/project-knowledge/infrastructure/opencode/lacode-context-tool.ts"
+import { FileProjectKnowledgeRepository } from "./contexts/project-knowledge/infrastructure/file-project-knowledge-repository.ts"
+import { maintainProjectKnowledge } from "./contexts/project-knowledge/application/maintain-project-knowledge.ts"
+import { auditProjectKnowledge } from "./contexts/project-knowledge/application/audit-project-knowledge.ts"
 
 const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {}) => {
   const settings = pluginOptions as {
@@ -42,6 +45,8 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     }).catch(() => undefined)
   }
 
+  const knowledgeRepository = new FileProjectKnowledgeRepository(directory)
+  await knowledgeRepository.ensureVocabulary()
   const workerRepository = new FileWorkerRepository(paths.data.state, worktree || directory)
   const capacityRepository = new FileModelCapacityRepository(paths.data.state)
   let modelSource
@@ -276,6 +281,17 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
         if (event.type === "session.idle") {
           const worker = await workerRepository.findBySession(event.properties.sessionID)
           if (worker?.role === "root") void scheduleCartographer(event.properties.sessionID)
+          if (worker?.role === "delegated" && worker.agent === cartographerAgentName) {
+            const lifecycle = await maintainProjectKnowledge(knowledgeRepository)
+            const audit = await auditProjectKnowledge(knowledgeRepository)
+            await log("Cartographer map validation completed", {
+              sessionId: event.properties.sessionID,
+              removedProvisionalEntries: lifecycle.removed.reduce((sum, item) => sum + item.lines, 0),
+              issues: audit.issues.length,
+              ok: audit.ok,
+              ...(audit.issues.length ? { findings: audit.issues.slice(0, 20).map(issue => issue.file + (issue.line ? ":" + issue.line : "") + " [" + issue.kind + "] " + issue.message) } : {}),
+            })
+          }
         }
       } catch (error) {
         await log("Worker lifecycle event processing failed", {
