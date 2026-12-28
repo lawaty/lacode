@@ -203,7 +203,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     workers: {
       hasActiveCartographer: async () => (await workerRepository.list()).some(worker =>
         worker.agent === cartographerAgentName &&
-        (worker.status === "starting" || worker.status === "running" || worker.status === "handed-off" || worker.status === "waiting" || worker.status === "unknown"),
+        (worker.status === "starting" || worker.status === "running" || worker.status === "handed-off" || worker.status === "waiting" || worker.status === "stopping" || worker.status === "unknown"),
       ),
     },
     enabled: settings.cartographer?.enabled !== false,
