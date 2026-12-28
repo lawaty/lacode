@@ -103,10 +103,10 @@ export class OpenCodeWorkerObserver {
     const worker = await this.find(info.sessionID)
     if (!worker) return
     const updated = await this.updateModel(worker, info.providerID, info.modelID)
-    if (info.error) {
-      await this.fail(updated, classifyFailure(info.error))
-      return
-    }
+    // Provider/session failures are recorded from the authoritative session.error
+    // event below; message.updated may be emitted repeatedly while the same
+    // assistant message is being finalized.
+    if (info.error) return
     if (info.time.completed !== undefined && info.tokens.output > 0) {
       await this.lifecycle.progress(updated.id, true)
     }
