@@ -71,7 +71,8 @@ export function findLacodePlugin(config: JsonObject): LacodePluginEntry | undefi
 export function readModeOptions(config = readOpencodeConfig()): ModeOptions {
   const entry = findLacodePlugin(config)
   const options = entry?.options
-  const nested = isPlainObject(options?.permissionPolicy) ? options.permissionPolicy : undefined\n  const yolo = typeof nested?.yolo === "boolean" ? nested.yolo : typeof options?.yolo === "boolean" ? options.yolo : undefined
+  const nested = isPlainObject(options?.permissionPolicy) ? options.permissionPolicy : undefined
+  const yolo = typeof nested?.yolo === "boolean" ? nested.yolo : typeof options?.yolo === "boolean" ? options.yolo : undefined
   return { yolo }
 }
 
@@ -108,11 +109,13 @@ export function writeModeOptions(patch: ModeOptions, path = globalOpencodeConfig
     const edits = modify(text, ["plugin", entry.index, 1], obj, { formattingOptions })
     text = applyEdits(text, edits)
   } else {
-    const keys: (keyof ModeOptions)[] = ["yolo"]
-    for (const key of keys) {
+    const options = (pluginEntry as unknown[])[1] as JsonObject
+    const nested = isPlainObject(options.permissionPolicy)
+    for (const key of ["yolo"] as const) {
       const value = patch[key]
       if (value === undefined) continue
-      const edits = modify(text, ["plugin", entry.index, 1, key], value, { formattingOptions })
+      const pathParts = nested ? ["plugin", entry.index, 1, "permissionPolicy", key] : ["plugin", entry.index, 1, key]
+      const edits = modify(text, pathParts, value, { formattingOptions })
       text = applyEdits(text, edits)
     }
   }
