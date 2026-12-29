@@ -48,7 +48,9 @@
     "esbuild": "^0.28.2"
   },
   "peerDependencies": {
-    "@opencode-ai/plugin": "1.18.34"
+    "@opencode-ai/plugin": "1.18.34",
+    "@opentui/solid": "*",
+    "solid-js": "*"
   },
   "publishConfig": {
     "tag": "alpha"
@@ -65,5 +67,13 @@
   "optionalDependencies": {
     "@picovoice/porcupine-node": "^4.0.2",
     "vosk": "^0.3.39"
+  },
+  "peerDependenciesMeta": {
+    "@opentui/solid": {
+      "optional": true
+    },
+    "solid-js": {
+      "optional": true
+    }
   }
 }
