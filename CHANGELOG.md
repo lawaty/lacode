@@ -9,6 +9,20 @@ commit as the changelog entry it describes.
 
 ## [Unreleased]
 
+## [3.0.0-beta.12] — tiered pool composition and provider-diverse slots (2026-12-30)
+
+### Changed
+
+- Primary pool composition is now `opencode-go` head → provider-diverse middle → `opencode` tail: up to 3 Go head slots at weights 4/3/3 (capacity 7–10), one slot from each middle provider before any repeat (shared/unknown providers max 1 slot at w1/w2; per-model providers max 2 slots at w2/w1), and up to 2 `opencode` tail slots at w3 with `b:opencode`.
+- Provider policy metadata classifies per-model providers (Google/Groq) separately from shared-account providers (Mistral, Cloudflare, OpenRouter, Cerebras, SambaNova, unknown defaults), with `quotaClass` controlling small-weight allocation; shared/unknown middle slots emit `b:<provider>` so one quota death benches all sibling slots together.
+- Standby selection is provider-diverse round-robin, fresh healthy picks beat retained failed slots, retained weights normalize to tier caps, rendered weights are clamped with a warning, and primary output never exceeds `POOL_SIZE`.
+- `opencode-go`/`opencode` are exempt from the diversity trim; T2 keeps its slot caps and whole-pool 30% weight-share safety cap. Story contracts, README, configuration docs, preset docs and tests were updated.
+
+### Fixed
+
+- Pool refresh no longer drops healthy `opencode-go` slots while preserving multiple weak Mistral/Cloudflare/Google slots from one provider.
+- Daily-quota recovery tests no longer depend on the wall-clock being more than an hour before UTC midnight.
+
 ## [3.0.0-beta.11] — resilient pool routing, diversity and recovery (2026-12-29)
 
 ### Added
