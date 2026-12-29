@@ -1,0 +1,94 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { FileNotificationClaimStore } from "../../../../../src/contexts/session-experience/infrastructure/file-notification-claim-store.ts"
+import { createSessionNotificationService } from "../../../../../src/contexts/session-experience/application/create-session-notification-service.ts"
+import { createOpenCodeSessionNotificationObserver } from "../../../../../src/contexts/session-experience/infrastructure/opencode/open-code-session-notification-observer.ts"
+
+test("root completion notifies once per turn while child idle is suppressed", async () => {
+  const root = await mkdtemp(join(tmpdir(), "lacode-session-notify-"))
+  try {
+    const sessions = {
+      root: { id: "root", title: "Build feature" },
+      child: { id: "child", title: "Explore", parentID: "root" },
+    }
+    const sent = []
+    const service = createSessionNotificationService({
+      delivery: { send: async input => { sent.push(input); return true } },
+    })
+    const observer = createOpenCodeSessionNotificationObserver({
+      client: { session: { get: async ({ path }) => ({ data: sessions[path.id] }) } },
+      directory: root,
+      notifications: service,
+      isYoloEnabled: () => false,
+      isYoloPermission: permission => permission === "bash",
+      claims: new FileNotificationClaimStore(root),
+    })
+    await observer.onEvent({ type: "session.status", properties: { sessionID: "root", status: { type: "busy" } } })
+    await observer.onEvent({ type: "session.idle", properties: { sessionID: "root" } })
+    await observer.onEvent({ type: "session.idle", properties: { sessionID: "root" } })
+    await observer.onEvent({ type: "session.status", properties: { sessionID: "root", status: { type: "busy" } } })
+    await observer.onEvent({ type: "session.idle", properties: { sessionID: "root" } })
+    await observer.onEvent({ type: "session.status", properties: { sessionID: "child", status: { type: "busy" } } })
+    await observer.onEvent({ type: "session.idle", properties: { sessionID: "child" } })
+    assert.equal(sent.filter(item => item.title === "Task finished").length, 2)
+    observer.dispose()
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("questions and batched permission prompts notify, but YOLO-safe permissions do not", async () => {
+  const root = await mkdtemp(join(tmpdir(), "lacode-session-notify-"))
+  try {
+    const sent = []
+    const service = createSessionNotificationService({
+      delivery: { send: async input => { sent.push(input); return true } },
+    })
+    const observer = createOpenCodeSessionNotificationObserver({
+      client: { session: { get: async ({ path }) => ({ data: { id: path.id, title: "Child", parentID: "root" } }) } },
+      directory: root,
+      notifications: service,
+      isYoloEnabled: () => true,
+      isYoloPermission: permission => permission === "bash",
+      claims: new FileNotificationClaimStore(root),
+    })
+    await observer.onEvent({ type: "question.asked", properties: { sessionID: "child", id: "q1", questions: [{ question: "Choose a plan?" }] } })
+    await observer.onEvent({ type: "permission.asked", properties: { sessionID: "child", id: "p1", permission: "bash", patterns: ["npm test"] } })
+    await observer.onEvent({ type: "permission.asked", properties: { sessionID: "child", id: "p2", permission: "read", patterns: ["src/**"] } })
+    await observer.onEvent({ type: "permission.asked", properties: { sessionID: "child", id: "p3", permission: "task", patterns: ["delegate"] } })
+    await new Promise(resolve => setTimeout(resolve, 300))
+    assert.equal(sent.filter(item => item.title === "Agent needs an answer").length, 1)
+    assert.equal(sent.filter(item => item.title === "Permission needed").length, 2)
+    observer.dispose()
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("recognized quota errors are suppressed while unexpected root errors notify", async () => {
+  const root = await mkdtemp(join(tmpdir(), "lacode-session-notify-"))
+  try {
+    const sent = []
+    const service = createSessionNotificationService({
+      delivery: { send: async input => { sent.push(input); return true } },
+    })
+    const observer = createOpenCodeSessionNotificationObserver({
+      client: { session: { get: async ({ path }) => ({ data: { id: path.id, title: "Build feature" } }) } },
+      directory: root,
+      notifications: service,
+      isYoloEnabled: () => false,
+      isYoloPermission: () => false,
+      claims: new FileNotificationClaimStore(root),
+    })
+    await observer.onEvent({ type: "session.error", properties: { sessionID: "root", error: "rate_limit_exceeded" } })
+    await observer.onEvent({ type: "session.error", properties: { sessionID: "root2", error: "SyntaxError: unexpected token" } })
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0].title, "Agent failed")
+    observer.dispose()
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
