@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { deriveProjectVocabulary, parseVocabMd } from "../../src/contexts/voice-vocabulary/domain/vocabulary.ts"
+import { deriveProjectVocabulary, parseVocabMd } from "../../../../src/contexts/voice-vocabulary/domain/vocabulary.ts"
 
 // Serve file contents by basename; missing files resolve to null, like the
 // default fs wrapper does for ENOENT.
