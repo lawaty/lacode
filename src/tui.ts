@@ -3,6 +3,8 @@ import { installClipboardTui } from "./contexts/clipboard/infrastructure/tui/cli
 import { createPermissionTuiContribution } from "./contexts/permission-policy/infrastructure/tui/permission-tui.ts"
 import { createSessionExperienceTuiContribution } from "./contexts/session-experience/infrastructure/tui/session-experience-tui.ts"
 import { createVoiceTuiContribution } from "./contexts/voice-vocabulary/infrastructure/tui/voice-tui.ts"
+import { createOpenCodePoolStatusReader } from "./contexts/model-capacity/infrastructure/tui/pool-status-reader.ts"
+import { mountSidebar } from "./contexts/session-experience/infrastructure/tui/sidebar.tsx"
 
 type LaCodeTuiOptions = {
   enabled?: boolean
@@ -18,6 +20,8 @@ type LaCodeTuiOptions = {
 const tui: TuiPlugin = async (api, options) => {
   const settings = (options ?? {}) as LaCodeTuiOptions
   installClipboardTui(api)
+  const poolStatusReader = createOpenCodePoolStatusReader(api)
+  await mountSidebar(api, settings, poolStatusReader)
   if (settings.enabled === false) return
 
   const contributions = [
