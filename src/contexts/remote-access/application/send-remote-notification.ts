@@ -6,14 +6,22 @@ export async function sendRemoteNotification(input: {
   endpoint: RemoteEndpoint
   transport: RemoteCommandTransport
   notification: RemoteNotification
-}): Promise<boolean> {
+}): Promise<{ delivered: boolean; action?: string }> {
   try {
+    const actionable = Boolean(input.notification.requestIDs?.length)
     const result = await input.transport.execute(input.endpoint, {
       type: "notification",
       notification: input.notification,
-    }, { timeoutMs: input.endpoint.connectTimeoutMs + 3000, maxOutputBytes: 4096 })
-    return result.ok && !result.timedOut
+    }, {
+      timeoutMs: actionable ? 10 * 60_000 + 30_000 : input.endpoint.connectTimeoutMs + 3000,
+      maxOutputBytes: 4096,
+    })
+    const action = result.stdout.trim()
+    return {
+      delivered: result.ok && !result.timedOut,
+      ...(action && ["once", "always", "reject"].includes(action) ? { action } : {}),
+    }
   } catch {
-    return false
+    return { delivered: false }
   }
 }
