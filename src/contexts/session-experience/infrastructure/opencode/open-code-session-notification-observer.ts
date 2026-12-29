@@ -102,8 +102,37 @@ export function createOpenCodeSessionNotificationObserver(options: {
     void (async () => {
       const key = "permission:" + sessionID + ":" + first
       if (!await options.claims.claimOnce(key)) return
-      const delivered = await options.notifications.notify({ kind: "permission", detail: message, yoloEnabled: options.isYoloEnabled() })
-      if (!delivered) await options.claims.releaseOnce(key)
+      const requestIDs = [...(permissions.get(sessionID) ?? [])].filter(Boolean)
+      const delivery = await options.notifications.notify({
+        kind: "permission",
+        detail: message,
+        yoloEnabled: options.isYoloEnabled(),
+        requestIDs,
+        sessionID,
+      })
+      if (!delivery.delivered) {
+        await options.claims.releaseOnce(key)
+        return
+      }
+      if (delivery.action && ["once", "always", "reject"].includes(delivery.action)) {
+        for (const requestID of requestIDs) {
+          try {
+            const reply = await options.client.permission.reply({ requestID, reply: delivery.action })
+            if (reply.error) {
+              await options.log?.("Permission action from desktop notification could not be applied", {
+                sessionID, requestID, error: String(reply.error),
+              })
+            } else {
+              permissions.get(sessionID)?.delete(requestID)
+            }
+          } catch (error) {
+            await options.log?.("Permission action from desktop notification failed", {
+              sessionID, requestID, error: error instanceof Error ? error.message : String(error),
+            })
+          }
+        }
+        if (permissions.get(sessionID)?.size === 0) permissions.delete(sessionID)
+      }
     })().catch(error => options.log?.("Permission notification batch failed", {
       sessionID, error: error instanceof Error ? error.message : String(error),
     }))
