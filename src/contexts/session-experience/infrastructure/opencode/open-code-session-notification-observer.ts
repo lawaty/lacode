@@ -51,7 +51,10 @@ export function createOpenCodeSessionNotificationObserver(options: {
     while (titles.size > MAX_TRACKED) titles.delete(titles.keys().next().value as string)
   }
   const clearPermissionBatch = (sessionID: string) => {
-    clearPermissionBatch(sessionID)
+    const timer = permissionTimers.get(sessionID)
+    if (timer) clearTimeout(timer)
+    permissionTimers.delete(sessionID)
+    permissionDetails.delete(sessionID)
   }
   const sessionInfo = async (sessionID: string): Promise<SessionInfo | undefined> => {
     const result = await options.client.session.get({ path: { id: sessionID }, query: { directory: options.directory } })
@@ -65,10 +68,7 @@ export function createOpenCodeSessionNotificationObserver(options: {
     titles.delete(sessionID)
     questions.delete(sessionID)
     permissions.delete(sessionID)
-    const timer = permissionTimers.get(sessionID)
-    if (timer) clearTimeout(timer)
-    permissionTimers.delete(sessionID)
-    permissionDetails.delete(sessionID)
+    clearPermissionBatch(sessionID)
     for (const key of notifiedQuestions) if (key.startsWith(sessionID + ":")) notifiedQuestions.delete(key)
   }
 
