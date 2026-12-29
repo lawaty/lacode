@@ -14,6 +14,9 @@ type LaCodeTuiOptions = {
   dictateKey?: string
   answerKey?: string
   answers?: boolean
+  useDaemon?: boolean
+  daemonPort?: number
+  daemonHost?: string
   pauseKey?: string
 }
 
