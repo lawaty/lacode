@@ -26,6 +26,8 @@ import { OpenCodeDispatchRuntime } from "./contexts/dispatch/infrastructure/open
 import { createLaCodeDispatchTool } from "./contexts/dispatch/infrastructure/opencode/lacode-dispatch-tool.ts"
 import { createDispatchCoordinator } from "./contexts/dispatch/application/create-dispatch-coordinator.ts"
 import { createWorkerNotificationService } from "./contexts/session-experience/application/create-worker-notification-service.ts"
+import { createSessionNotificationService } from "./contexts/session-experience/application/create-session-notification-service.ts"
+import { createOpenCodeSessionNotificationObserver } from "./contexts/session-experience/infrastructure/opencode/open-code-session-notification-observer.ts"
 import { OpenCodeNotificationRuntime } from "./contexts/session-experience/infrastructure/opencode/open-code-notification-runtime.ts"
 import { createWorkerControlTool } from "./contexts/session-experience/infrastructure/opencode/worker-control-tool.ts"
 import { createWorkerStatusTool } from "./contexts/session-experience/infrastructure/opencode/worker-status-tool.ts"
@@ -74,6 +76,20 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
       extra,
     }).catch(() => undefined)
   }
+
+  const sessionNotificationService = desktopNotification
+    ? createSessionNotificationService({ delivery: desktopNotification, log })
+    : undefined
+  const sessionNotificationObserver = sessionNotificationService && settings.sessionExperience?.notifications !== false
+    ? createOpenCodeSessionNotificationObserver({
+        client,
+        directory,
+        notifications: sessionNotificationService,
+        isYoloEnabled: permissionPolicy.isEnabled,
+        isYoloPermission: permissionPolicy.isYoloPermission,
+        log,
+      })
+    : undefined
 
   const knowledgeRepository = new FileProjectKnowledgeRepository(directory)
   await knowledgeRepository.ensureVocabulary()
@@ -314,10 +330,19 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
           error: error instanceof Error ? error.message : String(error),
         })
       }
+      try {
+        await sessionNotificationObserver?.onEvent(event)
+      } catch (error) {
+        await log("Session notification event processing failed", {
+          eventType: event.type,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      }
     },
     dispose: async () => {
       clearInterval(watchdogTimer)
       modelWatcher.close()
+      sessionNotificationObserver?.dispose()
     },
   }
 }
