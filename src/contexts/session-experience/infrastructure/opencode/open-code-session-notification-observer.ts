@@ -297,6 +297,10 @@ export function createOpenCodeSessionNotificationObserver(options: {
         remember(terminalNotified, sessionID)
         if (!isRecognizedSessionFailure(detail)) {
           await options.notifications.notify({ kind: "error", sessionTitle: title, detail })
+          if ((turns.get(sessionID) ?? 0) !== turn) {
+            await options.claims.releaseCompletion(sessionID)
+            return
+          }
         }
         await options.claims.completeCompletion(sessionID)
         return
@@ -325,6 +329,10 @@ export function createOpenCodeSessionNotificationObserver(options: {
         return
       }
       await options.notifications.notify({ kind: "done", sessionTitle: title })
+      if ((turns.get(sessionID) ?? 0) !== turn) {
+        await options.claims.releaseCompletion(sessionID)
+        return
+      }
       await options.claims.completeCompletion(sessionID)
       remember(terminalNotified, sessionID)
     } catch (error) {
