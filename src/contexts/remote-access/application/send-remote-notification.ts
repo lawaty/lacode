@@ -13,7 +13,7 @@ export async function sendRemoteNotification(input: {
       type: "notification",
       notification: input.notification,
     }, {
-      timeoutMs: actionable ? 10 * 60_000 + 30_000 : input.endpoint.connectTimeoutMs + 3000,
+      timeoutMs: actionable ? 10 * 60_000 + 60_000 : input.endpoint.connectTimeoutMs + 3000,
       maxOutputBytes: 4096,
     })
     const action = result.stdout.toString("utf8").trim()
