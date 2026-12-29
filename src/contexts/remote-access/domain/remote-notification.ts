@@ -2,6 +2,8 @@ export type RemoteNotification = {
   title: string
   message: string
   urgency: "low" | "normal" | "critical"
+  requestIDs?: string[]
+  sessionID?: string
 }
 
 export type RemoteNotificationCommand = { type: "notification"; notification: RemoteNotification }
@@ -9,12 +11,16 @@ export type RemoteNotificationCommand = { type: "notification"; notification: Re
 const clean = (value: string, max: number) => value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, max)
 
 export function encodeRemoteNotificationCommand(input: RemoteNotificationCommand): string {
-  const payload = {
+  const payload: Record<string, unknown> = {
     title: clean(input.notification.title, 160),
     message: clean(input.notification.message, 1200),
     urgency: input.notification.urgency,
   }
-  if (!payload.title || !payload.message || !["low", "normal", "critical"].includes(payload.urgency)) {
+  if (input.notification.requestIDs?.length) {
+    payload.requestIDs = input.notification.requestIDs.slice(0, 50).map(id => clean(id, 256)).filter(Boolean)
+  }
+  if (input.notification.sessionID) payload.sessionID = clean(input.notification.sessionID, 256)
+  if (!payload.title || !payload.message || !["low", "normal", "critical"].includes(String(payload.urgency))) {
     throw new Error("Invalid remote notification")
   }
   return "notify:" + Buffer.from(JSON.stringify(payload)).toString("base64url")
@@ -30,9 +36,17 @@ export function decodeRemoteNotificationCommand(command: string): RemoteNotifica
     const value = JSON.parse(bytes.toString("utf8")) as Record<string, unknown>
     if (typeof value.title !== "string" || typeof value.message !== "string") return undefined
     if (value.urgency !== "low" && value.urgency !== "normal" && value.urgency !== "critical") return undefined
+    if (value.requestIDs !== undefined && (!Array.isArray(value.requestIDs) || value.requestIDs.length > 50 || value.requestIDs.some(id => typeof id !== "string" || id.length > 256))) return undefined
+    if (value.sessionID !== undefined && (typeof value.sessionID !== "string" || value.sessionID.length > 256)) return undefined
     const title = clean(value.title, 160)
     const message = clean(value.message, 1200)
-    return title && message ? { title, message, urgency: value.urgency } : undefined
+    const requestIDs = Array.isArray(value.requestIDs) ? value.requestIDs.map(id => clean(id as string, 256)).filter(Boolean) : undefined
+    const sessionID = typeof value.sessionID === "string" ? clean(value.sessionID, 256) : undefined
+    return title && message ? {
+      title, message, urgency: value.urgency,
+      ...(requestIDs?.length ? { requestIDs } : {}),
+      ...(sessionID ? { sessionID } : {}),
+    } : undefined
   } catch {
     return undefined
   }
