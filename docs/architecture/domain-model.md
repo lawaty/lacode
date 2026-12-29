@@ -11,7 +11,7 @@ This is the initial vocabulary and invariant set. Prefer the smallest model that
 
 ## Model Capacity
 
-- **ModelCandidate:** model plus provider, capability/limit and routing metadata.
+- **ModelCandidate:** model plus provider, score, capability/limit and routing metadata.\n- **ProviderPoolPolicy:** provider quota scope (shared or per-model), slot/weight limits, and optional parallel ceiling.\n- **PrimaryPoolPolicy:** deterministic Go-first capacity targets, provider-diversity rules, pool size, and exclusions.\n- **PoolSelection:** ordered primary slots with independent quota domains and explicit concurrency weights.
 - **QuotaBucket:** shared provider/account quota identity; multiple model IDs may consume one bucket.
 - **CapacityClaim:** reservation against weighted/concurrent capacity.
 - **Availability:** eligible, cooling, exhausted, quarantined, or unavailable, with evidence and reason.
