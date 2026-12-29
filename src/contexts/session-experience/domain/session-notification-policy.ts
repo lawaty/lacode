@@ -27,7 +27,9 @@ export function isInternalSessionTitle(title: string | undefined): boolean {
 }
 
 export function isRecognizedSessionFailure(error: unknown): boolean {
-  const value = typeof error === "string" ? error : JSON.stringify(error ?? "")
+  let value: string
+  try { value = typeof error === "string" ? error : JSON.stringify(error ?? "") ?? String(error) }
+  catch { value = String(error) }
   return /rate.?limit|quota|insufficient_quota|too many requests|\b429\b|abort(ed)?|cancelled|canceled|timeout/i.test(value)
 }
 
