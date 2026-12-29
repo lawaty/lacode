@@ -1,7 +1,7 @@
 import type { PluginInput } from "@opencode-ai/plugin"
 import type { createSessionNotificationService } from "../../application/create-session-notification-service.ts"
 import { isInternalSessionTitle, isRecognizedSessionFailure } from "../../domain/session-notification-policy.ts"
-import type { NotificationClaimStore } from "../file-notification-claim-store.ts"
+import type { NotificationClaimStore } from "../../application/ports.ts"
 
 type Client = PluginInput["client"]
 type SessionNotifier = ReturnType<typeof createSessionNotificationService>
