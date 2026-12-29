@@ -7,6 +7,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const entries = [
   { input: "src/index.ts", output: "dist/index.js" },
   { input: "src/contexts/session-experience/infrastructure/tui/voice-tui.ts", output: "dist/tui.js" },
+  { input: "src/contexts/remote-access/infrastructure/cli/clipboard-receiver.ts", output: "dist/lacode-remote-receiver.js" },
   { input: "src/contexts/voice-vocabulary/infrastructure/cli/voice-cli.ts", output: "dist/lacode-voice.js" },
 ]
 const external = [
@@ -34,7 +35,7 @@ export async function build() {
         external,
         logLevel: "silent",
       })
-      if (entry.output === "dist/lacode-voice.js") await chmod(staged, 0o755)
+      if (entry.output.startsWith("dist/lacode-")) await chmod(staged, 0o755)
       await rename(staged, output)
     } catch (error) {
       await rm(staged, { force: true })
