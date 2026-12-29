@@ -11,6 +11,8 @@ type LaCodeTuiOptions = {
   dictation?: boolean
   submit?: boolean
   maxSeconds?: number
+  model?: string
+  language?: string
   dictateKey?: string
   answerKey?: string
   answers?: boolean
