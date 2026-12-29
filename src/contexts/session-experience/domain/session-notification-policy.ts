@@ -6,6 +6,7 @@ export type SessionNotificationDecision = {
   urgency: "low" | "normal" | "critical"
   requestIDs?: string[]
   sessionID?: string
+  sound: "done" | "question" | "permission" | "error" | "none"
 }
 
 export type SessionNotificationInput = {
@@ -16,6 +17,7 @@ export type SessionNotificationInput = {
   yoloEnabled?: boolean
   requestIDs?: string[]
   sessionID?: string
+  soundEnabled?: boolean
 }
 
 const YOLO_SAFE_PERMISSIONS = new Set([
@@ -46,14 +48,14 @@ export function decideSessionNotification(input: SessionNotificationInput): Sess
   switch (input.kind) {
     case "done":
       if (isInternalSessionTitle(input.sessionTitle)) return undefined
-      return { title: "Task finished", message: input.sessionTitle || "Your OpenCode task finished", urgency: "low" }
+      return { title: "Task finished", message: input.sessionTitle || "Your OpenCode task finished", urgency: "low", sound: input.soundEnabled === false ? "none" : "done" }
     case "question":
-      return { title: "Agent needs an answer", message: input.detail || "An agent is waiting for your answer", urgency: "normal" }
+      return { title: "Agent needs an answer", message: input.detail || "An agent is waiting for your answer", urgency: "normal", sound: input.soundEnabled === false ? "none" : "question" }
     case "nested-question":
-      return { title: "Nested question auto-rejected", message: input.detail || "A nested agent question was auto-rejected so its parent can continue", urgency: "low" }
+      return { title: "Nested question auto-rejected", message: input.detail || "A nested agent question was auto-rejected so its parent can continue", urgency: "low", sound: input.soundEnabled === false ? "none" : "question" }
     case "permission":
-      return { title: "Permission needed", message: input.detail || "An agent is waiting for permission", urgency: "normal", requestIDs: input.requestIDs, sessionID: input.sessionID }
+      return { title: "Permission needed", message: input.detail || "An agent is waiting for permission", urgency: "normal", sound: input.soundEnabled === false ? "none" : "permission", requestIDs: input.requestIDs, sessionID: input.sessionID }
     case "error":
-      return { title: "Agent failed", message: input.detail || "An OpenCode task failed", urgency: "critical" }
+      return { title: "Agent failed", message: input.detail || "An OpenCode task failed", urgency: "critical", sound: input.soundEnabled === false ? "none" : "error" }
   }
 }
