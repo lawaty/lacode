@@ -195,6 +195,7 @@ export function createVoiceTuiContribution(api: TuiPluginApi, options: VoiceTuiO
       title: "LaCode: voice dictate",
       category: "LaCode",
       namespace: "palette",
+      slashName: "dictate",
       run: dictate,
     }]),
     ...(options.answers === false ? [] : [{
@@ -202,6 +203,7 @@ export function createVoiceTuiContribution(api: TuiPluginApi, options: VoiceTuiO
       title: "LaCode: answer pending request by voice",
       category: "LaCode",
       namespace: "palette",
+      slashName: "answer",
       run: answer,
     }]),
   ]
