@@ -40,7 +40,7 @@ export function registerReviewFilesSection(api: Parameters<TuiPlugin>[0], opts: 
                 if (Array.isArray(result)) items = result
               } catch (error) {
                 // A state fetch must never throw out of the interval callback;
-                // degrade to "no files" the way timeline's readEntries does.
+                // degrade to "no files" rather than breaking the sidebar.
                 reportDebug("tui.review-files", "session.diff failed; degrading to empty sidebar", { error })
               }
             }
