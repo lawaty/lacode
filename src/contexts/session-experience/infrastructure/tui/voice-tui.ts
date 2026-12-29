@@ -7,6 +7,7 @@ import { processVoiceInput } from "../../../voice-vocabulary/application/process
 import { resolveVoiceConfig } from "../../../voice-vocabulary/infrastructure/voice/config.ts"
 import { readModes, toggleMode } from "../../../permission-policy/infrastructure/opencode/modes.ts"
 import { installClipboardShim, readShimLogEntries, shimHopMessage, shimLogPath } from "../../../clipboard/infrastructure/tui/clipboard-shim.ts"
+import { runPauseSubagent } from "./pause.ts"
 
 type VoiceTuiOptions = {
   enabled?: boolean
@@ -14,6 +15,7 @@ type VoiceTuiOptions = {
   submit?: boolean
   maxSeconds?: number
   dictateKey?: string
+  pauseKey?: string
 }
 
 const tui: TuiPlugin = async (api, options) => {
@@ -103,6 +105,14 @@ const tui: TuiPlugin = async (api, options) => {
       category: "LaCode",
       namespace: "palette",
       run: dictate,
+    },
+    {
+      name: "lacode.pause",
+      title: "LaCode: pause active sub-agent",
+      category: "LaCode",
+      namespace: "palette",
+      slashName: "pause",
+      run: () => runPauseSubagent(api, "Alt+P"),
     },
     {
       name: "lacode.mode.yolo",
