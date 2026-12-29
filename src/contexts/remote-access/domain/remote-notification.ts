@@ -18,7 +18,7 @@ export function encodeRemoteNotificationCommand(input: RemoteNotificationCommand
     urgency: input.notification.urgency,
   }
   if (input.notification.requestIDs?.length) {
-    payload.requestIDs = input.notification.requestIDs.slice(0, 50).map(id => clean(id, 256)).filter(Boolean)
+    payload.requestIDs = input.notification.requestIDs.slice(0, 20).map(id => clean(id, 128)).filter(Boolean)
   }
   if (input.notification.sessionID) payload.sessionID = clean(input.notification.sessionID, 256)
   if (input.notification.sound) payload.sound = input.notification.sound
@@ -38,13 +38,13 @@ export function decodeRemoteNotificationCommand(command: string): RemoteNotifica
     const value = JSON.parse(bytes.toString("utf8")) as Record<string, unknown>
     if (typeof value.title !== "string" || typeof value.message !== "string") return undefined
     if (value.urgency !== "low" && value.urgency !== "normal" && value.urgency !== "critical") return undefined
-    if (value.requestIDs !== undefined && (!Array.isArray(value.requestIDs) || value.requestIDs.length > 50 || value.requestIDs.some(id => typeof id !== "string" || id.length > 256))) return undefined
-    if (value.sessionID !== undefined && (typeof value.sessionID !== "string" || value.sessionID.length > 256)) return undefined
+    if (value.requestIDs !== undefined && (!Array.isArray(value.requestIDs) || value.requestIDs.length > 20 || value.requestIDs.some(id => typeof id !== "string" || id.length > 128))) return undefined
+    if (value.sessionID !== undefined && (typeof value.sessionID !== "string" || value.sessionID.length > 128)) return undefined
     if (value.sound !== undefined && !["done", "question", "permission", "error", "none"].includes(String(value.sound))) return undefined
     const title = clean(value.title, 160)
     const message = clean(value.message, 1200)
-    const requestIDs = Array.isArray(value.requestIDs) ? value.requestIDs.map(id => clean(id as string, 256)).filter(Boolean) : undefined
-    const sessionID = typeof value.sessionID === "string" ? clean(value.sessionID, 256) : undefined
+    const requestIDs = Array.isArray(value.requestIDs) ? value.requestIDs.map(id => clean(id as string, 128)).filter(Boolean) : undefined
+    const sessionID = typeof value.sessionID === "string" ? clean(value.sessionID, 128) : undefined
     const sound = typeof value.sound === "string" ? value.sound as RemoteNotification["sound"] : undefined
     return title && message ? {
       title, message, urgency: value.urgency,
