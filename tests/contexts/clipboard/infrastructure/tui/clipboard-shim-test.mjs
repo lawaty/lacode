@@ -24,7 +24,7 @@ const TUNNEL = {
   user: "deskuser",
   host: "desktop.example",
   port: 10022,
-  key: "/home/remote/.ssh/lacode_notify",
+  identityFile: "/home/remote/.ssh/lacode_notify",
   connectTimeoutMs: 5000,
 }
 
@@ -184,7 +184,7 @@ await check("quoting safety: spaces and quotes in config do not break the script
     user: "desk user'o'clock",
     host: "desk top.example",
     port: 2222,
-    key: "/home/it's a path/.ssh/key with spaces",
+    identityFile: "/home/it's a path/.ssh/key with spaces",
     connectTimeoutMs: 5000,
   }
   installClipboardShim(depsFor(env, { resolveTunnel: () => tricky }))
