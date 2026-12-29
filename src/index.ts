@@ -10,6 +10,7 @@ import { resolveModelSlots } from "./contexts/model-capacity/infrastructure/reso
 import { createOpenCodeModelAvailabilityLoader } from "./contexts/model-capacity/infrastructure/opencode/open-code-model-availability.ts"
 import { watchModelSlots } from "./contexts/model-capacity/infrastructure/watch-model-slots.ts"
 import { createModelCapacity } from "./contexts/model-capacity/application/create-model-capacity.ts"
+import { createPoolStatusTool } from "./contexts/model-capacity/infrastructure/opencode/pool-status-tool.ts"
 import { assistantUsage } from "./contexts/model-capacity/domain/paid-reserve.ts"
 import { createWorkerFailureRecorder } from "./contexts/model-capacity/infrastructure/opencode/worker-failure-recorder.ts"
 import { FileDispatchRepository } from "./contexts/dispatch/infrastructure/file-dispatch-repository.ts"
@@ -143,6 +144,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
       }).then(result => result.acquired)
     },
   })
+  const poolStatusTool = createPoolStatusTool(modelCapacity)
   const dispatchRepository = new FileDispatchRepository(paths.data.state, worktree || directory)
   const dispatchRuntime = new OpenCodeDispatchRuntime(client, directory)
   const dispatchCoordinator = await createDispatchCoordinator({
@@ -246,7 +248,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
       mutable.agent[cartographerAgentName] = createCartographerAgentDefinition()
       cartographerAgentReady = true
     },
-    tool: { lacode_dispatch: dispatchTool, lacode_context: contextTool, lacode_worker_control: workerControlTool, lacode_status: workerStatusTool },
+    tool: { lacode_dispatch: dispatchTool, lacode_context: contextTool, lacode_worker_control: workerControlTool, lacode_status: workerStatusTool, lacode_pool_status: poolStatusTool },
     event: async ({ event }) => {
       try {
         await observer.onEvent(event)
