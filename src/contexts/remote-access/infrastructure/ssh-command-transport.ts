@@ -7,7 +7,19 @@ export class SshCommandTransport implements RemoteCommandTransport {
     return new Promise(resolve => {
       const timeoutMs = options.timeoutMs ?? endpoint.connectTimeoutMs
       const maxOutputBytes = options.maxOutputBytes ?? 1024 * 1024
-      if (!/^[A-Za-z0-9._-]+$/.test(endpoint.user) || endpoint.user.startsWith("-")) {\n        resolve({ ok: false, stdout: Buffer.alloc(0), stderr: "invalid remote user", timedOut: false })\n        return\n      }\n      if (endpoint.host && !/^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\\[[0-9A-Fa-f:]+\\])$/.test(endpoint.host)) {\n        resolve({ ok: false, stdout: Buffer.alloc(0), stderr: "invalid remote host", timedOut: false })\n        return\n      }\n      if (!Number.isInteger(endpoint.port) || endpoint.port < 1 || endpoint.port > 65535) {\n        resolve({ ok: false, stdout: Buffer.alloc(0), stderr: "invalid remote port", timedOut: false })\n        return\n      }\n      const target = endpoint.host ? `${endpoint.user}@${endpoint.host}` : `${endpoint.user}@localhost`
+      if (!/^[A-Za-z0-9._-]+$/.test(endpoint.user) || endpoint.user.startsWith("-")) {
+        resolve({ ok: false, stdout: Buffer.alloc(0), stderr: "invalid remote user", timedOut: false })
+        return
+      }
+      if (endpoint.host && !/^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\\[[0-9A-Fa-f:]+\\])$/.test(endpoint.host)) {
+        resolve({ ok: false, stdout: Buffer.alloc(0), stderr: "invalid remote host", timedOut: false })
+        return
+      }
+      if (!Number.isInteger(endpoint.port) || endpoint.port < 1 || endpoint.port > 65535) {
+        resolve({ ok: false, stdout: Buffer.alloc(0), stderr: "invalid remote port", timedOut: false })
+        return
+      }
+      const target = endpoint.host ? `${endpoint.user}@${endpoint.host}` : `${endpoint.user}@localhost`
       const args = [
         "-T",
         "-o", "BatchMode=yes",
