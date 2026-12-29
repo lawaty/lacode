@@ -162,6 +162,8 @@ The voice TUI adapter is published as the `@lawaty/lacode/tui` entry point. Enab
       "answers": true,
       "useDaemon": true,
       "maxSeconds": 120,
+      "model": "whisper-large-v3-turbo",
+      "language": "en",
       "sidebar": { "sections": [{ "id": "context" }, { "id": "pool-slots" }, { "id": "review-steps" }] }
     }]
   ]
