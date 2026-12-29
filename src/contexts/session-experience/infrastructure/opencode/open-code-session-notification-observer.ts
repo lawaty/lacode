@@ -32,6 +32,7 @@ export function createOpenCodeSessionNotificationObserver(options: {
   const active = new Set<string>()
   const observed = new Set<string>()
   const terminalNotified = new Set<string>()
+  const turns = new Map<string, number>()
   const titles = new Map<string, string>()
   const questions = new Map<string, Set<string>>()
   const permissions = new Map<string, Set<string>>()
@@ -47,6 +48,10 @@ export function createOpenCodeSessionNotificationObserver(options: {
     set.delete(value)
     set.add(value)
     boundSet(set)
+  }
+  const bumpTurn = (sessionID: string) => {
+    turns.set(sessionID, (turns.get(sessionID) ?? 0) + 1)
+    while (turns.size > MAX_TRACKED) turns.delete(turns.keys().next().value as string)
   }
   const rememberTitle = (sessionID: string, title: string) => {
     titles.delete(sessionID)
@@ -83,6 +88,7 @@ export function createOpenCodeSessionNotificationObserver(options: {
     active.delete(sessionID)
     observed.delete(sessionID)
     terminalNotified.delete(sessionID)
+    turns.delete(sessionID)
     void options.claims.releaseCompletion(sessionID)
     titles.delete(sessionID)
     questions.delete(sessionID)
@@ -154,6 +160,7 @@ export function createOpenCodeSessionNotificationObserver(options: {
         if (sessionID && status?.type === "busy") {
           remember(active, sessionID)
           remember(observed, sessionID)
+          bumpTurn(sessionID)
           terminalNotified.delete(sessionID)
           await options.claims.releaseCompletion(sessionID)
         }
@@ -166,6 +173,7 @@ export function createOpenCodeSessionNotificationObserver(options: {
           remember(observed, info.sessionID)
           if (info.role === "user") {
             remember(active, info.sessionID)
+            bumpTurn(info.sessionID)
             terminalNotified.delete(info.sessionID)
             await options.claims.releaseCompletion(info.sessionID)
           }
@@ -269,8 +277,10 @@ export function createOpenCodeSessionNotificationObserver(options: {
       if (event.type === "session.error") {
         const sessionID = typeof properties.sessionID === "string" ? properties.sessionID : ""
         if (!sessionID || terminalNotified.has(sessionID)) return
+        const turn = turns.get(sessionID) ?? 0
         const error = properties.error
         const info = await sessionInfo(sessionID)
+        if ((turns.get(sessionID) ?? 0) !== turn) return
         if (!info) return
         const title = info.title ?? titles.get(sessionID)
         if (info.parentID || isInternalSessionTitle(title)) return
@@ -280,6 +290,10 @@ export function createOpenCodeSessionNotificationObserver(options: {
         const errorMessage = error instanceof Error ? error.message : typeof error === "string" ? error : (error as { message?: unknown } | undefined)?.message
         const detail = shortText(errorMessage, 240) || "An OpenCode task failed"
         if (!await options.claims.claimCompletion(sessionID)) return
+        if ((turns.get(sessionID) ?? 0) !== turn) {
+          await options.claims.releaseCompletion(sessionID)
+          return
+        }
         remember(terminalNotified, sessionID)
         if (!isRecognizedSessionFailure(detail)) {
           await options.notifications.notify({ kind: "error", sessionTitle: title, detail })
@@ -298,12 +312,18 @@ export function createOpenCodeSessionNotificationObserver(options: {
       const sessionID = typeof properties.sessionID === "string" ? properties.sessionID : ""
       if (!sessionID || terminalNotified.has(sessionID) || (!active.has(sessionID) && !observed.has(sessionID))) return
       if ((questions.get(sessionID)?.size ?? 0) > 0 || (permissions.get(sessionID)?.size ?? 0) > 0) return
+      const turn = turns.get(sessionID) ?? 0
       const info = await sessionInfo(sessionID)
-      if (!info) return
+      if (!info || (turns.get(sessionID) ?? 0) !== turn) return
       const title = info.title ?? titles.get(sessionID)
       if (info.parentID || isInternalSessionTitle(title)) return
       if (await options.hasActiveWorkers?.(sessionID)) return
+      if ((turns.get(sessionID) ?? 0) !== turn) return
       if (!await options.claims.claimCompletion(sessionID)) return
+      if ((turns.get(sessionID) ?? 0) !== turn) {
+        await options.claims.releaseCompletion(sessionID)
+        return
+      }
       await options.notifications.notify({ kind: "done", sessionTitle: title })
       await options.claims.completeCompletion(sessionID)
       remember(terminalNotified, sessionID)
