@@ -17,6 +17,8 @@ const external = [
   "vosk",
   "zod",
   "node:*",
+  "@opentui/solid",
+  "solid-js",
 ]
 
 export async function build() {
@@ -32,6 +34,8 @@ export async function build() {
         format: "esm",
         platform: "node",
         target: "node22",
+        jsx: "automatic",
+        jsxImportSource: "@opentui/solid",
         external,
         logLevel: "silent",
       })
