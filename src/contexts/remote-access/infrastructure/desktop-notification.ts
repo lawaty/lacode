@@ -6,6 +6,7 @@ export type DesktopNotificationRequest = {
   message: string
   urgency: Urgency
   requestIDs?: string[]
+  sound?: "done" | "question" | "permission" | "error" | "none"
 }
 
 type CommandResult = { ok: boolean; stdout: string; timedOut: boolean }
@@ -34,11 +35,31 @@ function run(command: string, args: string[], timeoutMs = 2_000): Promise<Comman
   })
 }
 
+async function playSound(sound: DesktopNotificationRequest["sound"]): Promise<void> {
+  if (!sound || sound === "none") return
+  if (process.platform === "linux") {
+    const id = ({ done: "complete", question: "dialog-question", permission: "dialog-warning", error: "dialog-error" } as const)[sound]
+    await run("canberra-gtk-play", ["--id=" + id], 1500)
+    return
+  }
+  if (process.platform === "darwin") {
+    const file = ({ done: "Glass", question: "Ping", permission: "Funk", error: "Basso" } as const)[sound]
+    await run("afplay", ["/System/Library/Sounds/" + file + ".aiff"], 2000)
+    return
+  }
+  if (process.platform === "win32") {
+    const method = ({ done: "Asterisk", question: "Question", permission: "Exclamation", error: "Hand" } as const)[sound]
+    const script = "[System.Media.SystemSounds]::" + method + ".Play()"
+    await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], 2000)
+  }
+}
+
 export async function deliverDesktopNotification(request: DesktopNotificationRequest): Promise<{ delivered: boolean; action?: string }> {
   const title = request.title.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 160)
   const message = request.message.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 1200)
   const urgency = request.urgency
   const actionable = Boolean(request.requestIDs?.length)
+  await playSound(request.sound)
 
   if (process.platform === "linux") {
     const base = ["--app-name=LaCode", "--urgency=" + urgency, "--expire-time=0", "--", title, message]
