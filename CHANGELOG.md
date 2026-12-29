@@ -29,4 +29,4 @@ LaCode 4 is a documented greenfield rebuild. The previous implementation remains
 
 ### Still required migration work
 
-The native sidebar and live pool monitor are restored. Remaining work is focused on the last legacy shortcut conveniences and complete voice vocabulary refinement. Timeline is deferred.
+The native sidebar, live pool monitor, voice and permission shortcuts, session notification lifecycle, remote desktop integrations, and vocabulary-guided transcription are restored. Timeline is deferred; a separate htop-style CLI pool view remains optional.
