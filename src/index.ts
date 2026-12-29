@@ -1,5 +1,6 @@
 import type { Plugin } from "@opencode-ai/plugin"
 import { FileWorkerRepository } from "./contexts/worker-lifecycle/infrastructure/file-worker-repository.ts"
+import { isTerminal } from "./contexts/worker-lifecycle/domain/worker.ts"
 import { OpenCodeWorkerRuntime } from "./contexts/worker-lifecycle/infrastructure/opencode/open-code-worker-runtime.ts"
 import { OpenCodeWorkerObserver } from "./contexts/worker-lifecycle/infrastructure/opencode/open-code-worker-observer.ts"
 import { createWorkerLifecycle } from "./contexts/worker-lifecycle/application/create-worker-lifecycle.ts"
@@ -82,6 +83,11 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     ? createSessionNotificationService({ delivery: desktopNotification, log })
     : undefined
   const notificationClaims = new FileNotificationClaimStore(paths.data.state)
+
+
+  const knowledgeRepository = new FileProjectKnowledgeRepository(directory)
+  await knowledgeRepository.ensureVocabulary()
+  const workerRepository = new FileWorkerRepository(paths.data.state, worktree || directory)
   const sessionNotificationObserver = sessionNotificationService && settings.sessionExperience?.notifications !== false
     ? createOpenCodeSessionNotificationObserver({
         client,
@@ -90,13 +96,10 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
         isYoloEnabled: permissionPolicy.isEnabled,
         isYoloPermission: permissionPolicy.isYoloPermission,
         claims: notificationClaims,
+        hasActiveWorkers: async sessionID => (await workerRepository.list()).some(worker => worker.targetId === sessionID && !isTerminal(worker)),
         log,
       })
     : undefined
-
-  const knowledgeRepository = new FileProjectKnowledgeRepository(directory)
-  await knowledgeRepository.ensureVocabulary()
-  const workerRepository = new FileWorkerRepository(paths.data.state, worktree || directory)
   const capacityRepository = new FileModelCapacityRepository(paths.data.state)
   let modelSource
   try {
