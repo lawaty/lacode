@@ -102,6 +102,8 @@ export function recordExecution(
   }
 
   const pending = statistics.pendingByBucket[observation.quotaBucket] ??= { tokens: 0, tasks: 0, models: {}, providers: {} }
+  pending.models ??= {}
+  pending.providers ??= {}
   const tokens = inputTokens + outputTokens
   pending.tokens += tokens
   pending.tasks++
@@ -136,6 +138,8 @@ export function recordRateLimit(
   if (statistics.processedRateLimitIds.includes(input.eventId)) return { statistics, recorded: false }
 
   const pending = statistics.pendingByBucket[input.quotaBucket] ?? { tokens: 0, tasks: 0, models: {}, providers: {} }
+  pending.models ??= {}
+  pending.providers ??= {}
   const bucket = aggregate(statistics.buckets, input.quotaBucket)
   const provider = aggregate(statistics.providers, input.provider)
   const model = aggregate(statistics.models, input.model)
@@ -149,7 +153,7 @@ export function recordRateLimit(
   for (const [modelId, usage] of Object.entries(pending.models)) {
     addRateLimitSample(aggregate(statistics.models, modelId), usage.tokens, usage.tasks, input.occurredAt)
   }
-  statistics.pendingByBucket[input.quotaBucket] = { tokens: 0, tasks: 0, models: {} }
+  statistics.pendingByBucket[input.quotaBucket] = { tokens: 0, tasks: 0, models: {}, providers: {} }
   statistics.processedRateLimitIds.push(input.eventId)
   if (statistics.processedRateLimitIds.length > 2_000) statistics.processedRateLimitIds.splice(0, statistics.processedRateLimitIds.length - 2_000)
   return { statistics, recorded: true }
