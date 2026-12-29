@@ -79,7 +79,7 @@ export function selectPrimaryPool(
   const goWeight = Math.max(1, Math.min(4, Math.floor(options.goWeight ?? 4)))
   const otherWeight = Math.max(1, Math.min(2, Math.floor(options.otherWeight ?? 1)))
   const freeWeight = Math.max(1, Math.min(4, Math.floor(options.freeWeight ?? 2)))
-  const providerPolicies = options.providerPolicies ?? {\n    [goProvider]: { quotaScope: "per-model" as const, maxSlots: 3, maxWeight: 4 },\n    [freeProvider]: { quotaScope: "shared" as const, maxSlots: 1, maxWeight: 4 },\n  }
+  const providerPolicies: Readonly<Record<string, ProviderPoolPolicy>> = {\n    [goProvider]: { quotaScope: "per-model", maxSlots: 3, maxWeight: 4 },\n    [freeProvider]: { quotaScope: "shared", maxSlots: 1, maxWeight: 4 },\n    ...(options.providerPolicies ?? {}),\n  }
   const eligible = eligibleCandidates(candidates, options)
   const go = eligible.filter(item => providerOf(item.model) === goProvider)
   const free = eligible.filter(item => providerOf(item.model) === freeProvider)
