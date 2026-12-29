@@ -88,7 +88,9 @@ export function createOpenCodeSessionNotificationObserver(options: {
       if (!await options.claims.claimOnce(key)) return
       const delivered = await options.notifications.notify({ kind: "permission", detail: message, yoloEnabled: options.isYoloEnabled() })
       if (!delivered) await options.claims.releaseOnce(key)
-    })()
+    })().catch(error => options.log?.("Permission notification batch failed", {
+      sessionID, error: error instanceof Error ? error.message : String(error),
+    }))
   }
 
   const onEvent = async (event: { type?: string; properties?: unknown }) => {
