@@ -35,6 +35,7 @@ import { FileProjectKnowledgeRepository } from "./contexts/project-knowledge/inf
 const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {}) => {
   const settings = pluginOptions as {
     models?: unknown
+    yolo?: boolean
     modelsFile?: string
     paidReserve?: unknown
     watchdog?: Partial<typeof DEFAULT_WATCHDOG_POLICY>
@@ -42,7 +43,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     permissionPolicy?: { yolo?: boolean }
     sessionExperience?: { notifications?: boolean; includeWorkerOutput?: boolean; maxOutputCharacters?: number }
   }
-  const permissionPolicy = createOpenCodePermissionPolicy(settings.permissionPolicy?.yolo === true)
+  const permissionPolicy = createOpenCodePermissionPolicy(settings.permissionPolicy?.yolo ?? settings.yolo === true)
   const paths = await client.path.get({ query: { directory } })
   if (paths.error) throw paths.error
 
