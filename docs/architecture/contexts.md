@@ -61,7 +61,7 @@ This is a target shape, not a mandate to create empty directories. A feature may
 
 ## Boundary rules
 
-- A model identifier is not a quota identity. Model Capacity owns shared quota-bucket mapping.
+- A model identifier is not a quota identity. Model Capacity owns shared quota-bucket mapping, provider quota-scope metadata, deterministic pool generation, and capacity weights.
 - A runtime session ID is not a domain worker identity. Store it in a WorkerReference.
 - Dispatch retry policy ends at confirmed handoff; lifecycle recovery never silently becomes dispatch retry.
 - Worker Lifecycle detects recurring behavior across pooled, pinned, root, free, and paid sessions; it is not a paid-model feature.
