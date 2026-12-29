@@ -1,6 +1,6 @@
 import type { ModelSlot } from "./slot.ts"
 import type { CapacityClaim, ModelCapacityState } from "./state.ts"
-import { providerOf, slotCeiling, type ModelAvailability } from "./routing.ts"
+import { providerOf, routingSlots, slotCeiling, type ModelAvailability } from "./routing.ts"
 
 export type ModelSlotStatus = {
   index: number
@@ -82,12 +82,14 @@ export function projectModelPoolStatus(input: {
   const availability = input.availability ?? {}
   const claims = input.state.claims
   const slots = input.state.slots.map(slot => statusForSlot(slot, claims, input.state, availability, now))
+  const routed = routingSlots(input.state.slots, { claims, cooldowns: new Map(Object.entries(input.state.quota.cooldowns)) }, { ...availability, quarantined: new Set(input.state.quota.quarantined) }, now)
+  const dispatchable = new Set((routed.primary.length ? routed.primary : routed.lastResort).map(slot => slot.index))
   return {
     observedAt: now,
     slots,
     activeSessions: slots.reduce((total, slot) => total + slot.activeSessions, 0),
     maxParallelSessions: slots.reduce((total, slot) => total + slot.maxParallelSessions, 0),
-    dispatchableSlots: slots.filter(slot => slot.state === "available" || slot.state === "busy" && slot.remainingSessions > 0).length,
+    dispatchableSlots: slots.filter(slot => dispatchable.has(slot.index) && slot.remainingSessions > 0 && slot.state !== "unavailable" && slot.state !== "disabled" && slot.state !== "cooling-down").length,
     configuredSlots: slots.length,
   }
 }
