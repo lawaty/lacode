@@ -59,7 +59,8 @@
     "jsonc-parser": "^3.3.1"
   },
   "bin": {
-    "lacode-voice": "dist/lacode-voice.js"
+    "lacode-voice": "dist/lacode-voice.js",
+    "lacode-remote-receiver": "dist/lacode-remote-receiver.js"
   },
   "optionalDependencies": {
     "@picovoice/porcupine-node": "^4.0.2",
