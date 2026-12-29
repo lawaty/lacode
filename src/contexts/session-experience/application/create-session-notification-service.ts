@@ -3,11 +3,12 @@ import type { DesktopNotificationPort, NotificationDeliveryResult } from "./port
 
 export function createSessionNotificationService(options: {
   delivery: DesktopNotificationPort
+  soundEnabled?: () => boolean
   log?: (message: string, extra?: Record<string, unknown>) => Promise<void>
 }) {
   return {
     async notify(input: SessionNotificationInput): Promise<NotificationDeliveryResult> {
-      const decision = decideSessionNotification(input)
+      const decision = decideSessionNotification({ ...input, soundEnabled: options.soundEnabled?.() ?? true })
       if (!decision) return { delivered: false }
       try {
         const result = await options.delivery.send(decision)
