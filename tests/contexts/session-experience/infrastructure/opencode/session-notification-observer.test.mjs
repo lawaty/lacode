@@ -18,7 +18,7 @@ test("root completion notifies once per turn while child idle is suppressed", as
     const service = createSessionNotificationService({
       delivery: { send: async input => { sent.push(input); return true } },
     })
-    const observer = createOpenCodeSessionNotificationObserver({
+    const makeObserver = () => createOpenCodeSessionNotificationObserver({
       client: { session: { get: async ({ path }) => ({ data: sessions[path.id] }) } },
       directory: root,
       notifications: service,
@@ -26,15 +26,22 @@ test("root completion notifies once per turn while child idle is suppressed", as
       isYoloPermission: permission => permission === "bash",
       claims: new FileNotificationClaimStore(root),
     })
+    const observer = makeObserver()
+    const secondProcess = makeObserver()
     await observer.onEvent({ type: "session.status", properties: { sessionID: "root", status: { type: "busy" } } })
+    await secondProcess.onEvent({ type: "session.status", properties: { sessionID: "root", status: { type: "busy" } } })
     await observer.onEvent({ type: "session.idle", properties: { sessionID: "root" } })
+    await secondProcess.onEvent({ type: "session.idle", properties: { sessionID: "root" } })
     await observer.onEvent({ type: "session.idle", properties: { sessionID: "root" } })
     await observer.onEvent({ type: "session.status", properties: { sessionID: "root", status: { type: "busy" } } })
+    await secondProcess.onEvent({ type: "session.status", properties: { sessionID: "root", status: { type: "busy" } } })
     await observer.onEvent({ type: "session.idle", properties: { sessionID: "root" } })
+    await secondProcess.onEvent({ type: "session.idle", properties: { sessionID: "root" } })
     await observer.onEvent({ type: "session.status", properties: { sessionID: "child", status: { type: "busy" } } })
     await observer.onEvent({ type: "session.idle", properties: { sessionID: "child" } })
     assert.equal(sent.filter(item => item.title === "Task finished").length, 2)
     observer.dispose()
+    secondProcess.dispose()
   } finally {
     await rm(root, { recursive: true, force: true })
   }
