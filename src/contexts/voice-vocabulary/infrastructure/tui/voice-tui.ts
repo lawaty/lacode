@@ -12,6 +12,8 @@ import { VOICE_PROTOCOL_VERSION } from "../voice/protocol.ts"
 export type VoiceTuiOptions = {
   submit?: boolean
   maxSeconds?: number
+  model?: string
+  language?: string
   dictateKey?: string
   answerKey?: string
   answers?: boolean
@@ -73,9 +75,9 @@ export function createVoiceTuiContribution(api: TuiPluginApi, options: VoiceTuiO
   const transcribe = async (audio: Uint8Array): Promise<string | undefined> => {
     const result = await processVoiceInput({
       audio,
-      transcriber: new GroqVoiceTranscriber(config.groqKey),
+      transcriber: new GroqVoiceTranscriber(config.groqKey, options.model ?? config.model),
       vocabulary: new FileProjectVocabularyReader(process.cwd()),
-      language: config.language,
+      language: options.language ?? config.language,
     })
     if (!result.ok) {
       toast(result.reason.replaceAll("-", " "), "warning")
