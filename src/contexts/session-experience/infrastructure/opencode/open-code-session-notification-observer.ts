@@ -205,8 +205,8 @@ export function createOpenCodeSessionNotificationObserver(options: {
         if (!claimed) return
         const items = Array.isArray(properties.questions) ? properties.questions as Array<{ question?: unknown }> : []
         const headline = items.map(item => shortText(item.question, 100)).filter(Boolean).slice(0, 3).join("; ")
-        const delivered = await options.notifications.notify({ kind: "question", detail: headline || "An agent is waiting for your answer" })
-        if (delivered) remember(notifiedQuestions, key)
+        const delivery = await options.notifications.notify({ kind: "question", detail: headline || "An agent is waiting for your answer" })
+        if (delivery.delivered) remember(notifiedQuestions, key)
         else await options.claims.releaseOnce("question:" + key)
         return
       }
