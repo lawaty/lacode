@@ -31,7 +31,6 @@ export type PrimaryPoolPolicy = {
 }
 
 const providerOf = (model: string) => model.split("/", 1)[0] ?? ""
-const modelIdOf = (model: string) => model.slice(model.indexOf("/") + 1)
 
 function quotaDomain(candidate: PoolCandidate, policy: ProviderPoolPolicy | undefined): string {
   if (candidate.bucket) return "bucket:" + candidate.bucket
@@ -39,11 +38,6 @@ function quotaDomain(candidate: PoolCandidate, policy: ProviderPoolPolicy | unde
   return policy?.quotaScope === "per-model"
     ? "model:" + candidate.model
     : "provider:" + provider
-}
-
-function weightFor(candidate: PoolCandidate, maximum: number): number {
-  if (!Number.isFinite(candidate.score)) return 1
-  return Math.max(1, Math.min(maximum, Math.round(maximum)))
 }
 
 function eligibleCandidates(
@@ -85,7 +79,7 @@ export function selectPrimaryPool(
   const goWeight = Math.max(1, Math.min(4, Math.floor(options.goWeight ?? 4)))
   const otherWeight = Math.max(1, Math.min(2, Math.floor(options.otherWeight ?? 1)))
   const freeWeight = Math.max(1, Math.min(4, Math.floor(options.freeWeight ?? 2)))
-  const providerPolicies = options.providerPolicies ?? {}
+  const providerPolicies = options.providerPolicies ?? {\n    [goProvider]: { quotaScope: "per-model" as const, maxSlots: 3, maxWeight: 4 },\n    [freeProvider]: { quotaScope: "shared" as const, maxSlots: 1, maxWeight: 4 },\n  }
   const eligible = eligibleCandidates(candidates, options)
   const go = eligible.filter(item => providerOf(item.model) === goProvider)
   const free = eligible.filter(item => providerOf(item.model) === freeProvider)
