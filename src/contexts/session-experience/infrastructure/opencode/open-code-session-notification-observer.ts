@@ -122,12 +122,13 @@ export function createOpenCodeSessionNotificationObserver(options: {
             if (reply.error) {
               const error = reply.error as { status?: unknown; response?: { status?: unknown }; cause?: { status?: unknown } }
               const status = error.response?.status ?? error.cause?.status ?? error.status
-              if (status !== 404) {
+              if (status === 404) {
+                permissions.get(sessionID)?.delete(requestID)
+              } else {
                 await options.log?.("Permission action from desktop notification could not be applied", {
                   sessionID, requestID, error: String(reply.error),
                 })
               }
-              permissions.get(sessionID)?.delete(requestID)
             } else {
               permissions.get(sessionID)?.delete(requestID)
             }
