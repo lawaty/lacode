@@ -1,6 +1,6 @@
 import type { Worker } from "../../worker-lifecycle/domain/worker.ts"
 import { normalizePreferences } from "../domain/preferences.ts"
-import type { NotificationRuntime, NotificationWorkerPort, PreferenceRepository } from "./ports.ts"
+import type { DesktopNotificationPort, NotificationRuntime, NotificationWorkerPort, PreferenceRepository } from "./ports.ts"
 
 export function createWorkerNotificationService(options: {
   workers: NotificationWorkerPort
@@ -77,6 +77,21 @@ export function createWorkerNotificationService(options: {
         ...(first.handoff!.parentVariant ? { variant: first.handoff!.parentVariant } : {}),
         text: "LaCode delegated work update. Review the result and decide what to do next.\n\n" + sections.join("\n\n---\n\n"),
       })
+      if (options.desktopNotification) {
+        const failed = pending.some(worker => worker.status === "failed")
+        try {
+          const delivered = await options.desktopNotification.send({
+            title: pending.length === 1 ? "LaCode worker finished" : "LaCode workers finished",
+            message: pending.length === 1 ? first.handoff!.description : pending.length + " delegated tasks finished",
+            urgency: failed ? "critical" : "normal",
+          })
+          if (!delivered) await options.log?.("Remote desktop notification could not be delivered", { parentSessionId })
+        } catch (error) {
+          await options.log?.("Remote desktop notification failed without affecting worker-result delivery", {
+            parentSessionId, error: error instanceof Error ? error.message : String(error),
+          })
+        }
+      }
       for (const worker of pending) await options.workers.markNotified(worker.id)
       await options.log?.("Delivered completed delegated work to its parent session", {
         parentSessionId, workerIds: pending.map(worker => worker.id),
