@@ -12,6 +12,8 @@ import { watchModelSlots } from "./contexts/model-capacity/infrastructure/watch-
 import { createModelCapacity } from "./contexts/model-capacity/application/create-model-capacity.ts"
 import { createPoolStatusTool } from "./contexts/model-capacity/infrastructure/opencode/pool-status-tool.ts"
 import { createOpenCodePermissionPolicy } from "./contexts/permission-policy/infrastructure/opencode/open-code-permission-policy.ts"
+import { YKB_AGENT_NAME, createYkbAgentDefinition } from "./contexts/autonomous-agent/infrastructure/opencode/ykb-agent.ts"
+import { REVIEW_AGENT_NAME, createReviewAgentDefinition } from "./contexts/review/infrastructure/opencode/review-agent.ts"
 import { assistantUsage } from "./contexts/model-capacity/domain/paid-reserve.ts"
 import { createWorkerFailureRecorder } from "./contexts/model-capacity/infrastructure/opencode/worker-failure-recorder.ts"
 import { FileDispatchRepository } from "./contexts/dispatch/infrastructure/file-dispatch-repository.ts"
@@ -243,14 +245,21 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
       const mutable = config as unknown as Record<string, unknown> & { agent?: Record<string, unknown> }
       permissionPolicy.applyConfig(mutable)
       mutable.agent ??= {}
+      for (const [name, definition] of [
+        [YKB_AGENT_NAME, createYkbAgentDefinition()],
+        [REVIEW_AGENT_NAME, createReviewAgentDefinition()],
+      ] as const) {
+        if (mutable.agent[name] === undefined) mutable.agent[name] = definition
+        else await log("Agent name is already defined by the project; preserving the existing definition.", { agent: name })
+      }
       if (mutable.agent[cartographerAgentName]) {
         await log("Cartographer agent name is already defined by the project; preserving that definition and disabling LaCode Cartographer automation.", {
           agent: cartographerAgentName,
         })
-        return
+      } else {
+        mutable.agent[cartographerAgentName] = createCartographerAgentDefinition()
+        cartographerAgentReady = true
       }
-      mutable.agent[cartographerAgentName] = createCartographerAgentDefinition()
-      cartographerAgentReady = true
     },
     tool: { lacode_dispatch: dispatchTool, lacode_context: contextTool, lacode_worker_control: workerControlTool, lacode_status: workerStatusTool, lacode_pool_status: poolStatusTool },
     "permission.ask": permissionPolicy.onPermissionAsk,
