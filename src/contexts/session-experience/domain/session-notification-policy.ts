@@ -4,6 +4,8 @@ export type SessionNotificationDecision = {
   title: string
   message: string
   urgency: "low" | "normal" | "critical"
+  requestIDs?: string[]
+  sessionID?: string
 }
 
 export type SessionNotificationInput = {
@@ -12,6 +14,8 @@ export type SessionNotificationInput = {
   detail?: string
   permission?: string
   yoloEnabled?: boolean
+  requestIDs?: string[]
+  sessionID?: string
 }
 
 const YOLO_SAFE_PERMISSIONS = new Set([
@@ -48,7 +52,7 @@ export function decideSessionNotification(input: SessionNotificationInput): Sess
     case "nested-question":
       return { title: "Nested question auto-rejected", message: input.detail || "A nested agent question was auto-rejected so its parent can continue", urgency: "low" }
     case "permission":
-      return { title: "Permission needed", message: input.detail || "An agent is waiting for permission", urgency: "normal" }
+      return { title: "Permission needed", message: input.detail || "An agent is waiting for permission", urgency: "normal", requestIDs: input.requestIDs, sessionID: input.sessionID }
     case "error":
       return { title: "Agent failed", message: input.detail || "An OpenCode task failed", urgency: "critical" }
   }
