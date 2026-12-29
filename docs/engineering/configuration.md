@@ -130,7 +130,7 @@ OC_TUNNEL_PORT=10022
 
 Set `OC_LOCAL_HOST` when the desktop is directly reachable. Otherwise omit it and establish the SSH reverse-forward on `OC_TUNNEL_PORT` (default 10022); LaCode connects to `desktop-user@localhost`.
 
-On the desktop, install the `lacode-remote-receiver` executable as an SSH forced command in the dedicated key's `authorized_keys` entry. Keep OpenSSH's `restrict` option enabled. The forced command must invoke the receiver executable, not a shell wrapper that evaluates `SSH_ORIGINAL_COMMAND`. The receiver accepts only the fixed `clipboard-image` verb or a validated base64url notification payload; it never evaluates remote command text.
+The remote host must already trust the desktop host key in its `known_hosts` file; LaCode uses strict host-key checking. On the desktop, install the `lacode-remote-receiver` executable as an SSH forced command in the dedicated key's `authorized_keys` entry. Keep OpenSSH's `restrict` option enabled. The forced command must invoke the receiver executable, not a shell wrapper that evaluates `SSH_ORIGINAL_COMMAND`. The receiver accepts only the fixed `clipboard-image` verb or a validated base64url notification payload; it never evaluates remote command text.
 
 Clipboard reads on the desktop are disabled by default. To opt in, add this to the desktop's `~/.config/opencode/receive.env`:
 
