@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { mkdir, open, readdir, stat, unlink } from "node:fs/promises"
+import { mkdir, open, readFile, readdir, stat, unlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import type { NotificationClaimStore } from "../application/ports.ts"
 
@@ -75,7 +75,31 @@ export class FileNotificationClaimStore implements NotificationClaimStore {
   }
 
   async claimCompletion(sessionID: string): Promise<boolean> {
-    return this.claim(this.completionDirectory, sessionID, Number.POSITIVE_INFINITY)
+    await mkdir(this.completionDirectory, { recursive: true })
+    const path = this.path(this.completionDirectory, sessionID)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const handle = await open(path, "wx", 0o600)
+        try { await handle.writeFile("pending") } finally { await handle.close() }
+        return true
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") return false
+        try {
+          if ((await readFile(path, "utf8")) === "done") return false
+          const info = await stat(path)
+          if (Date.now() - info.mtimeMs <= 30_000) return false
+          await unlink(path)
+        } catch {
+          // Another process may have finalized or released the claim.
+        }
+      }
+    }
+    return false
+  }
+
+  async completeCompletion(sessionID: string): Promise<void> {
+    const path = this.path(this.completionDirectory, sessionID)
+    await writeFile(path, "done", { mode: 0o600 }).catch(() => undefined)
   }
 
   async releaseCompletion(sessionID: string): Promise<void> {
