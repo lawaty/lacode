@@ -9,6 +9,25 @@ commit as the changelog entry it describes.
 
 ## [Unreleased]
 
+## [3.0.0-beta.11] — resilient pool routing, diversity and recovery (2026-12-29)
+
+### Added
+
+- Parallel-spawn routing safety: an in-process promise-chain mutex serializes `snapshot → pick → paid gate → acquire → spawns.set` so concurrent spawns see each other's claims (disabled with `LACODE_POOL_ROUTE_MUTEX=0`), and compare-and-acquire revalidates the chosen slot immediately before claiming (re-picking once, excluding a stale model, and re-running the paid gate if needed).
+- Standby saturation admission: an available primary at its ceiling now counts as trigger-blocked, admitting standby capacity for overflow demand; overflow tie-breaks prefer a less-loaded provider before slot index.
+- Quarantine recovery: quarantine now expires after a bounded TTL (6h; 1h in survival mode), answering probes clear it, quarantined models join the 15m cooldown probe, and `clearQuarantine` removes records/files.
+- Refresh diversity: `enforceDiversity` caps provider weight share (≤30% unless it is the only provider) and ≤3 slots/provider, keeps standbys and paid winners on providers disjoint from primaries, relaxes the score floor by 15 when fewer than four providers are rankable, and expires `# exclude-provider: name until <date>` directives automatically.
+- Survival mode: below 40% usable free slots the plugin emits one transition event, tightens cool-down probing to 5 minutes, shortens quarantine TTL to 1 hour, and prefers provider-diverse overflow.
+- Observability: `pool_status` reports the usable-slot ratio, survival flag, and spawn counters (attempted/routed/no-slot/limit-failovers/cancelled-no-cause); an hourly metrics log line carries the same counters.
+- Paid reserve: every `lastresort` line gets a paid variant (`paid`, `paid2`, …), reservations include estimated context cost (`paidReservationCents`), routing uses fresh in-flight snapshots, and no-routable errors name quarantined slots.
+- Story US-59 and regression coverage for the new routing, selection, quarantine, survival, and paid-reserve behavior.
+
+### Fixed
+
+- Late or keyless abort causes are now attributed: causes are indexed by child session, a real cause arriving after the 1.5s no-cause fallback upgrades the cancelled task part within a bounded 60s window, and consumed cause entries are cleaned up.
+- Pool preflight no longer falls back to a blind pick when a background probe holds `s.probing` or probing returns no outcome; it prefers a TTL-verified slot, then a usable slot not recently benched.
+- README and US-52/US-54 docs now match actual behavior (auto-allowed budget-capped paid tier, multiple paid variants, diversity/directive rules, saturation admission).
+
 ## [3.0.0-beta.10] — fresh-spawn handoff receipts and realistic cooldowns (2026-12-28)
 
 ### Fixed
