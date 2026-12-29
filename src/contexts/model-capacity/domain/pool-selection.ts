@@ -79,13 +79,18 @@ export function selectPrimaryPool(
   const goWeight = Math.max(1, Math.min(4, Math.floor(options.goWeight ?? 4)))
   const otherWeight = Math.max(1, Math.min(2, Math.floor(options.otherWeight ?? 1)))
   const freeWeight = Math.max(1, Math.min(4, Math.floor(options.freeWeight ?? 2)))
-  const providerPolicies: Readonly<Record<string, ProviderPoolPolicy>> = {\n    [goProvider]: { quotaScope: "per-model", maxSlots: 3, maxWeight: 4 },\n    [freeProvider]: { quotaScope: "shared", maxSlots: 1, maxWeight: 4 },\n    ...(options.providerPolicies ?? {}),\n  }
+  const providerPolicies: Readonly<Record<string, ProviderPoolPolicy>> = {
+    [goProvider]: { quotaScope: "per-model", maxSlots: 3, maxWeight: 4 },
+    [freeProvider]: { quotaScope: "shared", maxSlots: 1, maxWeight: 4 },
+    ...(options.providerPolicies ?? {}),
+  }
   const eligible = eligibleCandidates(candidates, options)
   const go = eligible.filter(item => providerOf(item.model) === goProvider)
   const free = eligible.filter(item => providerOf(item.model) === freeProvider)
   const others = eligible.filter(item => providerOf(item.model) !== goProvider && providerOf(item.model) !== freeProvider)
 
-  const selected: Array<{ candidate: PoolCandidate; weight: number; bucket?: string }> = []\n  const primaryLimit = Math.max(0, poolSize - (free.length ? 1 : 0))
+  const selected: Array<{ candidate: PoolCandidate; weight: number; bucket?: string }> = []
+  const primaryLimit = Math.max(0, poolSize - (free.length ? 1 : 0))
   const selectedModels = new Set<string>()
   const usedDomains = new Set<string>()
   const providerCounts = new Map<string, number>()
@@ -145,7 +150,7 @@ export function selectPrimaryPool(
     if (providerPolicy?.quotaScope !== "per-model") continue
     const maxSlots = Math.max(1, providerPolicy.maxSlots ?? 2)
     for (const candidate of byProvider.get(provider)!.slice(1)) {
-      if (selected.length >= poolSize || otherCapacity >= (options.otherParallelTarget ?? 8)) break
+      if (selected.length >= primaryLimit || otherCapacity >= (options.otherParallelTarget ?? 8)) break
       if ((providerCounts.get(provider) ?? 0) >= maxSlots) break
       const domain = quotaDomain(candidate, providerPolicy)
       const weight = Math.min(otherWeight, providerPolicy.maxWeight ?? otherWeight)
