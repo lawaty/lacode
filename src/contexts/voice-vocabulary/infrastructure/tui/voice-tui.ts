@@ -161,7 +161,6 @@ export function createVoiceTuiContribution(api: TuiPluginApi, options: VoiceTuiO
 
   const dictate = async () => {
     if (busy) return
-    if (options.dictateKey === "") return
     if (recording) return finishRecording()
     startRecording("dictate")
   }
