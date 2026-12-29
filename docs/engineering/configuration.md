@@ -160,6 +160,7 @@ The voice TUI adapter is published as the `@lawaty/lacode/tui` entry point. Enab
       "answerKey": "<leader>a",
       "pauseKey": "alt+p",
       "answers": true,
+      "useDaemon": false,
       "maxSeconds": 120,
       "sidebar": { "sections": [{ "id": "context" }, { "id": "pool-slots" }, { "id": "review-steps" }] }
     }]
@@ -167,7 +168,7 @@ The voice TUI adapter is published as the `@lawaty/lacode/tui` entry point. Enab
 }
 ```
 
-The native sidebar includes Context, MCP, LSP, Todo, Modified files, Review steps, Files under review, and Pool slots sections. Pool slots refresh from the shared capacity state every two seconds and show active/maximum parallel sessions, availability, and cooldown countdowns. The deferred timeline section is not registered. The TUI also provides voice dictation and voice answers for one pending permission/question at a time; use the keyboard when multiple requests are pending. The voice service reads `GROQ_KEY` or `~/.config/lacode/voice.json`. The `lacode-voice` CLI supports `start`, `status`, `doctor`, and Vosk model download commands. Vosk and Picovoice wake-word engines are optional dependencies; manual TUI dictation uses the configured microphone capture backend and Groq transcription.
+The native sidebar includes Context, MCP, LSP, Todo, Modified files, Review steps, Files under review, and Pool slots sections. Pool slots refresh from the shared capacity state every two seconds and show active/maximum parallel sessions, availability, and cooldown countdowns. The deferred timeline section is not registered. The TUI also provides voice dictation and voice answers for one pending permission/question at a time; use the keyboard when multiple requests are pending. The voice service reads `GROQ_KEY` or `~/.config/lacode/voice.json`. The `lacode-voice` CLI supports `start`, `status`, `doctor`, and Vosk model download commands. Set `useDaemon: true` when you want the TUI to connect to that daemon (default port 8765); otherwise the TUI records directly. Vosk and Picovoice wake-word engines are optional dependencies; manual TUI dictation uses the configured microphone capture backend and Groq transcription.
 
 When the project contains `.lacode/context/vocab.md`, dictation supplies its bounded vocabulary terms as transcription guidance. Vocabulary is optional and a vocabulary read failure never discards a transcript.
 
