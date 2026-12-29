@@ -34,6 +34,7 @@ type PendingRequest =
   | { kind: "permission"; request: PermissionRequest }
 
 function unwrapList<T>(result: unknown): T[] {
+  if (Array.isArray(result)) return result as T[]
   const value = result as { error?: unknown; data?: unknown }
   if (value?.error) throw value.error
   return Array.isArray(value?.data) ? value.data as T[] : []
