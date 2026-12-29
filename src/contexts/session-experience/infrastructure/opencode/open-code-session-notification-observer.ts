@@ -70,6 +70,12 @@ export function createOpenCodeSessionNotificationObserver(options: {
     if (info?.title) rememberTitle(sessionID, info.title)
     return isInternalSessionTitle(info?.title)
   }
+  const isNestedSession = async (sessionID: string): Promise<boolean> => {
+    const asking = await sessionInfo(sessionID)
+    if (!asking?.parentID) return false
+    const parent = await sessionInfo(asking.parentID)
+    return Boolean(parent?.parentID)
+  }
   const clearSession = (sessionID: string) => {
     active.delete(sessionID)
     observed.delete(sessionID)
@@ -134,6 +140,17 @@ export function createOpenCodeSessionNotificationObserver(options: {
         const sessionID = typeof properties.sessionID === "string" ? properties.sessionID : ""
         if (!sessionID || await isInternalSession(sessionID)) return
         const requestID = typeof properties.id === "string" ? properties.id : "anonymous"
+        if (requestID !== "anonymous" && await isNestedSession(sessionID)) {
+          const questionClient = options.client as unknown as { question?: { reject?: (input: { requestID: string }) => Promise<{ error?: unknown }> } }
+          const rejected = await questionClient.question?.reject?.({ requestID })
+          if (rejected && !rejected.error) {
+            await options.notifications.notify({
+              kind: "nested-question",
+              detail: "A nested sub-agent question was automatically rejected so its parent can continue.",
+            })
+            return
+          }
+        }
         const key = sessionID + ":" + requestID
         if (notifiedQuestions.has(key)) return
         const claimed = await options.claims.claimOnce("question:" + key)
