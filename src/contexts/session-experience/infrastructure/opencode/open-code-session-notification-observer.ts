@@ -63,6 +63,13 @@ export function createOpenCodeSessionNotificationObserver(options: {
     if (result.error) throw result.error
     return result.data as SessionInfo
   }
+  const isInternalSession = async (sessionID: string): Promise<boolean> => {
+    const cached = titles.get(sessionID)
+    if (cached) return isInternalSessionTitle(cached)
+    const info = await sessionInfo(sessionID)
+    if (info?.title) rememberTitle(sessionID, info.title)
+    return isInternalSessionTitle(info?.title)
+  }
   const clearSession = (sessionID: string) => {
     active.delete(sessionID)
     observed.delete(sessionID)
@@ -125,7 +132,7 @@ export function createOpenCodeSessionNotificationObserver(options: {
 
       if (event.type === "question.asked") {
         const sessionID = typeof properties.sessionID === "string" ? properties.sessionID : ""
-        if (!sessionID) return
+        if (!sessionID || await isInternalSession(sessionID)) return
         const requestID = typeof properties.id === "string" ? properties.id : "anonymous"
         const key = sessionID + ":" + requestID
         if (notifiedQuestions.has(key)) return
@@ -157,7 +164,7 @@ export function createOpenCodeSessionNotificationObserver(options: {
       if (event.type === "permission.asked") {
         const sessionID = typeof properties.sessionID === "string" ? properties.sessionID : ""
         const permission = typeof properties.permission === "string" ? properties.permission : "permission"
-        if (!sessionID) return
+        if (!sessionID || await isInternalSession(sessionID)) return
         if (options.isYoloEnabled() && options.isYoloPermission(permission)) return
         const requestID = typeof properties.id === "string" ? properties.id : "anonymous"
         const set = requestSet(permissions, sessionID, MAX_TRACKED)
