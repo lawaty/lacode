@@ -26,6 +26,7 @@ export function parseProjectVocabulary(text: string, maxTerms = 40): ProjectVoca
   const terms: string[] = []
   const seen = new Set<string>()
   const cap = Number.isFinite(maxTerms) ? Math.max(0, Math.floor(maxTerms)) : 0
+  if (cap === 0) return { terms }
   for (const line of text.split(/\r?\n/)) {
     const match = line.match(/^\s*-\s+(.+?)\s*$/)
     if (!match) continue
