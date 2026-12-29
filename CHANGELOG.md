@@ -29,4 +29,4 @@ LaCode 4 is a documented greenfield rebuild. The previous implementation remains
 
 ### Still required migration work
 
-The richer native sidebar/pool monitor and remaining legacy shortcuts and TUI workflows are still required. Timeline is deferred.
+The native sidebar and live pool monitor are restored. Remaining work is focused on the last legacy shortcut conveniences and complete voice vocabulary refinement. Timeline is deferred.
