@@ -32,7 +32,7 @@ Pool scoring measures availability, quota, limits, latency, and operational reli
 
 ## D-008 — Lifecycle authority is separate from experience projections
 
-Worker state and claims are authoritative. Timeline and notifications are projections.
+Worker state and claims are authoritative. Status and notifications are projections; historical timeline UI is deferred.
 
 ## D-009 — Preserve Cartographer outcomes, redesign internals
 
@@ -70,8 +70,6 @@ Thresholds and exemptions remain test-driven policy, not hard-coded assumptions 
 
 Every failure/abort path, including resumed sessions and no-claim paths, must preserve actual worker, actual model, and normalized cause. Unknown is used only when evidence is genuinely unavailable.
 
-**Rationale:** A breaker cannot detect identical failures if the system records them as unrelated or unknown. A routed model must not be confused with the model that actually executed the resumed session.
-
 ## D-015 — Repeated identical failure blocks unchanged retry
 
 Permit one retry where policy allows; if the same target/model/cause fingerprint fails again consecutively, block another unchanged retry/resume and return an actionable reason. Different causes/models/targets do not trip this specific breaker.
@@ -89,3 +87,11 @@ Do not reintroduce the old `pool_recheck` tool. Cooldown release requires fresh 
 ## D-018 — Claims and accounting cover every execution path
 
 Pinned/root execution and cancelled/aborted workers must not escape Worker Lifecycle attribution or stop reconciliation merely because they bypass ordinary pool hooks or happy-path after-hooks. Model Capacity claims apply only to LaCode-routed workers; externally pinned/root sessions are observed for recurrence and failure evidence without being silently admitted to the pool.
+
+## D-019 — Preserve daily-use capabilities, defer timeline
+
+YKB, YOLO permissions, Review Mode, remote SSH awareness, transcription/vocabulary, clipboard forwarding, shortcuts, and TUI/sidebar remain required product capabilities. They are redesigned as feature-owned bounded contexts and adapters, not omitted from the greenfield rewrite. Timeline is the only explicitly deferred capability in this scope.
+
+## D-020 — Pool status is a stable read model, presentation is replaceable
+
+Model Capacity exposes a live, read-only status snapshot/stream with per-slot state, active/max parallel sessions, cooldown expiry and remaining time, role/order, and concise unavailability reason. A native OpenCode sidebar and CLI/TUI htop-style table are candidate presentations. Both consume the same application read model; neither owns or mutates pool state. Select the first presentation after verifying supported OpenCode extension surfaces.
