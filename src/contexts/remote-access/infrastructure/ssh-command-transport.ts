@@ -31,7 +31,7 @@ export class SshCommandTransport implements RemoteCommandTransport {
         ...(!endpoint.host ? ["-p", String(endpoint.port)] : []),
         target,
         "--",
-        command,
+        remoteCommand,
       ]
       const child = spawn("ssh", args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
       const stdout: Buffer[] = []
