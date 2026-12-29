@@ -1,13 +1,13 @@
 import { spawn } from "node:child_process"
-import type { RemoteCommandTransport, RemoteCommandResult } from "../application/ports.ts"
+import type { RemoteCommand, RemoteCommandTransport, RemoteCommandResult } from "../application/ports.ts"
 import type { RemoteEndpoint } from "../domain/remote-endpoint.ts"
 
 export class SshCommandTransport implements RemoteCommandTransport {
-  execute(endpoint: RemoteEndpoint, command: string, options: { timeoutMs?: number; maxOutputBytes?: number } = {}): Promise<RemoteCommandResult> {
+  execute(endpoint: RemoteEndpoint, command: RemoteCommand, options: { timeoutMs?: number; maxOutputBytes?: number } = {}): Promise<RemoteCommandResult> {
     return new Promise(resolve => {
       const timeoutMs = options.timeoutMs ?? endpoint.connectTimeoutMs
       const maxOutputBytes = options.maxOutputBytes ?? 1024 * 1024
-      const target = endpoint.host ? `${endpoint.user}@${endpoint.host}` : `${endpoint.user}@localhost`
+      if (!/^[A-Za-z0-9._-]+$/.test(endpoint.user) || endpoint.user.startsWith("-")) {\n        resolve({ ok: false, stdout: Buffer.alloc(0), stderr: "invalid remote user", timedOut: false })\n        return\n      }\n      if (endpoint.host && !/^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\\[[0-9A-Fa-f:]+\\])$/.test(endpoint.host)) {\n        resolve({ ok: false, stdout: Buffer.alloc(0), stderr: "invalid remote host", timedOut: false })\n        return\n      }\n      if (!Number.isInteger(endpoint.port) || endpoint.port < 1 || endpoint.port > 65535) {\n        resolve({ ok: false, stdout: Buffer.alloc(0), stderr: "invalid remote port", timedOut: false })\n        return\n      }\n      const target = endpoint.host ? `${endpoint.user}@${endpoint.host}` : `${endpoint.user}@localhost`
       const args = [
         "-T",
         "-o", "BatchMode=yes",
