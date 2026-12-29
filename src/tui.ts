@@ -24,15 +24,20 @@ const tui: TuiPlugin = async (api, options) => {
   await mountSidebar(api, settings, poolStatusReader)
   if (settings.enabled === false) return
 
-  const contributions = [
+  const sessionExperience = createSessionExperienceTuiContribution(api, { pauseKey: settings.pauseKey })
+  const baseContributions = [
     createPermissionTuiContribution(api),
-    createSessionExperienceTuiContribution(api, { pauseKey: settings.pauseKey }),
     ...((settings.dictation !== false || settings.answers !== false) ? [createVoiceTuiContribution(api, settings)] : []),
   ]
   api.keymap.registerLayer({
     mode: "base",
-    commands: contributions.flatMap(item => item.commands),
-    bindings: contributions.flatMap(item => item.bindings),
+    commands: baseContributions.flatMap(item => item.commands),
+    bindings: baseContributions.flatMap(item => item.bindings),
+  } as never)
+  // Pause remains available in every TUI mode, including while viewing a child session.
+  api.keymap.registerLayer({
+    commands: sessionExperience.commands,
+    bindings: sessionExperience.bindings,
   } as never)
 }
 
