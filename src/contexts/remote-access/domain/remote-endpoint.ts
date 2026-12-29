@@ -20,7 +20,7 @@ export function resolveRemoteEndpoint(env: NodeJS.ProcessEnv): RemoteEndpoint | 
     user,
     host,
     port: Number.isFinite(portValue) && portValue > 0 ? Math.floor(portValue) : 10022,
-    identityFile: env.OC_NOTIFY_KEY?.trim() || `${env.HOME || "~"}/.ssh/lacode_notify`,
+    identityFile: pick("OC_NOTIFY_KEY")?.trim() || `${env.HOME || "~"}/.ssh/lacode_notify`,
     connectTimeoutMs: Number.isFinite(timeoutValue) && timeoutValue > 0 ? timeoutValue : 5000,
   }
 }
