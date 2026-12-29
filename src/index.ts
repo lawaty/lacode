@@ -11,6 +11,7 @@ import { createOpenCodeModelAvailabilityLoader } from "./contexts/model-capacity
 import { watchModelSlots } from "./contexts/model-capacity/infrastructure/watch-model-slots.ts"
 import { createModelCapacity } from "./contexts/model-capacity/application/create-model-capacity.ts"
 import { createPoolStatusTool } from "./contexts/model-capacity/infrastructure/opencode/pool-status-tool.ts"
+import { createOpenCodePermissionPolicy } from "./contexts/permission-policy/infrastructure/opencode/open-code-permission-policy.ts"
 import { assistantUsage } from "./contexts/model-capacity/domain/paid-reserve.ts"
 import { createWorkerFailureRecorder } from "./contexts/model-capacity/infrastructure/opencode/worker-failure-recorder.ts"
 import { FileDispatchRepository } from "./contexts/dispatch/infrastructure/file-dispatch-repository.ts"
@@ -36,8 +37,10 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     paidReserve?: unknown
     watchdog?: Partial<typeof DEFAULT_WATCHDOG_POLICY>
     cartographer?: { enabled?: boolean }
+    permissionPolicy?: { yolo?: boolean }
     sessionExperience?: { notifications?: boolean; includeWorkerOutput?: boolean; maxOutputCharacters?: number }
   }
+  const permissionPolicy = createOpenCodePermissionPolicy(settings.permissionPolicy?.yolo === true)
   const paths = await client.path.get({ query: { directory } })
   if (paths.error) throw paths.error
 
@@ -237,7 +240,8 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
 
   return {
     config: async config => {
-      const mutable = config as unknown as { agent?: Record<string, unknown> }
+      const mutable = config as unknown as Record<string, unknown> & { agent?: Record<string, unknown> }
+      permissionPolicy.applyConfig(mutable)
       mutable.agent ??= {}
       if (mutable.agent[cartographerAgentName]) {
         await log("Cartographer agent name is already defined by the project; preserving that definition and disabling LaCode Cartographer automation.", {
@@ -249,6 +253,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
       cartographerAgentReady = true
     },
     tool: { lacode_dispatch: dispatchTool, lacode_context: contextTool, lacode_worker_control: workerControlTool, lacode_status: workerStatusTool, lacode_pool_status: poolStatusTool },
+    "permission.ask": permissionPolicy.onPermissionAsk,
     event: async ({ event }) => {
       try {
         await observer.onEvent(event)
