@@ -1,6 +1,5 @@
-// Derive a small, bounded vocabulary of project + tech-stack terms for Hex
-// dictation. Pure helper: it lives in src/lib/ and exports no plugin. All I/O
-// goes through an injected readFile seam so tests never touch the real disk.
+// Derive a bounded project and technology vocabulary for LaCode voice input.
+// All filesystem access is injectable so the derivation remains testable.
 
 import { readFile } from "node:fs/promises"
 import { existsSync } from "node:fs"
