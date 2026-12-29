@@ -48,7 +48,7 @@ test("questions and batched permission prompts notify, but YOLO-safe permissions
       delivery: { send: async input => { sent.push(input); return true } },
     })
     const observer = createOpenCodeSessionNotificationObserver({
-      client: { session: { get: async ({ path }) => ({ data: { id: path.id, title: "Child", parentID: "root" } }) } },
+      client: { session: { get: async ({ path }) => ({ data: path.id === "child" ? { id: "child", title: "Child", parentID: "root" } : { id: path.id, title: "Root" } }) } },
       directory: root,
       notifications: service,
       isYoloEnabled: () => true,
