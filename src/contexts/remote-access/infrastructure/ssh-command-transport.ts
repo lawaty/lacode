@@ -11,7 +11,7 @@ export class SshCommandTransport implements RemoteCommandTransport {
         resolve({ ok: false, stdout: Buffer.alloc(0), stderr: "invalid remote user", timedOut: false })
         return
       }
-      if (endpoint.host && !/^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\\[[0-9A-Fa-f:]+\\])$/.test(endpoint.host)) {
+      if (endpoint.host && !/^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(endpoint.host)) {
         resolve({ ok: false, stdout: Buffer.alloc(0), stderr: "invalid remote host", timedOut: false })
         return
       }
