@@ -1,6 +1,4 @@
 import { tool } from "@opencode-ai/plugin"
-import type { ReturnType } from "typescript"
-
 type CapacityStatus = {
   status: () => Promise<{
     observedAt: number
