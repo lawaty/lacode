@@ -28,6 +28,7 @@ import { createDispatchCoordinator } from "./contexts/dispatch/application/creat
 import { createWorkerNotificationService } from "./contexts/session-experience/application/create-worker-notification-service.ts"
 import { createSessionNotificationService } from "./contexts/session-experience/application/create-session-notification-service.ts"
 import { createOpenCodeSessionNotificationObserver } from "./contexts/session-experience/infrastructure/opencode/open-code-session-notification-observer.ts"
+import { FileNotificationClaimStore } from "./contexts/session-experience/infrastructure/file-notification-claim-store.ts"
 import { OpenCodeNotificationRuntime } from "./contexts/session-experience/infrastructure/opencode/open-code-notification-runtime.ts"
 import { createWorkerControlTool } from "./contexts/session-experience/infrastructure/opencode/worker-control-tool.ts"
 import { createWorkerStatusTool } from "./contexts/session-experience/infrastructure/opencode/worker-status-tool.ts"
@@ -80,6 +81,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
   const sessionNotificationService = desktopNotification
     ? createSessionNotificationService({ delivery: desktopNotification, log })
     : undefined
+  const notificationClaims = new FileNotificationClaimStore(paths.data.state)
   const sessionNotificationObserver = sessionNotificationService && settings.sessionExperience?.notifications !== false
     ? createOpenCodeSessionNotificationObserver({
         client,
@@ -87,6 +89,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
         notifications: sessionNotificationService,
         isYoloEnabled: permissionPolicy.isEnabled,
         isYoloPermission: permissionPolicy.isYoloPermission,
+        claims: notificationClaims,
         log,
       })
     : undefined
