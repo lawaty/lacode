@@ -34,7 +34,6 @@ export function createOpenCodePermissionPolicy(enabled: boolean, client?: Client
         const result = await client.postSessionIdPermissionsPermissionId({
           path: { id: sessionID, permissionID: requestID },
           body: { response: "once" },
-          query: directory ? { directory } : undefined,
         })
         if (result.error) {
           await client.app.log({
