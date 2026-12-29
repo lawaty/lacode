@@ -125,7 +125,14 @@ export function createOpenCodeSessionNotificationObserver(options: {
 
       if (event.type === "message.updated") {
         const info = properties.info as { sessionID?: string; role?: string } | undefined
-        if (info?.sessionID) remember(observed, info.sessionID)
+        if (info?.sessionID) {
+          remember(observed, info.sessionID)
+          if (info.role === "user") {
+            remember(active, info.sessionID)
+            terminalNotified.delete(info.sessionID)
+            await options.claims.releaseCompletion(info.sessionID)
+          }
+        }
         return
       }
 
