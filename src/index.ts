@@ -188,8 +188,10 @@ const LaCode = (async (input: PluginInput, options?: PluginOptions) => {
   // Resolve the slot table once here so the injected agent set carries exactly the
   // variants the pool will route to. The pool re-binds against the live table and
   // creates any variant added by a later reload.
-  const agentSet = buildAgentSet(resolveModels({ models: opts.models, modelsFile: opts.modelsFile, notifyProviders: opts.notifyProviders }).slots.length, {
+  const resolvedSlots = resolveModels({ models: opts.models, modelsFile: opts.modelsFile, notifyProviders: opts.notifyProviders }).slots
+  const agentSet = buildAgentSet(resolvedSlots.length, {
     paidReserve: true,
+    paidSlotCount: resolvedSlots.filter((slot) => slot.lastResort).length,
   })
   const pool = (await settled("agent-pool", () => agentPoolHooks(input, options))) ?? inertHooks
   const autoupdate = opts.contextAutoUpdate === false

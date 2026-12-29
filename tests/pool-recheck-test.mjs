@@ -1028,6 +1028,25 @@ const cooling = (id, dir, models, ms, reason = "quota") => {
   await hooks.dispose?.()
 }
 
+// --- an answering probe clears a trigger-2 quarantine -------------------------
+{
+  const dir = scratch()
+  const model = SLOT_MODELS[0]
+  const { provider, id: modelID } = pool.splitModel(model)
+  const s = cooling("probe-quarantine", dir, [model], 10 * 60 * 1000)
+  pool.writeQuarantine(s, model, { at: Date.now(), strikes: 4, reason: "rate-limited" })
+  const qFile = join(dir, pool.quarantineFile(model))
+  assert(existsSync(qFile), "seed quarantine file must exist")
+  assert(pool.isAvailable(s, model, new Map()) === false, "a quarantined model must be unavailable before the probe")
+
+  const stub = stubClient({ [model]: async () => ({ role: "assistant", providerID: provider, modelID }) })
+  const report = await probe.probeCooling(stub, { state: s, directory: "/tmp", models: [model] })
+  assert(report.cleared.includes(model), `a quarantined model that answers must be cleared, got ${JSON.stringify(report)}`)
+  assert(existsSync(qFile) === false, "the probe answer must delete the quarantine file")
+  assert(pool.readQuarantine(s).has(model) === false, "the quarantine must be gone after the probe answer")
+  assert(pool.isAvailable(s, model, new Map()) === true, "the model must be routable again after the probe answer")
+}
+
 for (const dir of made) rmSync(dir, { recursive: true, force: true })
 globalThis.fetch = realFetch
 if (failures === 0) console.log("\nALL POOL RECHECK CHECKS PASSED")

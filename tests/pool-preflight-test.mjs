@@ -438,6 +438,157 @@ const spawn = async (hooks, callID, sessionID = "parent") => {
   assert(record.reason === "daily-quota", `the cooldown must record the real reason, got ${record.reason}`)
 }
 
+// 14. Compare-and-acquire: a slot that gets benched/cooled during preflight/probe
+//     await must NOT be acquired. Re-pick once to an alternative.
+{
+  const dir = scratch()
+  const { hooks, state } = await make({
+    dir,
+    models: ["opencode/alpha", "opencode/beta"],
+    answers: {
+      // Alpha refuses during probe => preflight benches/cools it; routing must not acquire it.
+      "opencode/alpha": refused(),
+      "opencode/beta": answered(),
+    },
+  })
+
+  const routed = await spawn(hooks, "ca-cool")
+  assert(typeof routed === "string" && routed.startsWith("explore"), `cooled slot must not be acquired; expected explore variant, got ${routed}`)
+  const snap = pool.snapshot(state)
+  const alpha = snap.counts.get(state.slots[0].index) ?? 0
+  const beta = snap.counts.get(state.slots[1].index) ?? 0
+  assert(alpha === 0, `cooled/benched alpha (slot 1) must have no claim, got ${alpha}`)
+  assert(beta === 1, `beta (slot 2) must hold the claim, got ${beta}`)
+}
+
+// 15. Compare-and-acquire: stale cooled slot with no alternative fails cleanly
+//     (NoRoutableSlotError), not an acquire on the benched slot.
+{
+  const dir = scratch()
+  const { hooks, state } = await make({
+    dir,
+    models: ["opencode/alpha"],
+    answers: { "opencode/alpha": refused() },
+  })
+
+  let error
+  try {
+    await spawn(hooks, "ca-cool-noalt")
+  } catch (caught) {
+    error = caught
+  }
+  assert(error instanceof Error, "stale slot with no alternative must fail the spawn")
+  assert(/no slots to route to/i.test(String(error?.message)), `must fail with no-routable-slot, got ${error?.message}`)
+  const counts = state.slots.map((slot) => pool.snapshot(state).counts.get(slot.index) ?? 0)
+  assert(counts[0] === 0, `cooled only slot must not be acquired, got ${counts[0]}`)
+}
+
+// 16. Compare-and-acquire: over-ceiling race during preflight/probe await must
+//     NOT acquire the stale slot; re-pick once to an alternative.
+{
+  const dir = scratch()
+  const models = ["opencode/alpha", "opencode/beta"]
+  let inflated = false
+  let state
+  const { hooks, state: s } = await make({
+    dir,
+    models,
+    answers: {
+      "opencode/alpha": async () => {
+        if (!inflated) {
+          inflated = true
+          // Simulate a concurrent claim landing on alpha during probe await.
+          pool.acquire(state, "explore", state.slots[0], "other-parent", "other-call", undefined)
+        }
+        return answered()
+      },
+      "opencode/beta": answered(),
+    },
+  })
+  state = s
+
+  const routed = await spawn(hooks, "ca-ceil")
+  assert(typeof routed === "string" && routed.startsWith("explore"), `over-ceiling stale slot must not be acquired; expected explore variant, got ${routed}`)
+  const snap = pool.snapshot(state)
+  const alpha = snap.counts.get(state.slots[0].index) ?? 0
+  const beta = snap.counts.get(state.slots[1].index) ?? 0
+  assert(alpha === 1, `alpha must keep only the pre-existing claim (not double-acquired), got ${alpha}`)
+  assert(beta === 1, `beta must receive the routed claim, got ${beta}`)
+}
+
+// 17. Background probe holds s.probing: concurrent spawn must not blindly pick a
+//     recently benched/cooling slot when another usable slot exists.
+{
+  const dir = scratch()
+  const models = ["opencode/alpha", "opencode/beta"]
+  const { hooks, state } = await make({
+    dir,
+    models,
+    answers: { "opencode/alpha": answered(), "opencode/beta": answered() },
+  })
+
+  // Simulate a recent bench/failure record on alpha (not actively cooling now, but
+  // recently benched) while a background probe is in flight. Persist to disk so
+  // snapshot()/readLimits() keeps it as recent strike memory (lapsed but within decay).
+  const now = Date.now()
+  writeFileSync(
+    join(dir, "limit.opencode__alpha.json"),
+    JSON.stringify({ model: "opencode/alpha", until: now - 1000, strikes: 1, reason: "rate-limit", last: now, cause: "quota" }),
+  )
+  pool.readLimits(state)
+  state.probing = true
+  try {
+    const routed = await spawn(hooks, "probing-1")
+    assert(typeof routed === "string" && routed.startsWith("explore"), `expected a routed variant, got ${routed}`)
+    const snap = pool.snapshot(state)
+    const alpha = snap.counts.get(state.slots[0].index) ?? 0
+    const beta = snap.counts.get(state.slots[1].index) ?? 0
+    assert(alpha === 0, `recently benched alpha must not be picked while probing, got alpha claims=${alpha}`)
+    assert(beta === 1, `clean beta must be picked while probing, got beta claims=${beta}`)
+  } finally {
+    state.probing = false
+  }
+}
+
+// 18. probeFirst returns [] (probe could not run, e.g. probing lock) -> pickWorkingSlot
+//     must prefer a non-recently-benched trustworthy slot, not an unchecked arbitrary pick.
+{
+  const dir = scratch()
+  const s = pool.state({ id: `probe-empty-${process.pid}-${Math.random()}`, dir })
+  pool.init(s, () => {})
+  // Two usable slots; alpha has recent strike memory (recently benched), beta is clean.
+  s.slots = [
+    { index: 1, model: "opencode/alpha", weight: 1 },
+    { index: 2, model: "opencode/beta", weight: 1 },
+  ]
+  // Persist a lapsed-but-recent strike so snapshot()/readLimits() keeps it as recent memory.
+  const now = Date.now()
+  writeFileSync(
+    join(dir, "limit.opencode__alpha.json"),
+    JSON.stringify({ model: "opencode/alpha", until: now - 1000, strikes: 2, reason: "rate-limit", last: now, cause: "quota" }),
+  )
+  pool.readLimits(s)
+  // Make probing true so probeFirst returns [] (cannot run).
+  s.probing = true
+  const client = {
+    session: {
+      create: async () => ({ data: { id: "should-not-create" } }),
+      prompt: async () => ({ data: { info: {} } }),
+      abort: async () => ({}),
+      delete: async () => ({}),
+    },
+  }
+  const picked = await probe.pickWorkingSlot(client, {
+    state: s,
+    directory: dir,
+    snapshot: pool.snapshot(s),
+    timeoutMs: 50,
+    budgetMs: 50,
+  })
+  assert(picked?.model === "opencode/beta", `expected clean beta when probeFirst returns [], got ${picked?.model}`)
+  s.probing = false
+}
+
 for (const dir of made) rmSync(dir, { recursive: true, force: true })
 
 if (failures > 0) {

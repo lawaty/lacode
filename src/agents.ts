@@ -1121,7 +1121,10 @@ Report briefly what you changed and where. Do not edit any other file.`,
  * one variant per slot it will route to. src/index.ts passes the resolved count;
  * the default is the built-in table's size, for standalone callers and tests.
  */
-export function buildAgentSet(slotCount: number = FALLBACK_SLOTS.length, options: { paidReserve?: boolean } = {}): Record<string, AgentDef> {
+export function buildAgentSet(
+  slotCount: number = FALLBACK_SLOTS.length,
+  options: { paidReserve?: boolean; paidSlotCount?: number } = {},
+): Record<string, AgentDef> {
   const set: Record<string, AgentDef> = { ...AGENTS }
   for (const base of POOLED_BASES) {
     const def = AGENTS[base]
@@ -1166,7 +1169,9 @@ export function buildAgentSet(slotCount: number = FALLBACK_SLOTS.length, options
     // re-wired reserve never needs a new registry entry. They must exist at
     // startup even when the cap is 0, or enabling later would need a restart.
     if (options.paidReserve) {
-      for (const suffix of ["paid", "paid2"]) {
+      const paidCount = Math.max(2, Math.floor(Number(options.paidSlotCount) || 0))
+      for (let ordinal = 0; ordinal < paidCount; ordinal++) {
+        const suffix = ordinal === 0 ? "paid" : `paid${ordinal + 1}`
         const paid = { ...def, description: `Paid last-resort variant for ${base}. Auto-allowed and capped by paidReserve; used only when no free slot is routable.`, hidden: true, mode: "primary" as const }
         delete paid.model
         set[`${base}-${suffix}`] = paid

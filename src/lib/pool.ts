@@ -229,6 +229,19 @@ export const LONG_COOLDOWN_MS = 60 * 60 * 1000
 export const QUARANTINE_STRIKES = 4
 
 /**
+ * A quarantine is a recovery hint, not a permanent ban. After this long the
+ * record expires even if the 12h refresh has not yet re-probed the model; the
+ * 15m probe also clears it as soon as the model answers.
+ */
+export const QUARANTINE_TTL_MS = 6 * 60 * 60 * 1000
+/** Accelerated quarantine expiry while survival mode is engaged. */
+export const QUARANTINE_SURVIVAL_TTL_MS = 60 * 60 * 1000
+/** Below this usable/active ratio the pool enters survival mode. */
+export const SURVIVAL_USABLE_RATIO = 0.4
+/** Faster cooldown-probe cadence while survival mode is engaged. */
+export const SURVIVAL_PROBE_MS = 5 * 60 * 1000
+
+/**
  * Ceiling on a provider-STATED reset ("retry in 45min"), whatever it claims.
  *
  * A stated window is still trusted over the computed backoff, because it is the
@@ -1141,6 +1154,8 @@ export type State = {
   strikes: Map<string, Strike>
   /** Models quarantined by trigger 2 until the next scheduled refresh. */
   quarantine: Map<string, Quarantine>
+  /** True while pool usability is below the survival threshold (set by the plugin monitor). */
+  survival?: boolean
   /**
    * Per-parent-model set of slot models that failed the stateful replay for that
    * parent (cross-protocol). Not a bench: the slot is fine for other parents, but
@@ -1726,9 +1741,13 @@ export function readLimits(s: State): Map<string, Strike> {
  * refresh script only deletes a file after the model answers a retry probe, so
  * rebuilding here is how a lifted quarantine propagates back into routing.
  */
+const quarantineTtl = (s: State) => (s.survival ? QUARANTINE_SURVIVAL_TTL_MS : QUARANTINE_TTL_MS)
+
 export function readQuarantine(s: State): Map<string, Quarantine> {
   const out = new Map<string, Quarantine>()
   if (!s.dirReady) return out
+  const now = Date.now()
+  const ttl = quarantineTtl(s)
   let entries: string[]
   try {
     entries = readdirSync(s.dir)
@@ -1739,12 +1758,78 @@ export function readQuarantine(s: State): Map<string, Quarantine> {
     if (!entry.startsWith("quarantine.") || !entry.endsWith(".json")) continue
     try {
       const rec = JSON.parse(readFileSync(join(s.dir, entry), "utf8")) as Quarantine
-      if (rec && typeof rec.model === "string" && rec.model.includes("/")) out.set(rec.model, rec)
+      if (!rec || typeof rec.model !== "string" || !rec.model.includes("/")) continue
+      if (typeof rec.at === "number" && now - rec.at >= ttl) {
+        try {
+          unlinkSync(join(s.dir, entry))
+        } catch {
+          /* another process may have removed it already */
+        }
+        s.quarantine?.delete(rec.model)
+        continue
+      }
+      out.set(rec.model, rec)
     } catch {
       /* an unreadable quarantine record is ignored, never fatal */
     }
   }
   return out
+}
+
+/** True while a model's quarantine record is still inside its TTL. */
+export function isQuarantined(s: State, model: string, now = Date.now()): boolean {
+  const rec = s.quarantine?.get(model)
+  if (!rec) return false
+  if (typeof rec.at === "number" && now - rec.at >= quarantineTtl(s)) {
+    s.quarantine?.delete(model)
+    return false
+  }
+  return true
+}
+
+/**
+ * Lift quarantine for the named models (or every model when omitted): remove
+ * the in-memory record and delete the persisted file. Returns the models cleared.
+ */
+export function clearQuarantine(s: State, models?: string[]): string[] {
+  const cleared: string[] = []
+  const wanted = models && models.length > 0 ? new Set(models) : undefined
+  if (wanted) {
+    for (const model of wanted) {
+      if (s.quarantine?.delete(model)) cleared.push(model)
+    }
+  } else if (s.quarantine) {
+    for (const model of [...s.quarantine.keys()]) {
+      s.quarantine.delete(model)
+      cleared.push(model)
+    }
+  }
+  if (!s.dirReady) return cleared
+  let entries: string[]
+  try {
+    entries = readdirSync(s.dir)
+  } catch {
+    return cleared
+  }
+  for (const entry of entries) {
+    if (!entry.startsWith("quarantine.") || !entry.endsWith(".json")) continue
+    const path = join(s.dir, entry)
+    let model: string | undefined
+    try {
+      const rec = JSON.parse(readFileSync(path, "utf8")) as Quarantine
+      if (rec && typeof rec.model === "string") model = rec.model
+    } catch {
+      model = undefined
+    }
+    if (wanted && (model === undefined || !wanted.has(model))) continue
+    try {
+      unlinkSync(path)
+      if (model && !cleared.includes(model)) cleared.push(model)
+    } catch {
+      /* already gone */
+    }
+  }
+  return cleared
 }
 
 /** Persist a quarantine flag. Best effort: routing also keeps it in `s.quarantine`. */
@@ -1786,6 +1871,28 @@ export function normalizePaidCents(value: unknown): number {
 /** Total hourly budget: cents-per-slot × paid slot count. */
 export function paidBudgetCents(perSlotCents: number, paidSlotCount: number): number {
   return Math.max(0, Number(perSlotCents) || 0) * Math.max(0, Math.floor(Number(paidSlotCount) || 0))
+}
+
+/**
+ * Reservation to hold against the paid budget for one spawn. The nominal
+ * per-slot allowance is the floor; a large prompt on a priced slot reserves its
+ * estimated input cost plus a conservative output allowance so a single big
+ * task cannot silently overspend the hourly cap.
+ */
+export function paidReservationCents(
+  perSlotCents: number,
+  slot: { paidInput?: number; paidOutput?: number },
+  neededContext = 0,
+  outputReserveTokens = 16_000,
+): number {
+  const base = Math.max(0, Number(perSlotCents) || 0)
+  const estimate = paidCostCents({
+    inputTokens: Math.max(0, Number(neededContext) || 0),
+    outputTokens: outputReserveTokens,
+    inputPrice: slot.paidInput ?? 0,
+    outputPrice: slot.paidOutput ?? 0,
+  })
+  return Math.max(base, estimate ?? 0)
 }
 
 /**
@@ -2150,9 +2257,9 @@ export function refreshCatalog(s: State, serverUrl?: URL) {
 export function isAvailable(s: State, model: string, cooling: Map<string, Strike>) {
   if (!providerReady(s, model)) return false
   if (cooling.has(model)) return false
-  // A quarantined model is out until the next scheduled refresh clears the flag,
-  // even after its short cooldown expires.
-  if (s.quarantine?.has(model)) return false
+  // A quarantined model is out until the TTL expires, the 15m probe answers,
+  // or the refresh clears the flag — even after its short cooldown expires.
+  if (isQuarantined(s, model)) return false
   const status = s.catalog.get(model)
   return status === undefined || status === "active" || status === "unknown"
 }
@@ -2236,7 +2343,10 @@ export function routingSlots(s: State, snap: Snapshot, now = Date.now()): { usab
   const usablePrimaries = available.filter((slot) => !slot.standby)
   const standbyUsable = available.filter((slot) => slot.standby)
   const triggerBlocked = (slot: Slot) =>
-    s.quarantine?.has(slot.model) === true ||
+    isQuarantined(s, slot.model, now) ||
+    // An available primary that is already at its ceiling has unmet demand:
+    // spare standby capacity is exactly what should absorb the overflow.
+    loadOf(snap.counts, slot.index) >= (slot.ceiling ?? slot.weight) ||
     (() => {
       const strike = snap.cooling.get(slot.model)
       return !!strike && strike.until - now >= LONG_COOLDOWN_MS
@@ -2259,6 +2369,23 @@ export function routingSlots(s: State, snap: Snapshot, now = Date.now()): { usab
   return { usable, fallback }
 }
 
+/**
+ * Usable-vs-total free-slot ratio, used by the survival monitor and status
+ * gauge. A zero-primary collapse counts admitted standbys as usable, and paid
+ * reserve cover only when no free slot is usable.
+ */
+export function poolUsability(s: State, snap: Snapshot): { usable: number; total: number; ratio: number } {
+  const slots = s.slots.length > 0 ? s.slots : FALLBACK_SLOTS
+  const free = slots.filter((slot) => !slot.lastResort)
+  const { usable, fallback } = routingSlots(s, snap)
+  const usableCount = usable.length > 0 ? usable.length : fallback.length
+  return {
+    usable: usableCount,
+    total: free.length,
+    ratio: free.length > 0 ? usableCount / free.length : 0,
+  }
+}
+
 export function pickSlot(
   s: State,
   snap: Snapshot,
@@ -2278,8 +2405,22 @@ export function pickSlot(
   const filtered = exclude && exclude.size > 0 ? allowed.filter((slot) => !exclude.has(slot.model)) : allowed
   const pool = filtered.length > 0 ? filtered : allowed
   const effective = (slot: Slot) => Math.min(slot.context ?? Number.POSITIVE_INFINITY, slot.tpm ?? Number.POSITIVE_INFINITY)
-  const leastLoaded = (best: Slot, slot: Slot) =>
-    loadOf(snap.counts, slot.index) < loadOf(snap.counts, best.index) ? slot : best
+  const allSlots = s.slots.length > 0 ? s.slots : FALLBACK_SLOTS
+  const providerLoad = (provider: string) =>
+    allSlots
+      .filter((slot) => providerOf(slot.model) === provider)
+      .reduce((sum, slot) => sum + loadOf(snap.counts, slot.index), 0)
+  // Overflow prefers provider diversity: spread load across providers before
+  // piling more concurrent sessions onto the same provider account.
+  const leastLoaded = (best: Slot, slot: Slot) => {
+    const slotLoad = loadOf(snap.counts, slot.index)
+    const bestLoad = loadOf(snap.counts, best.index)
+    if (slotLoad !== bestLoad) return slotLoad < bestLoad ? slot : best
+    const slotProviderLoad = providerLoad(providerOf(slot.model))
+    const bestProviderLoad = providerLoad(providerOf(best.model))
+    if (slotProviderLoad !== bestProviderLoad) return slotProviderLoad < bestProviderLoad ? slot : best
+    return best
+  }
   const choose = (pickFrom: Slot[]): Slot | undefined => {
     if (pickFrom.length === 0) return undefined
     if (neededContext === undefined) {

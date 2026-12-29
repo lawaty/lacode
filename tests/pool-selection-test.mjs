@@ -6,6 +6,7 @@ import assert from "node:assert/strict"
 import {
   MAX_TRANSIENT_STREAK,
   SYNTHETIC_RETRY_MS,
+  applyProviderDiversity,
   classifyFailure,
   isHardDeadRow,
   isTransientKind,
@@ -801,4 +802,52 @@ test("restrictAliasCatalogues keeps only pool members for gateway aliases", () =
     "an alias with no pool member is dropped entirely",
   )
   assert.deepEqual(restrictAliasCatalogues([], new Set(["x"])), [])
+})
+
+test("[US-58] enforceDiversity caps a provider's weight share and slot count", () => {
+  const { selection, warnings } = selectPool({ providers: makeProviders(), enforceDiversity: true })
+  const go = selection.filter((row) => row.model.startsWith("opencode-go/"))
+  assert.equal(go.length, 1, `a 40%-share provider must be trimmed to one slot, got ${JSON.stringify(go)}`)
+  assert.ok(warnings.some((w) => w.includes("provider diversity cap removed")), `must warn about removed slots: ${JSON.stringify(warnings)}`)
+
+  const { selection: trimmed } = applyProviderDiversity([
+    { model: "p/a", weight: 2 },
+    { model: "p/b", weight: 2 },
+    { model: "p/c", weight: 2 },
+    { model: "p/d", weight: 2 },
+    { model: "q/x", weight: 2 },
+  ])
+  assert.ok(trimmed.filter((row) => row.model.startsWith("p/")).length <= 3, "a provider cannot keep more than three slots")
+})
+
+test("[US-58] scarcity relaxes minScore only when fewer than four providers are rankable", () => {
+  const providers = [
+    { provider: "google", error: null, rows: [{ model: "google/good", ok: true, score: 70, context: 131072 }] },
+    { provider: "groq", error: null, rows: [{ model: "groq/borderline", ok: true, score: 50, context: 131072 }] },
+  ]
+  const scarce = selectPool({ providers, enforceDiversity: true, goStructure: false, now: NOW })
+  assert.ok(scarce.selection.some((row) => row.model === "groq/borderline"), "a borderline model must be admitted during scarcity")
+  assert.ok(scarce.warnings.some((w) => w.includes("relaxed minScore")), `must report the relaxation: ${JSON.stringify(scarce.warnings)}`)
+
+  const healthy = selectPool({ providers: [...makeProviders(), { provider: "groq", error: null, rows: [{ model: "groq/borderline", ok: true, score: 50, context: 131072 }] }], enforceDiversity: true, goStructure: false, now: NOW })
+  assert.ok(!healthy.selection.some((row) => row.model === "groq/borderline"), "no relaxation when healthy providers are available")
+})
+
+test("[US-58] exclude-provider until <date> expires after the date", () => {
+  const before = parsePoolDirectives("# exclude-provider: mistral until 2026-12-01\n", Date.parse("2026-11-30T00:00:00Z"))
+  assert.equal(before.has("mistral"), true, "before the date the exclusion applies")
+  const after = parsePoolDirectives("# exclude-provider: mistral until 2026-12-01\n", Date.parse("2026-12-02T00:00:00Z"))
+  assert.equal(after.has("mistral"), false, "after the date the exclusion lifts automatically")
+  assert.equal(parsePoolDirectives("# exclude-provider: mistral until 2026-12-01\n").has("until"), false, "the until token must never become a provider name")
+})
+
+test("[US-58] standbys exclude providers already carrying primaries", () => {
+  const scores = {
+    providers: [
+      { provider: "google", rows: [{ model: "google/a:free", ok: true, score: 90, context: 131072 }] },
+      { provider: "groq", rows: [{ model: "groq/b", ok: true, score: 85, context: 131072 }] },
+    ],
+  }
+  const standbys = selectStandbys(scores, { excludeProviders: new Set(["google"]) })
+  assert.deepEqual(standbys.map((slot) => slot.model), ["groq/b"])
 })

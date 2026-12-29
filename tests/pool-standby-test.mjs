@@ -8,7 +8,7 @@
 // Run with: node --test tests/pool-standby-test.mjs
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -54,11 +54,18 @@ test("[US-52] the flat format reads a standby section, and JSON reads standbySlo
   assert.equal(Boolean(json.slots[1].standby), true)
 })
 
-test("[US-52] a standby never becomes ordinary extra capacity", () => {
-  // Both primaries are at their weight and healthy: overflow may use a primary,
-  // but it must never reach for a standby.
+test("[US-52] a standby never becomes ordinary extra capacity while primaries have room", () => {
+  // Both primaries are healthy and below their ceilings: the next spawn fills
+  // them and must never reach for a standby.
+  const picked = pool.pickSlot(state(), snap({ counts: [[1, 0], [2, 0]] }))
+  assert.ok(picked && picked.index <= 2, `healthy primaries with room must never route to a standby, got ${picked && picked.index}`)
+})
+
+test("[US-52] a saturated primary admits a standby for the overflow", () => {
+  // Both primaries are at their ceilings (unmet demand): the overflow must be
+  // absorbed by a standby instead of piling onto a full primary.
   const picked = pool.pickSlot(state(), snap({ counts: [[1, 1], [2, 1]] }))
-  assert.ok(picked && picked.index <= 2, `healthy primaries must never route to a standby, got ${picked && picked.index}`)
+  assert.equal(picked?.index, 3, "a saturated primary must admit a standby for overflow")
 })
 
 test("[US-52] a long cooldown lets a standby replace the lost capacity", () => {
@@ -69,12 +76,12 @@ test("[US-52] a long cooldown lets a standby replace the lost capacity", () => {
   assert.equal(picked?.index, 3, "the first standby must stand in for the long-cooling primary")
 })
 
-test("[US-52] a short cooldown does not activate a standby", () => {
+test("[US-52] a short cooldown does not activate a standby without demand pressure", () => {
   const picked = pool.pickSlot(
     state(),
-    snap({ counts: [[1, 1]], cooling: { "opencode-go/p2": { until: Date.now() + 5 * 60 * 1000, reason: "rate-limited" } } }),
+    snap({ counts: [[1, 0]], cooling: { "opencode-go/p2": { until: Date.now() + 5 * 60 * 1000, reason: "rate-limited" } } }),
   )
-  assert.ok(picked && picked.index <= 2, `a short cooldown must not spend a standby, got ${picked && picked.index}`)
+  assert.ok(picked && picked.index <= 2, `a short cooldown without saturation must not spend a standby, got ${picked && picked.index}`)
 })
 
 test("[US-52] a quarantined primary lets a standby replace the lost capacity", () => {
@@ -216,4 +223,63 @@ test("[US-52] trigger 2 quarantines a repeatedly failing model and persists it",
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test("[US-52] a quarantine expires after its TTL and clearQuarantine deletes it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "quarantine-ttl-"))
+  try {
+    const s = pool.state({ id: "quarantine-ttl", dir })
+    s.dirReady = true
+    const now = Date.now()
+    pool.writeQuarantine(s, "opencode/stale", { at: now - pool.QUARANTINE_TTL_MS - 1, strikes: 4, reason: "rate-limited" })
+    const staleFile = join(dir, pool.quarantineFile("opencode/stale"))
+    assert.equal(pool.readQuarantine(s).has("opencode/stale"), false, "a quarantine older than the TTL must not be read")
+    assert.equal(existsSync(staleFile), false, "the stale quarantine file must be cleaned up")
+    assert.equal(pool.isAvailable(s, "opencode/stale", new Map()), true, "a stale quarantine must not block routing")
+
+    pool.writeQuarantine(s, "opencode/one", { at: now, strikes: 4, reason: "rate-limited" })
+    pool.writeQuarantine(s, "opencode/two", { at: now, strikes: 4, reason: "rate-limited" })
+    const cleared = pool.clearQuarantine(s, ["opencode/one"])
+    assert.deepEqual(cleared, ["opencode/one"], "clearQuarantine reports what it cleared")
+    assert.equal(existsSync(join(dir, pool.quarantineFile("opencode/one"))), false, "the named quarantine file must be deleted")
+    assert.equal(existsSync(join(dir, pool.quarantineFile("opencode/two"))), true, "other quarantines must remain")
+    assert.equal(pool.isAvailable(s, "opencode/one", new Map()), true, "the cleared model is routable again")
+    assert.equal(pool.isAvailable(s, "opencode/two", new Map()), false, "the remaining model is still quarantined")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("[US-58] survival mode shortens the quarantine TTL", () => {
+  const dir = mkdtempSync(join(tmpdir(), "quarantine-survival-"))
+  try {
+    const s = pool.state({ id: "quarantine-survival", dir })
+    s.dirReady = true
+    const twoHoursAgo = Date.now() - 2 * 60 * 60 * 1000
+    pool.writeQuarantine(s, "opencode/two-hours", { at: twoHoursAgo, strikes: 4, reason: "rate-limited" })
+    assert.equal(pool.readQuarantine(s).has("opencode/two-hours"), true, "inside the normal 6h TTL the quarantine remains")
+    s.survival = true
+    assert.equal(pool.readQuarantine(s).has("opencode/two-hours"), false, "survival mode expires it once it is older than 1h")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("[US-54] paid reservation grows with the estimated context cost", () => {
+  assert.equal(pool.paidReservationCents(5, {}), 5, "no prices/context keeps the nominal per-slot allowance")
+  const small = pool.paidReservationCents(5, { paidInput: 0.07, paidOutput: 0.281 }, 10_000)
+  assert.equal(small, 5, "a small prompt stays at the nominal allowance")
+  const large = pool.paidReservationCents(5, { paidInput: 0.07, paidOutput: 0.281 }, 1_000_000)
+  assert.ok(large > 5, `a large-context paid spawn must reserve more than 5¢, got ${large}`)
+})
+
+test("[US-58] overflow prefers a different provider when loads tie", () => {
+  const custom = [
+    { index: 1, model: "p/a", weight: 1 },
+    { index: 2, model: "p/b", weight: 1 },
+    { index: 3, model: "q/c", weight: 1 },
+  ]
+  const customState = { slots: custom, catalog: new Map(), quarantine: new Map() }
+  const picked = pool.pickSlot(customState, snap({ counts: [[1, 1], [2, 1], [3, 1]] }))
+  assert.equal(picked?.index, 3, `all loads are equal, so overflow must pick the less-loaded provider q, got ${picked?.index}`)
 })

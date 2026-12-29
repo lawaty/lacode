@@ -34,6 +34,7 @@ import {
   poolStructureValid,
   providerOf,
   selectStandbys,
+  applyProviderDiversity,
 } from "./pool-selection.mjs"
 
 const HOME = homedir()
@@ -230,7 +231,8 @@ export function buildPool(input) {
     Number.isFinite(entry.weight) &&
     entry.weight > 0
   const excluded = new Set(input?.excludedModels ?? [])
-  const selection = scores.selection.filter((entry) => validSelection(entry) && !excluded.has(entry.model))
+  const enforceDiversity = input?.enforceDiversity === true
+  let selection = scores.selection.filter((entry) => validSelection(entry) && !excluded.has(entry.model))
   if (selection.length === 0) {
     throw new Error("score file has no selected models; refusing to write pool.txt")
   }
@@ -243,6 +245,16 @@ export function buildPool(input) {
   if (excluded.size > 0) {
     warnings.push(`excluded ${excluded.size} observed hard-failure model(s): ${[...excluded].join(", ")}`)
   }
+  if (enforceDiversity) {
+    const diverse = applyProviderDiversity(selection)
+    if (diverse.removed.length > 0) {
+      selection = diverse.selection
+      warnings.push(
+        `provider diversity cap removed ${diverse.removed.length} slot(s): ${diverse.removed.map((entry) => `${entry.model} (w${entry.weight})`).join(", ")}`,
+      )
+    }
+  }
+  const primaryProviders = new Set(selection.map((entry) => providerOf(entry.model)))
   const { header } = splitHeaderAndSlots(input?.currentPoolText ?? "")
   const existingStandby = extractStandbyBlock(input?.currentPoolText ?? "")
   // Drop provably-dead standby entries before the never-shrink comparison so a
@@ -251,7 +263,9 @@ export function buildPool(input) {
     const kept = existingStandby.filter((line) => {
       const parsed = parsePoolSlots(line)
       if (parsed.length === 0) return true
-      return !parsed.some((entry) => excluded.has(entry.model))
+      if (parsed.some((entry) => excluded.has(entry.model))) return false
+      if (enforceDiversity && parsed.some((entry) => primaryProviders.has(providerOf(entry.model)))) return false
+      return true
     })
     return kept.some((line) => parsePoolSlots(line).length > 0) ? kept : []
   })()
@@ -265,13 +279,32 @@ export function buildPool(input) {
       ? [scores.paidReserve.winner]
       : [])
     .filter((winner) => winner && typeof winner.model === "string" && winner.model.includes("/"))
+    .filter((winner) => !enforceDiversity || !primaryProviders.has(providerOf(winner.model)))
     .slice(0, 2)
+  if (enforceDiversity) {
+    const droppedPaid = (Array.isArray(scores?.paidReserve?.winners)
+      ? scores.paidReserve.winners
+      : scores?.paidReserve?.winner
+        ? [scores.paidReserve.winner]
+        : [])
+      .filter((winner) => winner && typeof winner.model === "string" && winner.model.includes("/") && primaryProviders.has(providerOf(winner.model)))
+    if (droppedPaid.length > 0) {
+      warnings.push(`paid reserve shares a provider with the free pool (${droppedPaid.map((winner) => winner.model).join(", ")}); keeping it out of the regenerated reserve`)
+    }
+  }
   const reserve = paidWinners.map((winner) => `${formatGeneratedLine(winner.model, 2, undefined, winner.context, undefined, winner.input, winner.output)}  lastresort`)
   // Populate the standby tier from the scan, excluding the primaries and paid
   // models. A scan that yields fewer standbys than the current file keeps the
   // current block (never shrink on a degraded scan), mirroring US-41.
   const excludeStandby = new Set([...selection.map((entry) => entry.model), ...paidWinners.map((winner) => winner.model), ...excluded])
-  const computedStandby = selectStandbys(scores, { exclude: excludeStandby })
+  const excludeStandbyProviders = new Set([
+    ...(enforceDiversity ? primaryProviders : []),
+    ...(enforceDiversity ? paidWinners.map((winner) => providerOf(winner.model)) : []),
+  ])
+  const computedStandby = selectStandbys(scores, {
+    exclude: excludeStandby,
+    ...(excludeStandbyProviders.size > 0 ? { excludeProviders: excludeStandbyProviders } : {}),
+  })
   const computedBlock =
     computedStandby.length > 0
       ? ["# --- standby ---", ...computedStandby.map((entry) => formatGeneratedLine(entry.model, 1, undefined, entry.context, undefined))]
@@ -1123,7 +1156,7 @@ async function main() {
 
   let built
   try {
-    built = buildPool({ scores, currentPoolText, now: new Date(), excludedModels: observedExclusions() })
+    built = buildPool({ scores, currentPoolText, now: new Date(), excludedModels: observedExclusions(), enforceDiversity: true })
   } catch (error) {
     console.error(c.red(`refresh refused (fail closed): ${String(error?.message ?? error)}`))
     if (!printOnly && !noRetry) {

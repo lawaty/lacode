@@ -15,6 +15,16 @@ export const MAX_ZEN = 1
 export const LARGE_RESERVE = 3
 export const MAX_PER_PROVIDER = 2
 export const MAX_PER_PROVIDER_LARGE = 2
+// Diversity guards: no provider may hold more than this share of the total
+// free-slot weight (unless it is the only provider with a slot), nor more than
+// this many slots. They stop the score-ranked selector from concentrating the
+// pool onto one account when other providers decay.
+export const MAX_PROVIDER_WEIGHT_SHARE = 0.3
+export const MAX_SLOTS_PER_PROVIDER = 3
+// When rankable providers are scarce, admit the next-best models slightly below
+// the normal score floor instead of leaving the pool half empty.
+export const SCARCITY_PROVIDER_MIN = 4
+export const SCARCITY_SCORE_RELAXATION = 15
 // A model the runtime has measured below this tokens/minute is dropped from the
 // slot table by `applyLearnedTpm` (src/lib/pool.ts MIN_SLOT_TPM). Selecting it
 // would only make the file promise a slot that disappears at load, so the
@@ -221,7 +231,15 @@ export const providerOf = (model) => String(model ?? "").split("/")[0]
  */
 export function selectStandbys(
   scores,
-  { exclude = new Set(), perProviderCap = 2, zenCap = 1, limit = 20, minScore = MIN_SCORE, minContext = MIN_CONTEXT } = {},
+  {
+    exclude = new Set(),
+    excludeProviders = new Set(),
+    perProviderCap = 2,
+    zenCap = 1,
+    limit = 20,
+    minScore = MIN_SCORE,
+    minContext = MIN_CONTEXT,
+  } = {},
 ) {
   const rows = []
   const failedThisScan = new Set()
@@ -243,6 +261,7 @@ export function selectStandbys(
       const context = Number(row.context ?? 0)
       if (context < minContext) continue
       if (exclude.has(row.model)) continue
+      if (excludeProviders.has(providerOf(row.model))) continue
       rows.push({ model: row.model, score, context: row.context ?? null })
     }
   }
@@ -300,17 +319,67 @@ export function bucketToWriteFor(model, declared) {
  * (or otherwise unwanted) stays out across regenerations without hand-editing
  * a generated file. Removing the line is all it takes to bring it back.
  */
-export function parsePoolDirectives(text) {
+export function parsePoolDirectives(text, now = Date.now()) {
   const excluded = new Set()
   for (const line of String(text ?? "").split(/\r?\n/)) {
     const match = /^#\s*exclude-provider\s*:\s*(.+)$/i.exec(line.trim())
     if (!match) continue
-    for (const name of match[1].split(/[,\s]+/)) {
+    const rest = match[1].trim()
+    const until = /\buntil\s+([0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9:.+-]+Z?)?)/i.exec(rest)
+    const names = until ? rest.slice(0, until.index) : rest
+    if (until) {
+      const expiresAt = Date.parse(until[1].replace(" ", "T"))
+      // An expired exclusion is lifted automatically; an unparseable date keeps it.
+      if (Number.isFinite(expiresAt) && expiresAt <= Number(now)) continue
+    }
+    for (const name of names.split(/[,\s]+/)) {
       const provider = name.trim()
       if (provider) excluded.add(provider)
     }
   }
   return excluded
+}
+
+/**
+ * Trim a selected slot table so no provider dominates it: drop extra slots from
+ * any provider over `maxSlots` or holding more than `maxWeightShare` of total
+ * weight (while keeping at least one slot for that provider). Retained slots are
+ * dropped only as a last resort.
+ */
+export function applyProviderDiversity(
+  selection,
+  { maxWeightShare = MAX_PROVIDER_WEIGHT_SHARE, maxSlots = MAX_SLOTS_PER_PROVIDER } = {},
+) {
+  const list = Array.isArray(selection) ? [...selection] : []
+  const removed = []
+  let changed = true
+  while (changed && list.length > 1) {
+    changed = false
+    const totalWeight = list.reduce((sum, entry) => sum + Math.max(1, Number(entry?.weight) || 1), 0)
+    const groups = new Map()
+    for (const entry of list) {
+      if (!entry || typeof entry.model !== "string") continue
+      const provider = providerOf(entry.model)
+      const entries = groups.get(provider) ?? []
+      entries.push(entry)
+      groups.set(provider, entries)
+    }
+    for (const [provider, entries] of groups) {
+      const weight = entries.reduce((sum, entry) => sum + Math.max(1, Number(entry?.weight) || 1), 0)
+      const share = totalWeight > 0 ? weight / totalWeight : 0
+      const exceedsSlots = entries.length > maxSlots
+      const exceedsShare = entries.length > 1 && share > maxWeightShare
+      if (!exceedsSlots && !exceedsShare) continue
+      const victim = [...entries].reverse().find((entry) => entry?.retained !== true) ?? entries[entries.length - 1]
+      const index = list.indexOf(victim)
+      if (index < 0) continue
+      list.splice(index, 1)
+      removed.push({ provider, model: victim.model, weight: Math.max(1, Number(victim.weight) || 1) })
+      changed = true
+      break
+    }
+  }
+  return { selection: list, removed }
 }
 
 // The list is ONE ordered table: a later slot is the implicit fallback for the
@@ -419,6 +488,7 @@ export function selectPool({
   learnedTpm,
   excludedModels = [],
   goStructure,
+  enforceDiversity = false,
   now = Date.now,
 } = {}) {
   const excluded = new Set(excludedModels)
@@ -459,7 +529,7 @@ export function selectPool({
     const at = Number(row.retryAfter)
     rateLimitedUntil.set(row.model, Number.isFinite(at) ? Math.max(at, nowMs + 1) : Number.POSITIVE_INFINITY)
   }
-  const rankable = (row) => {
+  const baseEligible = (row, threshold) => {
     if (!row || row.ok !== true) return false
     const model = String(row.model ?? "")
     const limitedUntil = rateLimitedUntil.get(model)
@@ -467,7 +537,7 @@ export function selectPool({
     return (
       typeof row.score === "number" &&
       Number.isFinite(row.score) &&
-      row.score >= minScore &&
+      row.score >= threshold &&
       (row.context == null || row.context >= minContext) &&
       // A stale success carried beside a current failure is rankable only while the
       // failure streak is short. Once the model has failed MAX_TRANSIENT_STREAK
@@ -477,6 +547,12 @@ export function selectPool({
       learnedOk(model)
     )
   }
+  const rankableProviders = new Set(
+    rows.filter((row) => baseEligible(row, minScore)).map((row) => providerOf(row.model)),
+  )
+  const scarce = enforceDiversity && rankableProviders.size > 0 && rankableProviders.size < SCARCITY_PROVIDER_MIN
+  const effectiveMinScore = scarce ? Math.max(0, minScore - SCARCITY_SCORE_RELAXATION) : minScore
+  const rankable = (row) => baseEligible(row, effectiveMinScore)
   const byScore = (a, b) => b.score - a.score || String(a.model).localeCompare(String(b.model))
 
   const previousRows = rowsOf(previousProviders)
@@ -591,6 +667,11 @@ export function selectPool({
   const pickedZen = zen.slice(0, zenReserve)
 
   const warnings = []
+  if (scarce) {
+    warnings.push(
+      `only ${rankableProviders.size} rankable provider(s); relaxed minScore ${minScore} -> ${effectiveMinScore} to keep the pool populated`,
+    )
+  }
   if (excluded.size > 0) {
     warnings.push(`excluded ${excluded.size} observed hard-failure model(s): ${[...excluded].join(", ")}`)
   }
@@ -716,6 +797,15 @@ export function selectPool({
       break
     }
     selection.splice(index, 1)
+  }
+  if (enforceDiversity) {
+    const diverse = applyProviderDiversity(selection)
+    if (diverse.removed.length > 0) {
+      selection = diverse.selection
+      warnings.push(
+        `provider diversity cap removed ${diverse.removed.length} slot(s): ${diverse.removed.map((entry) => `${entry.model} (w${entry.weight})`).join(", ")}`,
+      )
+    }
   }
 
   const retainedCount = selection.filter((entry) => entry.retained).length

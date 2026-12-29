@@ -44,7 +44,9 @@ function noRoutableSlotMessage(s: pool.State, snap: pool.Snapshot): string {
     )
     if (next) parts.push(`next ${next.slot.model} in ${Math.ceil((next.strike.until - now) / 1000)}s`)
   }
-  const unavailable = slots.length - cooling.length
+  const quarantined = slots.filter((slot) => !cooling.some((entry) => entry.slot === slot) && pool.isQuarantined(s, slot.model, now)).length
+  if (quarantined > 0) parts.push(`${quarantined} slot(s) quarantined`)
+  const unavailable = slots.length - cooling.length - quarantined
   if (unavailable > 0) parts.push(`${unavailable} slot(s) unavailable (provider not configured or model retired)`)
   const next =
     cooling.length > 0
@@ -303,10 +305,10 @@ export type AgentPoolOptions = {
   /** Per-slot reset-notification provider default: "all", "none", or provider ids. */
   notifyProviders?: string[] | "all" | "none"
   /**
-   * Paid last-resort budget: cents per paid slot per rolling hour (default 5;
-   * `0` disables). The two cheapest paid opencode-go slots are offered ONLY when
-   * no free primary or standby is routable, and each paid spawn is charged from
-   * its token usage, so the cash budget (not a dialog) is the gate.
+   * Paid last-resort budget: cents per paid slot per rolling hour (default 0 =
+   * opt-in; `true` = 5; `0` disables). Each `lastresort` line gets a paid variant,
+   * offered ONLY when no free primary or standby is routable, and each paid spawn
+   * is charged from actual token usage, so the cash budget (not a dialog) is the gate.
    */
   paidReserve?: number | boolean
   /** Desktop notice seam; tests inject their own. Defaults to the notification helper. */
@@ -432,7 +434,16 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
     if (!preflightEnabled || !canProbe) return pool.pickSlot(s, snap, neededContext, preferProvider, exclude)
     if (s.probing) {
       await log("info", "preflight skipped: background probe in flight; preferring a verified slot")
-      return probe.pickTrustedSlot(s, snap, neededContext, preferProvider, exclude) ?? pool.pickSlot(s, snap, neededContext, preferProvider, exclude)
+      // A background probe holds the preflight lock; don't blindly pick an
+      // arbitrary usable slot. Prefer: (a) a TTL-verified slot, (b) a usable
+      // slot with no recent strike/cooldown record (not recently benched), then
+      // (c) the ordinary pick as last resort.
+      const notRecentlyBenched = (slot: pool.Slot) => !s.strikes.has(slot.model) && !snap.cooling.has(slot.model)
+      return (
+        probe.pickTrustedSlot(s, snap, neededContext, preferProvider, exclude) ??
+        pool.pickSlot(s, snap, neededContext, preferProvider, exclude, notRecentlyBenched) ??
+        pool.pickSlot(s, snap, neededContext, preferProvider, exclude)
+      )
     }
     return probe.pickWorkingSlot(client as probe.ProbeClient, {
       state: s,
@@ -603,27 +614,91 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
   // so a stop the user pressed stays silent.
   const abortReports = new Map<string, AbortReport>()
   const spawns = new Map<string, { base: string; slot: number; model: string; t: number; paid?: boolean; price?: { input?: number; output?: number } }>()
+  // Serializes the task-spawn routing critical section (snapshot → pick →
+  // gate/budget → acquire → spawns.set) so a concurrent spawn sees the previous
+  // spawn's claim before it picks. reap/refresh stay outside. Disabled when
+  // LACODE_POOL_ROUTE_MUTEX is "0" or "false" (default enabled).
+  const routeMutexEnabled = (): boolean => {
+    const value = process.env.LACODE_POOL_ROUTE_MUTEX
+    if (value === undefined) return true
+    const normalized = value.trim().toLowerCase()
+    return normalized !== "0" && normalized !== "false"
+  }
+  let routeTail: Promise<void> = Promise.resolve()
+  const withRouteMutex = async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (!routeMutexEnabled()) return fn()
+    let release!: () => void
+    const next = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const previous = routeTail
+    routeTail = previous.catch(() => {}).then(() => next)
+    await previous.catch(() => {})
+    try {
+      return await fn()
+    } finally {
+      release()
+    }
+  }
+  // Observability counters for spawn outcomes and the paid/limit path. Exposed
+  // in pool_status and emitted hourly alongside the usable-slot ratio.
+  const metrics = { attempted: 0, routed: 0, noSlot: 0, limitFailovers: 0, cancelledNoCause: 0 }
   const observedErrors = new Map<string, { reason: string; detail: string }>()
-  const noteObservedError = (key: string, reason: string, detail: string) => {
+  const observedErrorsBySession = new Map<string, { reason: string; detail: string; model?: string; slot?: number; sessionID: string }>()
+  const abortReportsBySession = new Map<string, AbortReport & { sessionID: string }>()
+  const noteObservedError = (key: string, reason: string, detail: string, sessionID?: string) => {
     if (observedErrors.has(key)) return
     observedErrors.set(key, { reason, detail })
     if (observedErrors.size > 32) {
       const oldest = observedErrors.keys().next().value
       if (oldest !== undefined) observedErrors.delete(oldest)
     }
+    if (sessionID) {
+      const spawn = spawns.get(key)
+      observedErrorsBySession.set(sessionID, { reason, detail, model: spawn?.model, slot: spawn?.slot, sessionID })
+      if (observedErrorsBySession.size > 32) {
+        const oldest = observedErrorsBySession.keys().next().value
+        if (oldest !== undefined) observedErrorsBySession.delete(oldest)
+      }
+      // If a fallback no-cause patch was already shown, upgrade it with this real cause.
+      const pendingKey = fallbackPendingBySession.get(sessionID)
+      if (pendingKey) {
+        const report = observedAbortReportForSession(sessionID, pendingKey)
+        if (report) void upgradeFallback(pendingKey, report)
+      }
+    }
   }
-  const observedAbortReport = (key: string): AbortReport | undefined => {
+  const observedAbortReport = (key: string, sessionID?: string): AbortReport | undefined => {
     const seen = observedErrors.get(key)
+    if (seen) {
+      observedErrors.delete(key)
+      if (sessionID) observedErrorsBySession.delete(sessionID)
+      const spawn = spawns.get(key)
+      return {
+        slot: spawn?.slot ?? 0,
+        model: spawn?.model ?? "?",
+        elapsedMs: spawn ? Date.now() - spawn.t : 0,
+        kind: seen.reason as AbortReport["kind"],
+        released: true,
+        message: `${spawn?.model ?? "?"} — ${seen.reason}${seen.detail ? `: ${seen.detail.slice(0, 200)}` : ""}`,
+      }
+    }
+    if (sessionID) return observedAbortReportForSession(sessionID, key)
+    return undefined
+  }
+  const observedAbortReportForSession = (sessionID: string, key?: string): AbortReport | undefined => {
+    const seen = observedErrorsBySession.get(sessionID)
     if (!seen) return undefined
-    observedErrors.delete(key)
-    const spawn = spawns.get(key)
+    observedErrorsBySession.delete(sessionID)
+    if (key) observedErrors.delete(key)
+    const spawn = key ? spawns.get(key) : undefined
     return {
-      slot: spawn?.slot ?? 0,
-      model: spawn?.model ?? "?",
+      slot: spawn?.slot ?? seen.slot ?? 0,
+      model: spawn?.model ?? seen.model ?? "?",
       elapsedMs: spawn ? Date.now() - spawn.t : 0,
       kind: seen.reason as AbortReport["kind"],
       released: true,
-      message: `${spawn?.model ?? "?"} — ${seen.reason}${seen.detail ? `: ${seen.detail.slice(0, 200)}` : ""}`,
+      message: `${spawn?.model ?? seen.model ?? "?"} — ${seen.reason}${seen.detail ? `: ${seen.detail.slice(0, 200)}` : ""}`,
     }
   }
   const abortKind = (reason: string): AbortReport["kind"] =>
@@ -667,6 +742,17 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
   const reaperKeys = new Set<string>()
   const patchedCancelledParts = new Set<string>()
   const fallbackPatched = new Set<string>()
+  // Fallback-patched parts kept for a bounded window so a late real cause can upgrade them.
+  const fallbackPending = new Map<string, { part: CancelledTaskPart; sessionID?: string; timer: ReturnType<typeof setTimeout> }>()
+  const fallbackPendingBySession = new Map<string, string>()
+  const FALLBACK_UPGRADE_MS = 60_000
+  const clearFallbackPending = (key: string) => {
+    const entry = fallbackPending.get(key)
+    if (!entry) return
+    clearTimeout(entry.timer)
+    fallbackPending.delete(key)
+    if (entry.sessionID && fallbackPendingBySession.get(entry.sessionID) === key) fallbackPendingBySession.delete(entry.sessionID)
+  }
   const CANCELLED_FALLBACK_MS = 1_500
   const fallbackTimers = new Map<string, ReturnType<typeof setTimeout>>()
   const clearFallbackTimer = (key: string) => { const t = fallbackTimers.get(key); if (t) { clearTimeout(t); fallbackTimers.delete(key) } }
@@ -683,6 +769,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
   ): void => {
     if (noCauseRecorded.has(key)) return
     noCauseRecorded.add(key)
+    metrics.cancelledNoCause++
     if (noCauseRecorded.size > 64) {
       const oldest = noCauseRecorded.values().next().value
       if (oldest !== undefined) noCauseRecorded.delete(oldest)
@@ -735,13 +822,14 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
 
   const patchCancelledPart = async (part: CancelledTaskPart, key: string, report: AbortReport, fallback = false) => {
     if (fallback) {
-      if (patchedCancelledParts.has(key) || fallbackPatched.has(key)) return
+      if (patchedCancelledParts.has(key) || fallbackPatched.has(key) || fallbackPending.has(key)) return
       fallbackPatched.add(key)
       if (fallbackPatched.size > 64) {
         const oldest = fallbackPatched.values().next().value
         if (oldest !== undefined) fallbackPatched.delete(oldest)
       }
     } else {
+      // A real (non-fallback) report may supersede a fallback no-cause patch within the upgrade window.
       if (patchedCancelledParts.has(key)) return
       patchedCancelledParts.add(key)
       if (patchedCancelledParts.size > 64) {
@@ -749,6 +837,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         if (oldest !== undefined) patchedCancelledParts.delete(oldest)
       }
       fallbackPatched.delete(key)
+      clearFallbackPending(key)
     }
     const clearGuard = () => {
       if (fallback) fallbackPatched.delete(key)
@@ -847,6 +936,20 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         })
         if (!result?.response?.ok) throw new Error(`server answered HTTP ${result?.response?.status ?? "?"}`)
         abortReports.delete(key)
+        observedErrors.delete(key)
+        {
+          const childSessionID = (part.state?.metadata as { sessionId?: string } | undefined)?.sessionId
+          if (childSessionID) { abortReportsBySession.delete(childSessionID); observedErrorsBySession.delete(childSessionID) }
+          if (fallback) {
+            // Keep a bounded window for a late real cause to supersede this no-cause patch.
+            const timer = setTimeout(() => { clearFallbackPending(key) }, FALLBACK_UPGRADE_MS)
+            timer.unref?.()
+            fallbackPending.set(key, { part, sessionID: childSessionID, timer })
+            if (childSessionID) fallbackPendingBySession.set(childSessionID, key)
+            const late = (childSessionID ? abortReportsBySession.get(childSessionID) : undefined) ?? (childSessionID ? observedAbortReportForSession(childSessionID, key) : undefined)
+            if (late) await upgradeFallback(key, late)
+          }
+        }
         return
       }
       const low = (client as { _client?: { patch?: (options: unknown) => Promise<unknown> } })._client
@@ -862,6 +965,17 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           })) as { error?: unknown; response?: { ok?: boolean } }
           if (result && !result.error && result.response?.ok === true) {
             abortReports.delete(key)
+            observedErrors.delete(key)
+            const childSessionID = (part.state?.metadata as { sessionId?: string } | undefined)?.sessionId
+            if (childSessionID) { abortReportsBySession.delete(childSessionID); observedErrorsBySession.delete(childSessionID) }
+            if (fallback) {
+              const timer = setTimeout(() => { clearFallbackPending(key) }, FALLBACK_UPGRADE_MS)
+              timer.unref?.()
+              fallbackPending.set(key, { part, sessionID: childSessionID, timer })
+              if (childSessionID) fallbackPendingBySession.set(childSessionID, key)
+              const late = (childSessionID ? abortReportsBySession.get(childSessionID) : undefined) ?? (childSessionID ? observedAbortReportForSession(childSessionID, key) : undefined)
+              if (late) await upgradeFallback(key, late)
+            }
             return
           }
           throw new Error(`low-level patch did not report success: ${String((result as { error?: unknown })?.error ?? "unknown")}`)
@@ -889,6 +1003,17 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       })
       if (!response.ok) throw new Error(`${response.status} ${response.statusText}`.trim())
       abortReports.delete(key)
+      observedErrors.delete(key)
+      const childSessionID = (part.state?.metadata as { sessionId?: string } | undefined)?.sessionId
+      if (childSessionID) { abortReportsBySession.delete(childSessionID); observedErrorsBySession.delete(childSessionID) }
+      if (fallback) {
+        const timer = setTimeout(() => { clearFallbackPending(key) }, FALLBACK_UPGRADE_MS)
+        timer.unref?.()
+        fallbackPending.set(key, { part, sessionID: childSessionID, timer })
+        if (childSessionID) fallbackPendingBySession.set(childSessionID, key)
+        const late = (childSessionID ? abortReportsBySession.get(childSessionID) : undefined) ?? (childSessionID ? observedAbortReportForSession(childSessionID, key) : undefined)
+        if (late) await upgradeFallback(key, late)
+      }
     } catch (cause) {
       clearGuard()
       await log("warn", `could not rewrite cancelled task ${part.callID}: ${cause instanceof Error ? cause.message : String(cause)}`, {
@@ -899,11 +1024,28 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
     }
   }
 
-  const noteAbort = async (key: string, report: AbortReport) => {
+  const upgradeFallback = async (key: string, report: AbortReport) => {
+    const pending = fallbackPending.get(key)
+    if (!pending) return
+    clearFallbackPending(key)
+    // Allow the real patch to supersede a fallback no-cause patch within the upgrade window.
+    fallbackPatched.delete(key)
+    patchedCancelledParts.delete(key)
+    await patchCancelledPart(pending.part, key, report, false)
+  }
+
+  const noteAbort = async (key: string, report: AbortReport, sessionID?: string) => {
     abortReports.set(key, report)
     if (abortReports.size > 32) {
       const oldest = abortReports.keys().next().value
       if (oldest !== undefined) abortReports.delete(oldest)
+    }
+    if (sessionID) {
+      abortReportsBySession.set(sessionID, { ...report, sessionID })
+      if (abortReportsBySession.size > 32) {
+        const oldest = abortReportsBySession.keys().next().value
+        if (oldest !== undefined) abortReportsBySession.delete(oldest)
+      }
     }
     await log("warn", report.message, {
       slot: report.slot,
@@ -917,6 +1059,11 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
     if (pending) {
       pendingCancelledParts.delete(key)
       await patchCancelledPart(pending, key, report)
+      return
+    }
+    // Late real cause after a fallback no-cause patch: upgrade within the bounded window.
+    if (fallbackPending.has(key)) {
+      await upgradeFallback(key, report)
     }
   }
 
@@ -1097,6 +1244,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
     reason: string,
     opts?: { stated?: number; cool?: boolean; rawText?: string },
   ) => {
+    if (abortKind(reason) === "rate-limit") metrics.limitFailovers++
     const entry = claimFor(sessionID)
     if (entry) {
       // Owned-claim path: abort the session the limit names and release the claim
@@ -1114,7 +1262,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           kind,
           released: true,
           message: `slot ${claim.k} ${claim.m} — ${abortLabel(kind, elapsedMs)}; claim released`,
-        })
+        }, sessionID)
         await log(
           "warn",
           `limit (${reason}) on ${model}; aborted in-flight ${claim.v} session ${sessionID} to fail over now`,
@@ -1150,23 +1298,66 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           const key = [...spawns.keys()].find((k) => k.startsWith(`${pooled.parentID}:`) && spawns.get(k)?.model === targetModel)
             ?? [...s.own.entries()].find(([, c]) => c.s === pooled.parentID && c.m === targetModel && !c.g)?.[0]
           const spawn = key ? spawns.get(key) : undefined
+          const elapsedMs = spawn ? Date.now() - spawn.t : 0
+          const kind = abortKind(reason)
+          const report: AbortReport = {
+            slot: spawn?.slot ?? targetSlot,
+            model: targetModel,
+            elapsedMs,
+            kind,
+            released: true,
+            message: `slot ${spawn?.slot ?? targetSlot} ${targetModel} — ${abortLabel(kind, elapsedMs)}; claim released (no claim; resumed child)`,
+          }
           if (key) {
-            const elapsedMs = spawn ? Date.now() - spawn.t : 0
-            const kind = abortKind(reason)
-            noteObservedError(key, kind, `${reason} (no claim; resumed child ${sessionID})`)
-            await noteAbort(key, {
-              slot: spawn?.slot ?? targetSlot,
-              model: targetModel,
-              elapsedMs,
-              kind,
-              released: true,
-              message: `slot ${spawn?.slot ?? targetSlot} ${targetModel} — ${abortLabel(kind, elapsedMs)}; claim released (no claim; resumed child)`,
-            })
+            noteObservedError(key, kind, `${reason} (no claim; resumed child ${sessionID})`, sessionID)
+            await noteAbort(key, report, sessionID)
+          } else {
+            // No derivable key: store by child session so the cancelled part can still
+            // resolve the real cause (and upgrade a fallback) when it arrives.
+            noteObservedError(`session:${sessionID}`, kind, `${reason} (no claim; resumed child ${sessionID})`, sessionID)
+            abortReportsBySession.set(sessionID, { ...report, sessionID })
+            if (abortReportsBySession.size > 32) {
+              const oldest = abortReportsBySession.keys().next().value
+              if (oldest !== undefined) abortReportsBySession.delete(oldest)
+            }
+            const pendingKey = fallbackPendingBySession.get(sessionID)
+            if (pendingKey) await upgradeFallback(pendingKey, report)
           }
           await log(
             "warn",
             `limit (${reason}) on ${targetModel}; aborted pooled ${pooled.agent} session ${sessionID} (slot ${targetSlot}) to fail over now`,
             { base: pooled.agent, model: targetModel, slot: targetSlot, session: sessionID, aborted: kill.ok, reason, claim: false },
+          )
+          return
+        }
+      }
+      // A fallback no-cause patch may already be on screen for this child
+      // session (the claim was released when that patch was applied). A late
+      // cause named by sessionID/model is still real evidence — upgrade the
+      // cancelled part instead of dropping it as an unowned session.
+      if (sessionID) {
+        const pendingKey = fallbackPendingBySession.get(sessionID)
+        if (pendingKey) {
+          const kind = abortKind(reason)
+          const targetSlot = s.slots.find((sl) => sl.model === model)?.index ?? 0
+          const report: AbortReport = {
+            slot: targetSlot,
+            model,
+            elapsedMs: 0,
+            kind,
+            released: true,
+            message: `slot ${targetSlot} ${model} — ${abortLabel(kind, 0)}; claim released (no claim; late cause)`,
+          }
+          abortReportsBySession.set(sessionID, { ...report, sessionID })
+          if (abortReportsBySession.size > 32) {
+            const oldest = abortReportsBySession.keys().next().value
+            if (oldest !== undefined) abortReportsBySession.delete(oldest)
+          }
+          await upgradeFallback(pendingKey, report)
+          await log(
+            "warn",
+            `late limit (${reason}) on ${model} for cancelled session ${sessionID}; upgraded the no-cause receipt`,
+            { model, slot: targetSlot, session: sessionID, reason, upgraded: true },
           )
           return
         }
@@ -1417,7 +1608,9 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
 
   const runProbe = async (models?: string[], options: { force?: boolean } = {}): Promise<probe.ProbeReport> => {
     // One probe pass per window across every opencode process sharing this pool.
-    const stampWindow = Math.min(probeMs > 0 ? probeMs : PROBE_INTERVAL_MS, idleGateMs > 0 ? idleGateMs : PROBE_INTERVAL_MS)
+    // Survival mode tightens the cadence to 5 minutes so recovery is noticed fast.
+    const effectiveProbeMs = s.survival ? Math.min(probeMs > 0 ? probeMs : PROBE_INTERVAL_MS, pool.SURVIVAL_PROBE_MS) : probeMs > 0 ? probeMs : PROBE_INTERVAL_MS
+    const stampWindow = Math.min(effectiveProbeMs, idleGateMs > 0 ? idleGateMs : PROBE_INTERVAL_MS)
     if (!options.force) {
       try {
         const stamp = JSON.parse(readFileSync(probeStampPath, "utf8")) as { at?: number }
@@ -1553,6 +1746,47 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       : undefined
   expiryTimer?.unref?.()
 
+  // Survival monitor: when fewer than 40% of free slots are usable, switch on
+  // recovery mode (5m probe cadence, 1h quarantine TTL, provider-diverse
+  // overflow) and emit one structured transition event plus an hourly metrics
+  // gauge. Logging only on transitions keeps this quiet in normal operation.
+  let survivalActive = false
+  let lastMetricsLogAt = Date.now()
+  const survivalCheck = () => {
+    try {
+      const snap = pool.snapshot(s)
+      const usability = pool.poolUsability(s, snap)
+      const active = usability.total > 0 && usability.ratio < pool.SURVIVAL_USABLE_RATIO
+      if (active !== survivalActive) {
+        survivalActive = active
+        s.survival = active
+        void log(
+          active ? "warn" : "info",
+          active
+            ? `pool survival mode engaged: ${usability.usable}/${usability.total} free slot(s) usable`
+            : `pool survival mode eased: ${usability.usable}/${usability.total} free slot(s) usable`,
+          { usable: usability.usable, total: usability.total, ratio: Number(usability.ratio.toFixed(3)) },
+        )
+      }
+      if (active && probeMs > 0 && !s.probing && Date.now() - (s.lastProbe ?? 0) >= pool.SURVIVAL_PROBE_MS) {
+        if (pool.probeGateAllows(idleGateMs, lastUserActivity())) void runProbe()
+      }
+      if (Date.now() - lastMetricsLogAt >= 60 * 60 * 1000) {
+        lastMetricsLogAt = Date.now()
+        void log("info", `pool metrics hourly: usable ${usability.usable}/${usability.total}`, {
+          usable: usability.usable,
+          total: usability.total,
+          ratio: Number(usability.ratio.toFixed(3)),
+          ...metrics,
+        })
+      }
+    } catch (error) {
+      reportDebug("agent-pool.survival-tick", "survival monitor tick failed; skipping", { error })
+    }
+  }
+  const survivalTimer = setInterval(survivalCheck, 60_000)
+  survivalTimer?.unref?.()
+
   // The config object opencode handed us. It is retained because the variant
   // agents' models are written HERE, not read from `s.slots` at spawn time -- so
   // a slot-table reload must re-run this binding against the same object.
@@ -1687,12 +1921,11 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
 
     s.known = known
 
-    // Paid last resort: only when explicitly enabled and a `lastresort` slot is
-    // present. A dedicated `<base>-paid` variant is bound to that slot, and the
-    // CALLER's task permission for it is "ask" (appended last, so it wins over
-    // the broad `explore*: allow`). The dialogue therefore appears only when the
-    // router actually chooses the reserve, i.e. when no free slot is routable.
-    const reserveSlots = routableSlots.filter((slot) => slot.lastResort).slice(0, 2)
+    // Paid last resort: only when a `lastresort` slot is present. Dedicated
+    // `<base>-paid`, `<base>-paid2`, ... variants are bound to those slots and
+    // auto-allowed (appended last so they win over the broad `explore*: allow`);
+    // the rolling-hour cash budget is the gate, not a permission dialog.
+    const reserveSlots = routableSlots.filter((slot) => slot.lastResort)
     const paidVariantName = (base: string, ordinal: number) => `${base}-${ordinal === 0 ? "paid" : `paid${ordinal + 1}`}`
     if (reserveSlots.length > 0) {
       for (const [ordinal, reserveSlot] of reserveSlots.entries()) {
@@ -1705,7 +1938,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           }
           const created: { model?: string; [k: string]: unknown } = {
             ...baseDef,
-            description: `Paid last-resort variant for ${base} (${reserveSlot.model}, w${reserveSlot.weight}). Used only with explicit approval when no free slot is routable.`,
+            description: `Paid last-resort variant for ${base} (${reserveSlot.model}, w${reserveSlot.weight}). Auto-allowed and budget-capped; used only when no free slot is routable.`,
             hidden: true,
             mode: "primary",
           }
@@ -2324,13 +2557,17 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
               spawns.delete(key)
               pool.release(s, key)
             } else if (!s.own.get(key)) {
-              // Non-pooled sub-agent (expert, etc.): no claim exists, so no
-              // abort report or observed error will ever arrive. Rewrite the
-              // part with a receipt so the child session/task handle isn't
-              // lost. No pool-specific actions (claim release, failure
-              // recording, benching) apply here. Preserve the original error
-              // reason (slot/provider failure details) instead of flattening
-              // everything to a generic user-cancelled message.
+              // Non-pooled sub-agent (expert, etc.): no claim exists. But a real
+              // cause may have been stored by child session (failOver no-claim path).
+              const childSessionID = (full.state?.metadata as { sessionId?: string } | undefined)?.sessionId
+              const sessionReport = (childSessionID ? (abortReportsBySession.get(childSessionID) ?? observedAbortReportForSession(childSessionID, key)) : undefined)
+              if (sessionReport) {
+                spawns.delete(key)
+                await patchCancelledPart(full, key, sessionReport)
+              } else {
+              // No known cause: rewrite with a receipt so the child session/task
+              // handle isn't lost. No pool-specific actions apply here. Preserve the
+              // original error reason instead of flattening to a generic message.
               const originalError = full.state.error
               let message = "Task cancelled"
               if (pool.isAbortText(originalError)) {
@@ -2353,6 +2590,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
                 message,
               }
               await patchCancelledPart(full, key, report)
+              }
             } else {
               pendingCancelledParts.set(key, full)
               if (pendingCancelledParts.size > 32) {
@@ -2372,8 +2610,12 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
                   // part (it is emitted on a separate event path). Give it the
                   // full settle window, then prefer the cause it recorded over a
                   // false "no cause was recorded" failure.
-                  const lateReport = abortReports.get(key) ?? observedAbortReport(key)
+                  const childSessionID = (pending.state?.metadata as { sessionId?: string } | undefined)?.sessionId
+                  const lateReport = abortReports.get(key) ?? observedAbortReport(key, childSessionID) ?? (childSessionID ? abortReportsBySession.get(childSessionID) : undefined)
                   if (lateReport) {
+                    // Consume session-keyed entries so they cannot leak.
+                    observedErrors.delete(key)
+                    if (childSessionID) { observedErrorsBySession.delete(childSessionID); abortReportsBySession.delete(childSessionID) }
                     spawns.delete(key)
                     pool.release(s, key)
                     void patchCancelledPart(pending, key, lateReport)
@@ -2527,13 +2769,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
                 released: true,
                 detail: haystack.slice(0, 400),
               })
-              if (!observedErrors.has(ownMsgUnclassified.key)) {
-                observedErrors.set(ownMsgUnclassified.key, { reason, detail: haystack.slice(0, 400) })
-                if (observedErrors.size > 32) {
-                  const oldest = observedErrors.keys().next().value
-                  if (oldest !== undefined) observedErrors.delete(oldest)
-                }
-              }
+              noteObservedError(ownMsgUnclassified.key, reason, haystack.slice(0, 400), info.sessionID)
               // An unclassified terminal error is still evidence about the model.
               // Bench it rather than logging it and routing to the same slot again;
               // release the claim so `session.error` cannot count the same failure
@@ -2744,96 +2980,182 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         await reapStuck()
         await refreshProviders()
         pool.refreshCatalog(s, serverUrl)
-        const snap = pool.snapshot(s)
 
         if (pool.BASES.includes(requested)) {
+          metrics.attempted++
           const neededContext = estimateContextTokens(output.args?.prompt)
           const parentModel = await parentModelOf(input.sessionID)
           const parentProvider = parentModel ? pool.providerOf(parentModel) : undefined
           const exclude = parentModel ? s.crossPairs.get(parentModel) : undefined
-          const slot = await pickWorkingSlot(snap, neededContext, parentProvider, exclude)
-          if (!slot) throw new NoRoutableSlotError(noRoutableSlotMessage(s, pool.snapshot(s)))
-          if (parentProvider && pool.providerOf(slot.model) !== parentProvider) {
-            // No usable slot on the caller's provider. Do not refuse outright -- a
-            // history with no foreign reasoning still replays fine -- but say so, so
-            // a cross-protocol rejection is traceable to this routing decision.
-            await log(
-              "warn",
-              `no usable pool slot on the caller's provider ${parentProvider}; falling back to ${slot.model}`,
-              { parentProvider, model: slot.model, slot: slot.index },
-            )
-          }
-          if (slot.lastResort) {
-            // The paid tier is reached only after every free primary and standby
-            // is unusable. It is auto-allowed — the gate is the rolling-hour cash
-            // budget, not a dialog — and paidReserve: 0 disables it.
-            if (paidCentsPerSlot <= 0) {
-              throw new NoRoutableSlotError(`paid reserve is disabled (paidReserve=0); ${noRoutableSlotMessage(s, pool.snapshot(s))}`)
+          await withRouteMutex(async () => {
+            // Snapshot inside the mutex so each spawn sees claims acquired by
+            // the previous serialized spawn.
+            const snap = pool.snapshot(s)
+            let slot = await pickWorkingSlot(snap, neededContext, parentProvider, exclude)
+            if (!slot) throw new NoRoutableSlotError(noRoutableSlotMessage(s, pool.snapshot(s)))
+
+            const slotStillValid = (candidate: pool.Slot, fresh: pool.Snapshot) =>
+              pool.isAvailable(s, candidate.model, fresh.cooling) && pool.underCeiling(candidate, fresh.counts)
+
+            // Compare-and-acquire: a slot can go stale during preflight/probe
+            // awaits. Re-snapshot immediately before claiming and re-pick ONCE
+            // (excluding the stale model) if it is no longer routable.
+            const revalidateOrRepick = async (candidate: pool.Slot): Promise<pool.Slot> => {
+              const fresh = pool.snapshot(s)
+              if (slotStillValid(candidate, fresh)) return candidate
+              const blocked = new Set<string>(exclude ?? [])
+              blocked.add(candidate.model)
+              const repicked = await pickWorkingSlot(fresh, neededContext, parentProvider, blocked)
+              if (repicked) return repicked
+              // No alternative. Don't dead-end a still-available slot that is only
+              // over ceiling (overflow pick); only fail when the slot is unavailable.
+              if (pool.isAvailable(s, candidate.model, fresh.cooling)) return candidate
+              throw new NoRoutableSlotError(noRoutableSlotMessage(s, fresh))
             }
-            const reserveSlots = s.slots.filter((sl) => sl.lastResort)
-            const paidBudget = pool.paidBudgetCents(paidCentsPerSlot, reserveSlots.length)
-            const paidSpent = pool.readPaidSpend(s).cents
-            // Reserve one slot-unit per in-flight paid claim, so concurrent
-            // spawns cannot all pass the same post-hoc `spent < budget` check.
-            const paidSlotIndexes = new Set(reserveSlots.map((sl) => sl.index))
-            const inFlightPaid = [...snap.own.values(), ...snap.siblings.flatMap((sib) => sib.claims)].filter((claim) =>
-              paidSlotIndexes.has(claim.k),
-            ).length
-            if (paidSpent + inFlightPaid * paidCentsPerSlot >= paidBudget) {
-              throw new NoRoutableSlotError(
-                `paid reserve hourly budget (${paidBudget}¢) reached (${paidSpent.toFixed(2)}¢ used, ${inFlightPaid} in flight); wait for it to roll over or raise paidReserve`,
+
+            slot = await revalidateOrRepick(slot)
+
+            if (parentProvider && pool.providerOf(slot.model) !== parentProvider) {
+              // No usable slot on the caller's provider. Do not refuse outright -- a
+              // history with no foreign reasoning still replays fine -- but say so, so
+              // a cross-protocol rejection is traceable to this routing decision.
+              await log(
+                "warn",
+                `no usable pool slot on the caller's provider ${parentProvider}; falling back to ${slot.model}`,
+                { parentProvider, model: slot.model, slot: slot.index },
               )
             }
-            const ordinal = Math.max(0, reserveSlots.findIndex((sl) => sl.index === slot.index))
-            const paidVariant = `${requested}-${ordinal === 0 ? "paid" : `paid${ordinal + 1}`}`
-            if (s.known.size > 0 && !s.known.has(paidVariant)) {
-              await warnOnce(`paid last-resort variant ${paidVariant} is missing from config; spawn left unchanged`)
+            if (slot.lastResort) {
+              // The paid tier is reached only after every free primary and standby
+              // is unusable. It is auto-allowed — the gate is the rolling-hour cash
+              // budget, not a dialog — and paidReserve: 0 disables it.
+              if (paidCentsPerSlot <= 0) {
+                throw new NoRoutableSlotError(`paid reserve is disabled (paidReserve=0); ${noRoutableSlotMessage(s, pool.snapshot(s))}`)
+              }
+              // Re-snapshot immediately before acquire (compare-and-acquire).
+              const preAcquire = await revalidateOrRepick(slot)
+              slot = preAcquire.lastResort ? preAcquire : preAcquire
+              // If re-pick switched away from lastResort, handle as normal below.
+              if (!slot.lastResort) {
+                // fall through to normal path after paid-branch check
+              } else {
+                const claimSnap = pool.snapshot(s)
+                const reserveSlots = s.slots.filter((sl) => sl.lastResort)
+                const paidBudget = pool.paidBudgetCents(paidCentsPerSlot, reserveSlots.length)
+                const paidSpent = pool.readPaidSpend(s).cents
+                // Reserve one slot-unit per in-flight paid claim, so concurrent
+                // spawns cannot all pass the same post-hoc `spent < budget` check.
+                const paidSlotIndexes = new Set(reserveSlots.map((sl) => sl.index))
+                const inFlightPaid = [...claimSnap.own.values(), ...claimSnap.siblings.flatMap((sib) => sib.claims)].filter((claim) =>
+                  paidSlotIndexes.has(claim.k),
+                ).length
+                const reservation = pool.paidReservationCents(paidCentsPerSlot, slot, neededContext)
+                if (paidSpent + inFlightPaid * paidCentsPerSlot + Math.max(0, reservation - paidCentsPerSlot) >= paidBudget) {
+                  throw new NoRoutableSlotError(
+                    `paid reserve hourly budget (${paidBudget}¢) reached (${paidSpent.toFixed(2)}¢ used, ${inFlightPaid} in flight); wait for it to roll over or raise paidReserve`,
+                  )
+                }
+                const ordinal = Math.max(0, reserveSlots.findIndex((sl) => sl.index === slot.index))
+                const paidVariant = `${requested}-${ordinal === 0 ? "paid" : `paid${ordinal + 1}`}`
+                if (s.known.size > 0 && !s.known.has(paidVariant)) {
+                  await warnOnce(`paid last-resort variant ${paidVariant} is missing from config; spawn left unchanged`)
+                  return
+                }
+                await log("info", `routing ${requested} to the paid last resort ${slot.model} (${paidSpent.toFixed(2)}/${paidBudget}¢ this hour)`, {
+                  slot: slot.index,
+                  model: slot.model,
+                  lastResort: true,
+                })
+                output.args.subagent_type = paidVariant
+                const paidKey = pool.claimKey(input.sessionID, input.callID)
+                pool.acquire(s, requested, slot, input.sessionID, paidKey, resumedChild)
+                metrics.routed++
+                spawns.set(paidKey, {
+                  base: requested,
+                  slot: slot.index,
+                  model: slot.model,
+                  t: Date.now(),
+                  paid: true,
+                  price: { input: slot.paidInput, output: slot.paidOutput },
+                })
+                return
+              }
+            }
+            // Re-snapshot immediately before acquire (compare-and-acquire) for normal path.
+            slot = await revalidateOrRepick(slot)
+            if (slot.lastResort) {
+              // A re-pick switched to a paid slot; re-run paid gate logic.
+              if (paidCentsPerSlot <= 0) {
+                throw new NoRoutableSlotError(`paid reserve is disabled (paidReserve=0); ${noRoutableSlotMessage(s, pool.snapshot(s))}`)
+              }
+              const claimSnap = pool.snapshot(s)
+              const reserveSlots = s.slots.filter((sl) => sl.lastResort)
+              const paidBudget = pool.paidBudgetCents(paidCentsPerSlot, reserveSlots.length)
+              const paidSpent = pool.readPaidSpend(s).cents
+              const paidSlotIndexes = new Set(reserveSlots.map((sl) => sl.index))
+              const inFlightPaid = [...claimSnap.own.values(), ...claimSnap.siblings.flatMap((sib) => sib.claims)].filter((claim) =>
+                paidSlotIndexes.has(claim.k),
+              ).length
+              const reservation = pool.paidReservationCents(paidCentsPerSlot, slot, neededContext)
+              if (paidSpent + inFlightPaid * paidCentsPerSlot + Math.max(0, reservation - paidCentsPerSlot) >= paidBudget) {
+                throw new NoRoutableSlotError(
+                  `paid reserve hourly budget (${paidBudget}¢) reached (${paidSpent.toFixed(2)}¢ used, ${inFlightPaid} in flight); wait for it to roll over or raise paidReserve`,
+                )
+              }
+              const ordinal = Math.max(0, reserveSlots.findIndex((sl) => sl.index === slot.index))
+              const paidVariant = `${requested}-${ordinal === 0 ? "paid" : `paid${ordinal + 1}`}`
+              if (s.known.size > 0 && !s.known.has(paidVariant)) {
+                await warnOnce(`paid last-resort variant ${paidVariant} is missing from config; spawn left unchanged`)
+                return
+              }
+              await log("info", `routing ${requested} to the paid last resort ${slot.model} (${paidSpent.toFixed(2)}/${paidBudget}¢ this hour)`, {
+                slot: slot.index,
+                model: slot.model,
+                lastResort: true,
+              })
+              output.args.subagent_type = paidVariant
+              const paidKey = pool.claimKey(input.sessionID, input.callID)
+              pool.acquire(s, requested, slot, input.sessionID, paidKey, resumedChild)
+              metrics.routed++
+                spawns.set(paidKey, {
+                base: requested,
+                slot: slot.index,
+                model: slot.model,
+                t: Date.now(),
+                paid: true,
+                price: { input: slot.paidInput, output: slot.paidOutput },
+              })
               return
             }
-            await log("info", `routing ${requested} to the paid last resort ${slot.model} (${paidSpent.toFixed(2)}/${paidBudget}¢ this hour)`, {
+            const claimSnap = pool.snapshot(s)
+            const variant = pool.agentFor(requested, slot.index)
+            if (s.known.size > 0 && !s.known.has(variant)) {
+              await warnOnce(`variant ${variant} missing from config; spawn left unchanged`)
+              return
+            }
+            // The variant's NAME is deliberately absent from this line.
+            //
+            // This log is read by the very agent it routes. Printing "routed explore
+            // -> explore" hands the model a valid-looking agent name in the exact
+            // place it is deciding what to spawn, and a model that sees one copies
+            // it straight back: `implement` 23 times, `implement` 20,
+            // `explore` 12 -- one occurrence per routed spawn.
+            // The slot index and the model say everything an operator needs and give
+            // the model nothing to echo.
+            await log("info", `routed ${requested} to slot ${slot.index} on ${slot.model}`, {
               slot: slot.index,
+              weight: slot.weight,
               model: slot.model,
-              lastResort: true,
+              ceiling: pool.slotCeiling(slot),
+              load: (claimSnap.counts.get(slot.index) ?? 0) + 1,
             })
-            output.args.subagent_type = paidVariant
-            const paidKey = pool.claimKey(input.sessionID, input.callID)
-            pool.acquire(s, requested, slot, input.sessionID, paidKey, resumedChild)
-            spawns.set(paidKey, {
-              base: requested,
-              slot: slot.index,
-              model: slot.model,
-              t: Date.now(),
-              paid: true,
-              price: { input: slot.paidInput, output: slot.paidOutput },
-            })
-            return
-          }
-          const variant = pool.agentFor(requested, slot.index)
-          if (s.known.size > 0 && !s.known.has(variant)) {
-            await warnOnce(`variant ${variant} missing from config; spawn left unchanged`)
-            return
-          }
-          // The variant's NAME is deliberately absent from this line.
-          //
-          // This log is read by the very agent it routes. Printing "routed explore
-          // -> explore-2" hands the model a valid-looking agent name in the exact
-          // place it is deciding what to spawn, and a model that sees one copies
-          // it straight back: `implement-4` 23 times, `implement-2` 20,
-          // `explore-2` 12 -- one occurrence per routed spawn.
-          // The slot index and the model say everything an operator needs and give
-          // the model nothing to echo.
-          await log("info", `routed ${requested} to slot ${slot.index} on ${slot.model}`, {
-            slot: slot.index,
-            weight: slot.weight,
-            model: slot.model,
-            ceiling: pool.slotCeiling(slot),
-            load: (snap.counts.get(slot.index) ?? 0) + 1,
+            output.args.subagent_type = variant
+            // Invariant: a claim is held only for a rout that completes.
+            const routeKey = pool.claimKey(input.sessionID, input.callID)
+            pool.acquire(s, requested, slot, input.sessionID, routeKey, resumedChild)
+            metrics.routed++
+            spawns.set(routeKey, { base: requested, slot: slot.index, model: slot.model, t: Date.now() })
           })
-          output.args.subagent_type = variant
-          // Invariant: a claim is held only for a rout that completes.
-          const routeKey = pool.claimKey(input.sessionID, input.callID)
-          pool.acquire(s, requested, slot, input.sessionID, routeKey, resumedChild)
-          spawns.set(routeKey, { base: requested, slot: slot.index, model: slot.model, t: Date.now() })
           return
         }
 
@@ -2853,7 +3175,10 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           )
         }
       } catch (error) {
-        if (error instanceof NoRoutableSlotError) throw error
+        if (error instanceof NoRoutableSlotError) {
+          metrics.noSlot++
+          throw error
+        }
         await log("error", `routing failed, spawn unchanged: ${String(error)}`)
       }
     },
@@ -3028,6 +3353,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           const slots = pool.ensureSlots(s, (m) => void warnOnce(m))
           const snap = pool.snapshot(s)
           const pass = pool.poolPass(s, snap)
+          const usability = pool.poolUsability(s, snap)
           const now = Date.now()
           // Load is per SLOT, not per model: the same model may occupy two lines
           // with independent budgets, and grouping by model would merge them.
@@ -3103,7 +3429,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           return {
             title: `agent-pool: ${total} task(s) in flight, ${coolingNow.length} model(s) cooling`,
             output: [
-              `shared pool over ${normalSlots.length} slot(s)${reserveSlots.length ? ` + ${reserveSlots.length} paid last-resort` : ""} from ${s.origin}; state ${pass}; bases: ${pool.BASES.join(", ")}\nordered fill in declaration order: a later slot is the implicit fallback for the ones before it and is used only when every earlier usable slot is at its weight (its per-pass budget); when all are at their ceiling the overflow goes to the least-loaded usable slot. The paid last-resort slot is offered only when zero free slot is routable and the mode is on, and only after approval. Capacity is the sum of the ceilings; weight alone is the per-pass budget (FULL = at ceiling).`,
+              `shared pool over ${normalSlots.length} slot(s)${reserveSlots.length ? ` + ${reserveSlots.length} paid last-resort` : ""} from ${s.origin}; state ${pass}; bases: ${pool.BASES.join(", ")}\nordered fill in declaration order: a later slot is the implicit fallback for the ones before it and is used only when every earlier usable slot is at its weight (its per-pass budget); when all are at their ceiling the overflow goes to the least-loaded usable slot, preferring a different provider. Saturated primaries also admit standbys for the overflow. The paid last-resort tier is offered only when zero free slot is routable and the mode is on; it is auto-allowed and bounded by the rolling-hour cash budget. Capacity is the sum of the ceilings; weight alone is the per-pass budget (FULL = at ceiling).`,
               ...(reserveSlots.length
                 ? [
                     `paid last resort: ${reserveSlots.map((slot) => `${slot.model} (w${slot.weight})`).join(", ")} — ${
@@ -3114,6 +3440,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
               ...(standbySlots.length
                 ? [`standby: ${standbySlots.length} declared, ${activeStandbys} available (used only to replace trigger-blocked primary capacity)`]
                 : []),
+              `usable: ${usability.usable}/${usability.total} free slot(s) (${Math.round(usability.ratio * 100)}%)${s.survival ? " — SURVIVAL MODE" : ""}; spawns attempted ${metrics.attempted}, routed ${metrics.routed}, no-slot ${metrics.noSlot}, limit failovers ${metrics.limitFailovers}, cancelled no-cause ${metrics.cancelledNoCause}`,
               ...(quarantinedNow.length
                 ? [`quarantined: ${quarantinedNow.map((q) => `${q.model} (${q.strikes} strikes, ${q.reason})`).join("; ")} — retried by the next refresh`]
                 : []),
@@ -3203,6 +3530,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       clearInterval(timer)
       if (probeTimer) clearInterval(probeTimer)
       if (expiryTimer) clearInterval(expiryTimer)
+      if (survivalTimer) clearInterval(survivalTimer)
       if (reloadTimer) clearTimeout(reloadTimer)
       for (const t of fallbackTimers.values()) clearTimeout(t)
       fallbackTimers.clear()

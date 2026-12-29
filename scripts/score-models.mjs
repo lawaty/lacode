@@ -922,6 +922,7 @@ async function main() {
     minContext,
     minScore,
     learnedTpm,
+    enforceDiversity: true,
   })
   if (budgetHit) {
     warnings.push(`scan budget of ${budgetMin}m reached; providers not fully scanned keep their previous scores`)

@@ -191,19 +191,21 @@ A subagent replays the caller session's assistant history, including the reasoni
 ### US-52: Standby slots replace triggered capacity without rewriting the pool
 **As a** user whose pool loses slots to long cooldowns or repeated short failures, **I want** a set of standby slots that are used only to replace the lost capacity, **so that** the pool stays useful without rewriting `pool.txt` at runtime and the primary returns by itself when it recovers.
 
-The primary slots are followed by a standby section in the same file (`# --- standby ---`, or `standbySlots` in JSON). Standby models are injected as ordinary hidden variants at startup, so they are routable with no restart. They are **not** normal capacity: routing uses them only for the deficit left by a primary that is trigger-blocked — cooling for at least an hour (trigger 1), or quarantined for the cycle after repeated short failures (trigger 2). A short cooldown does not spend a standby. Because standbys come later in the one ordered list, the primary wins again the moment it is usable. Nothing rewrites the file at runtime.
+The primary slots are followed by a standby section in the same file (`# --- standby ---`, or `standbySlots` in JSON). Standby models are injected as ordinary hidden variants at startup, so they are routable with no restart. They are **not** normal capacity: routing uses them only for the deficit left by a primary that is trigger-blocked — cooling for at least an hour (trigger 1), quarantined for the cycle after repeated short failures (trigger 2), or **available but already saturated at its ceiling** (unmet overflow demand). A short cooldown without demand pressure does not spend a standby, and when no primary is usable at all standbys carry the work (Unit K). Because standbys come later in the one ordered list, the primary wins again the moment it is usable. Nothing rewrites the file at runtime. Standby entries in the refreshed pool stay on providers disjoint from the primaries, and quarantine expires after a bounded TTL (1h in survival mode, 6h otherwise) or as soon as an answering probe clears it.
 
 **Story ID(s) for tests:** US-52
 **Acceptance criteria:**
 - [ ] Given a flat pool with a `# --- standby ---` section, When it is parsed, Then the entries after the marker are standby slots and the earlier entries are not.
 - [ ] Given a JSON pool with a `standbySlots` array, When it is parsed, Then those entries are standby slots.
-- [ ] Given healthy primaries at their weight, When routing picks, Then it never chooses a standby, because standbys are not extra normal capacity.
+- [ ] Given healthy primaries below their ceilings, When routing picks, Then it never chooses a standby, because standbys are not extra normal capacity.
+- [ ] Given all healthy primaries are at their ceilings, When routing picks, Then a standby absorbs the overflow.
 - [ ] Given a primary cooling for at least the long-cooldown threshold, When routing picks, Then a standby replaces the lost capacity.
-- [ ] Given a primary cooling for only a short window, When routing picks, Then no standby is spent.
+- [ ] Given a primary cooling for only a short window and no saturated primary, When routing picks, Then no standby is spent.
 - [ ] Given a quarantined primary, When routing picks, Then a standby replaces its capacity.
+- [ ] Given when no primary is usable at all (even on short cooldowns), When routing picks, Then standbys carry the work.
 - [ ] Given a primary that has recovered, When routing picks, Then the primary is preferred over the standby again.
-- [ ] Given a pool with a standby block, When the refresh rewrites the primaries, Then the standby block is preserved and excluded from the structure and slot counts.
-- [ ] Given a quarantined model, When the next refresh's retry probe answers it, Then the quarantine is lifted; if it does not answer, it stays for another cycle.
+- [ ] Given a pool with a standby block, When the refresh rewrites the primaries, Then the standby block is preserved and excluded from the structure and slot counts; standby candidates exclude primary/paid providers.
+- [ ] Given a quarantined model, When the next refresh's retry probe or the 15m cooldown probe answers it, Then the quarantine is lifted; when its TTL elapses it is re-admitted automatically; otherwise it stays for another cycle.
 
 ### US-54: The paid last resort is two cheap opencode-go models, truly last and cash-capped
 **As a** user who does not want to pay often but also does not want a task delayed, **I want** two cheap paid opencode-go models as the final fallback with a cash budget, **so that** a total free-pool collapse still completes while paid spend stays bounded.
@@ -215,12 +217,27 @@ The paid tier sits after the standby block in the one ordered list; it is consul
 - [ ] Given the scan found at least two eligible paid opencode-go models, When the pool is built, Then two `lastresort` lines are written after the standby block, each weight 2, carrying the model's input/output price, regardless of the budget.
 - [ ] Given only one eligible model, When the pool is built, Then exactly one paid line is written.
 - [ ] Given the free primary and standby tiers are unusable, When a spawn is routed, Then the paid tier is used only after them.
-- [ ] Given one paid slot, When variants are bound, Then `<base>-paid` is auto-allowed; given two, Then `<base>-paid` and `<base>-paid2` are both auto-allowed.
+- [ ] Given N paid slots, When variants are bound, Then every `<base>-paidN` ordinal is created and auto-allowed (not just the first two).
 - [ ] Given `paidReserve` is `0` or absent, When a spawn would need the paid tier, Then it is refused with a "paid reserve is disabled" error.
 - [ ] Given a budget of 5¢ per slot and two paid slots (10¢/h), When the accumulated spend reaches 10¢ in the rolling hour, Then the next paid spawn is refused until the window rolls over.
 - [ ] Given a paid session's token usage and the model's per-1M price, When it completes, Then its cost in cents is added to the rolling spend.
 - [ ] Given the rolling hour elapses, When the spend is read again, Then the budget is reset.
 - [ ] Given `paidReserve` is enabled and a paid last-resort slot is cooling within its final 15 minutes, When the proactive cooldown probe runs, Then the paid slot is probed and re-admitted if it answers; given `paidReserve` is `0`, Then the automatic probe skips paid slots.
+- [ ] Given a large estimated prompt, When a paid spawn reserves budget, Then its reservation is at least the nominal per-slot allowance and grows with the estimated input tokens; the gate uses a fresh snapshot of in-flight paid claims.
+
+### US-59: Pool routing and refresh stay diverse and recover from parallel pressure
+**As a** user running many subagents against free-tier providers, **I want** the router and refresher to resist provider concentration, parallel races, and long-lived benches, **so that** one saturated provider cannot cascade into total pool collapse.
+
+**Story ID(s) for tests:** US-59
+**Acceptance criteria:**
+- [ ] Given concurrent spawns in one process, When they route, Then an in-process mutex serializes snapshot → pick → paid gate → acquire so claims spread across slots; `LACODE_POOL_ROUTE_MUTEX=0` restores the old path.
+- [ ] Given a chosen slot becomes unavailable or over ceiling during preflight awaits, When the spawn is about to acquire, Then it re-snapshots and re-picks at most once (excluding the stale model), or fails with no-routable-slot using the fresh snapshot.
+- [ ] Given a background probe holds `s.probing`, When a spawn preflights, Then it prefers a verified slot, then a usable non-recently-benched slot, before any blind pick.
+- [ ] Given the refresh enforces diversity, Then no provider keeps more than 30% of free weight (unless it is the only provider) nor more than 3 slots, standbys and paid winners are on providers disjoint from primaries, and a scarcity of fewer than four rankable providers relaxes the score floor by 15.
+- [ ] Given an `# exclude-provider: name until <date>` directive, When the date has passed, Then the exclusion lifts automatically.
+- [ ] Given fewer than 40% of free slots are usable, When the survival monitor ticks, Then survival mode engages: probe cadence tightens to 5 minutes, quarantine TTL shortens to 1 hour, and a structured transition event is emitted.
+- [ ] Given overflow (all usable slots at ceiling), When routing picks, Then it prefers the provider with lower aggregate load before slot index ties.
+- [ ] Given the plugin runs, Then `pool_status` reports the usable-slot ratio and spawn metrics (attempted/routed/no-slot/limit-failovers/cancelled-no-cause), and an hourly metrics event is logged.
 
 ### US-58: A mid-work interruption uses a fresh pool-routed spawn, and cooldowns reflect real limits
 **As a** user whose sub-agent slot gets rate-limited mid-work, **I want** the parent to start a fresh sub-agent routed by LaCode to a healthy slot with the interrupted task's context, **so that** work continues on usable capacity instead of looping on the failed slot or over-benching healthy providers.

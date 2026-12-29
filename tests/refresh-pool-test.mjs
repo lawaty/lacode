@@ -1011,6 +1011,29 @@ test("--no-retry still schedules nothing", () => {
   rmSync(home, { recursive: true, force: true })
 })
 
+test("[US-58] enforceDiversity trims concentration, disjoints standby/paid providers", () => {
+  const scores = makeScores({
+    paidReserve: {
+      winners: [
+        { ...RESERVE_WINNER, model: "opencode-go/paid-same" },
+        { ...RESERVE_WINNER, model: "google/paid-other" },
+      ],
+    },
+    providers: [
+      { provider: "mistral", rows: [{ model: "mistral/standby-other", ok: true, score: 90, context: 131072 }] },
+      { provider: "openrouter", rows: [{ model: "openrouter/standby-same", ok: true, score: 95, context: 131072 }] },
+    ],
+  })
+  const built = buildPool({ scores, currentPoolText: CURRENT_POOL, now: NOW, enforceDiversity: true })
+  const go = built.slots.filter((line) => line.startsWith("opencode-go/"))
+  assert.equal(go.length, 1, `diversity trim must leave one opencode-go slot, got ${JSON.stringify(go)}`)
+  assert.ok(built.warnings.some((w) => w.includes("provider diversity cap removed")), "trim must be warned")
+  assert.ok(!built.text.includes("opencode-go/paid-same"), "paid provider must not overlap a primary provider")
+  assert.ok(built.text.includes("google/paid-other"), "a paid winner on a disjoint provider stays")
+  assert.ok(built.text.includes("mistral/standby-other"), "a standby on a disjoint provider is included")
+  assert.ok(!built.text.includes("openrouter/standby-same"), "a standby on a primary provider is excluded")
+})
+
 test("a degenerate scan never replaces a healthy pool file", () => {
   const home = mkdtempSync(join(tmpdir(), "refresh-pool-guard-"))
   const conf = join(home, ".config", "lacode")

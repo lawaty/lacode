@@ -659,3 +659,101 @@ test("after-hook uses a recorded observed error instead of the no-cause fallback
     await cleanup()
   }
 })
+
+test("a real cause arriving after the 1.5s fallback window upgrades the cancelled part", async () => {
+  const { hooks, calls, toasts, cleanup } = await setup()
+  try {
+    const slot = await spawn(hooks)
+    await bindChild(hooks)
+    await emitCancelledPart(hooks)
+    await new Promise((r) => setTimeout(r, 1700))
+    const patches1 = calls.filter((call) => call.method === "PATCH")
+    assert.equal(patches1.length, 1, `expected one fallback PATCH, got ${patches1.length}`)
+    const body1 = JSON.parse(patches1[0].body)
+    assert.match(body1.state.error, /unexpected failure — no cause was recorded/)
+    // Real cause arrives late (after fallback window) - should upgrade.
+    await triggerFailover(hooks, slot)
+    await new Promise((r) => setTimeout(r, 50))
+    const patches2 = calls.filter((call) => call.method === "PATCH")
+    assert.equal(patches2.length, 2, `expected upgrade PATCH after late real cause, got ${patches2.length}`)
+    const body2 = JSON.parse(patches2[patches2.length - 1].body)
+    assert.match(body2.state.error, /rate limited/)
+    assert.doesNotMatch(body2.state.error, /no cause was recorded/)
+    assert.equal(toasts.length, 0, `must not raise a toast, got ${JSON.stringify(toasts)}`)
+  } finally {
+    await cleanup()
+  }
+})
+
+test("failOver no-claim cause stored by child session is matched when cancelled part arrives without derivable key", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cancelled-part-sessionkey-"))
+  const calls = []
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (url, init = {}) => {
+    const method = init.method ?? "GET"
+    calls.push({ url: String(url), method, body: typeof init.body === "string" ? init.body : undefined })
+    if (method === "PATCH") return new Response("{}", { status: 200, headers: { "content-type": "application/json" } })
+    return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  const slot = SLOTS[0]
+  const client = {
+    app: { log: async () => {} },
+    session: {
+      abort: async () => ({ data: true, response: { ok: true, status: 200 }, error: undefined, request: undefined }),
+      // identifyPooledSession returns pooled info but no matching spawn/own key will exist.
+      get: async () => ({ data: { id: "child-orphan", parentID: "parent-other" } }),
+      messages: async () => ({
+        data: [{ info: { role: "user", agent: "explore-1", model: { providerID: slot.provider, modelID: slot.modelID } } }],
+      }),
+    },
+    tui: { showToast: async () => {} },
+  }
+  const hooks = await AgentPool(
+    { client, serverUrl: new URL("http://127.0.0.1:59999") },
+    { id: "cancelled-part", dir, modelsFile: PRESET },
+  )
+  await hooks.config(shippedConfig())
+  try {
+    // Trigger failover for a session with no claim and no matching key; cause should be stored by session.
+    await hooks.event({
+      event: {
+        type: "message.updated",
+        properties: {
+          info: {
+            role: "assistant",
+            sessionID: "child-orphan",
+            providerID: slot.provider,
+            modelID: slot.modelID,
+            error: rateError("Rate limit exceeded"),
+          },
+        },
+      },
+    })
+    // Emit cancelled part for that child session (no derivable key/spawn) - should resolve by session.
+    await hooks.event({ event: { type: "message.part.updated", properties: { part: {
+      id: "part-orphan",
+      sessionID: "parent-other",
+      messageID: "msg-orphan",
+      type: "tool",
+      callID: "call-orphan",
+      tool: "task",
+      state: {
+        status: "error",
+        error: "Task cancelled",
+        input: { subagent_type: "explore", prompt: "x" },
+        metadata: { sessionId: "child-orphan" },
+        time: { start: 1, end: 2 },
+      },
+    } } } })
+    await new Promise((r) => setTimeout(r, 1700))
+    const patches = calls.filter((call) => call.method === "PATCH")
+    assert.equal(patches.length, 1, `expected one PATCH, got ${patches.length}`)
+    const body = JSON.parse(patches[0].body)
+    assert.match(body.state.error, /rate limited/)
+    assert.doesNotMatch(body.state.error, /no cause was recorded/)
+  } finally {
+    globalThis.fetch = realFetch
+    try { await hooks.dispose() } catch {}
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

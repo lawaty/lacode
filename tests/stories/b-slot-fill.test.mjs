@@ -343,6 +343,8 @@ test("[US-6] pool_status reports the routing state and marks the next slot witho
   const filling = await status()
   assert.equal(await status(), filling, `reading twice must not change the pool:\n${filling}`)
   assert.match(filling, /state 1/, `the status must name the current state:\n${filling}`)
+  assert.match(filling, /usable: \d+\/\d+/, `the status must report the usable-slot gauge:\n${filling}`)
+  assert.match(filling, /spawns attempted \d+/, `the status must report spawn metrics:\n${filling}`)
   assert.equal(markedSlot(filling), 2, `the fill state must mark the next under-weight slot:\n${filling}`)
   assert.equal(await spawnExplore(hooks, "status-1"), "explore-2", "the marked slot must be the next spawn")
 

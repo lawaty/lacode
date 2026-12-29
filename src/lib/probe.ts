@@ -2,6 +2,7 @@ import {
   AUTH_FAILURE_COOLDOWN_MS,
   AUTH_FAILURE_REASON,
   clearCooldowns,
+  clearQuarantine,
   coolUnavailable,
   FALLBACK_SLOTS,
   isAbortText,
@@ -345,6 +346,9 @@ const probeOne = async (client: ProbeClient, opts: ProbeOptions, model: string, 
     if (!timedOut && failure === undefined && result?.data?.info !== undefined) {
       // It answered. This is the fact the whole module exists to obtain.
       clearCooldowns(s, [model])
+      // An answer also lifts a trigger-2 quarantine; the 15m probe is a faster
+      // recovery path than waiting for the 12h refresh.
+      clearQuarantine(s, [model])
       // Only route preflight (benchFailures) proves the slot is usable for a
       // spawn right now. A background cooldown re-check clears the cooldown but
       // must not grant the TTL trust that skips route preflight.
@@ -571,9 +575,6 @@ export async function probeCooling(client: ProbeClient, opts: ProbeOptions): Pro
       strike.until > at &&
       strike.until - at <= NEAR_RESET_PROBE_MS &&
       (wanted === undefined || wanted.has(strike.model)) &&
-      // A quarantined model is out until the next refresh; probing it every 15m
-      // would burn a request each cycle and record strike noise for nothing.
-      s.quarantine?.has(strike.model) !== true &&
       // Paid last-resort slots join the same cooldown probe: a provider-side
       // limit can lift before its recorded window, and without a probe the stale
       // cooldown would keep the reserve out for days. The plugin only passes
@@ -585,6 +586,15 @@ export async function probeCooling(client: ProbeClient, opts: ProbeOptions): Pro
       // final 15 minutes; this additionally keeps daily records unprobed even then.
       !((strike.cause === "daily-quota" || strike.daily === true) && at < strike.until),
   )
+  // A quarantined model has no ordinary cooling window to wait out; include it
+  // so the 15m probe can clear the quarantine as soon as the model answers.
+  for (const model of (s.quarantine ?? new Map()).keys()) {
+    if (cooling.has(model)) continue
+    if (wanted !== undefined && !wanted.has(model)) continue
+    const rec = s.quarantine.get(model)
+    if (!rec) continue
+    candidates.push({ model, until: at, strikes: rec.strikes, reason: rec.reason, last: rec.at ?? at })
+  }
   if (candidates.length === 0) return empty
 
   s.probing = true
@@ -722,7 +732,18 @@ export async function pickWorkingSlot(client: ProbeClient, opts: PreflightPickOp
     }
     const outcome = outcomes[0]
     if (outcome?.ok) return slot
-    if (!outcome) break // probe could not run (e.g. state busy): do not add delay
+    if (!outcome) {
+      // Probe could not run / returned empty (e.g. background probe in flight).
+      // Do not return an unchecked arbitrary pick; use the same non-blind
+      // fallback preference as the s.probing path.
+      snapNow = snapshot(s)
+      const notRecentlyBenched = (candidate: Slot) => !s.strikes.has(candidate.model) && !snapNow.cooling.has(candidate.model)
+      return (
+        pickTrustedSlot(s, snapNow, opts.neededContext, opts.preferProvider, opts.exclude, ttlMs) ??
+        pickSlot(s, snapNow, opts.neededContext, opts.preferProvider, opts.exclude, notRecentlyBenched) ??
+        pickSlot(s, snapNow, opts.neededContext, opts.preferProvider, opts.exclude)
+      )
+    }
     failedProbe = true
     await opts.onSkip?.(outcome)
     snapNow = snapshot(s)

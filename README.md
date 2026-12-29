@@ -336,12 +336,19 @@ entries are folded onto the tail of the same ordered list.
 
 The refresh caps a **shared provider** (Google, Groq, Cloudflare, openrouter, …)
 at two slots, because its free models spend one quota window; `opencode-go` is
-treated as per-model and is not capped. Set `paidReserve: true`
-in the plugin options to add one weight-2 paid opencode-go last resort: the
-cheapest eligible model is chosen from the catalogue, auto-rewired when the
-cheapest changes, and used only when no free slot is routable and after the
-native approval dialog. It is off by default, so nothing is spent unless you
-enable it.
+treated as per-model and is not capped. The refresh also keeps provider diversity
+bounded (no provider dominates the free weight or slot count), keeps standbys and
+the paid reserve on providers disjoint from the primary pool, relaxes the score
+floor when rankable providers are scarce, and expires `# exclude-provider: name
+until <date>` directives automatically.
+
+Set `paidReserve: true` in the plugin options to enable the paid opencode-go last
+resort at **5¢ per paid slot per rolling hour** (two paid slots = 10¢/h); a number
+sets cents per slot. Up to every `lastresort` line gets an auto-allowed `<base>-paidN`
+variant (no approval dialog — the cash budget is the gate), used only when no free
+primary or standby is routable. The generated `lastresort` lines stay warm even at
+`0`, and spent budget is charged from actual token usage. It is off by default, so
+nothing is spent unless you enable it.
 
 A model that rate-limits or runs out of quota is benched until its window ends,
 so one sick provider does not take the pool with it. A daily/quota error on a
