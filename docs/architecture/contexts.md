@@ -40,7 +40,7 @@ tests/
       infrastructure/
 ```
 
-This is a target shape, not a mandate to create empty directories. A feature may initially contain only the layers it actually needs. Keep tests beside the feature boundary they verify. The root entry point is the only composition root; it wires feature-owned adapters and use cases but contains no business policy.
+This is a target shape, not a mandate to create empty directories. A feature may initially contain only the layers it actually needs. Keep tests beside the feature boundary they verify. The only cross-feature composition points are the two delivery roots: `src/index.ts` for the OpenCode server plugin and `src/tui.ts` for the native TUI plugin. Both wire feature-owned adapters and use cases but contain no business policy.
 
 ## Relationships
 
