@@ -115,6 +115,32 @@ LaCode provides two primary agents in addition to Cartographer:
 
 Existing user-defined agents with these names are preserved.
 
+## SSH and remote desktop integration
+
+When LaCode runs on a remote host, it can deliver worker-completion notifications to the local desktop and can request a clipboard image through a restricted SSH forced command.
+
+On the remote host, create `~/.config/opencode/remote.env` with:
+
+```dotenv
+OC_LOCAL_USER=desktop-user
+OC_LOCAL_HOST=desktop-host
+OC_NOTIFY_KEY=/home/remote-user/.ssh/lacode_notify
+OC_TUNNEL_PORT=10022
+```
+
+Set `OC_LOCAL_HOST` when the desktop is directly reachable. Otherwise omit it and establish the SSH reverse-forward on `OC_TUNNEL_PORT` (default 10022); LaCode connects to `desktop-user@localhost`.
+
+On the desktop, install the `lacode-remote-receiver` executable as an SSH forced command in the dedicated key's `authorized_keys` entry. Keep OpenSSH's `restrict` option enabled. The forced command must invoke the receiver executable, not a shell wrapper that evaluates `SSH_ORIGINAL_COMMAND`. The receiver accepts only the fixed `clipboard-image` verb or a validated base64url notification payload; it never evaluates remote command text.
+
+Clipboard reads on the desktop are disabled by default. To opt in, add this to the desktop's `~/.config/opencode/receive.env`:
+
+```dotenv
+LACODE_RECEIVE_CLIPBOARD=1
+LACODE_IMAGE_MAX_BYTES=4194304
+```
+
+Worker completion notifications use the same restricted SSH route when a remote endpoint is configured. Notification delivery is best-effort and cannot fail worker-result delivery. Clipboard payloads are bounded and image types are validated on both sides.
+
 ## Voice dictation
 
 The voice TUI adapter is published as the `@lawaty/lacode/tui` entry point. Enable it in the OpenCode TUI plugin configuration and set options such as:
