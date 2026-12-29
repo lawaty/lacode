@@ -33,7 +33,8 @@ export async function build() {
         external,
         logLevel: "silent",
       })
-      if (entry.output === "dist/lacode-voice.js") await chmod(staged, 0o755)\n      await rename(staged, output)
+      if (entry.output === "dist/lacode-voice.js") await chmod(staged, 0o755)
+      await rename(staged, output)
     } catch (error) {
       await rm(staged, { force: true })
       throw error
