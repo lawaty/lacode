@@ -28,5 +28,6 @@ export interface NotificationClaimStore {
   claimOnce(key: string, ttlMs?: number): Promise<boolean>
   releaseOnce(key: string): Promise<void>
   claimCompletion(sessionID: string): Promise<boolean>
+  completeCompletion(sessionID: string): Promise<void>
   releaseCompletion(sessionID: string): Promise<void>
 }
