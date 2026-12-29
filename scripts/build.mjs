@@ -1,4 +1,4 @@
-import { mkdir, rename, rm } from "node:fs/promises"
+import { chmod, mkdir, rename, rm } from "node:fs/promises"
 import { basename, dirname, join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import * as esbuild from "esbuild"
@@ -33,7 +33,7 @@ export async function build() {
         external,
         logLevel: "silent",
       })
-      await rename(staged, output)
+      if (entry.output === "dist/lacode-voice.js") await chmod(staged, 0o755)\n      await rename(staged, output)
     } catch (error) {
       await rm(staged, { force: true })
       throw error
