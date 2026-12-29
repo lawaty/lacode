@@ -1,18 +1,80 @@
 import { spawn } from "node:child_process"
-import type { RemoteNotification } from "../domain/remote-notification.ts"
 
-export function deliverDesktopNotification(notification: RemoteNotification, platform: NodeJS.Platform = process.platform): Promise<boolean> {
-  const args: [string, string[]] = platform === "darwin"
-    ? ["osascript", ["-e", "on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run", notification.title, notification.message]]
-    : platform === "win32"
-      ? ["powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-          "Add-Type -AssemblyName System.Windows.Forms; $n=New-Object System.Windows.Forms.NotifyIcon; $n.Icon=[System.Drawing.SystemIcons]::Information; $n.BalloonTipTitle=$args[0]; $n.BalloonTipText=$args[1]; $n.Visible=$true; $n.ShowBalloonTip(5000); Start-Sleep -Seconds 6; $n.Dispose()",
-          notification.title, notification.message]]
-      : ["notify-send", ["--urgency=" + notification.urgency, notification.title, notification.message]]
+type Urgency = "low" | "normal" | "critical"
+export type DesktopNotificationRequest = {
+  title: string
+  message: string
+  urgency: Urgency
+  requestIDs?: string[]
+}
+
+type CommandResult = { ok: boolean; stdout: string; timedOut: boolean }
+
+function run(command: string, args: string[], timeoutMs = 2_000): Promise<CommandResult> {
   return new Promise(resolve => {
-    const child = spawn(args[0], args[1], { stdio: "ignore", windowsHide: true })
-    const timer = setTimeout(() => child.kill("SIGKILL"), 7000)
-    child.once("error", () => { clearTimeout(timer); resolve(false) })
-    child.once("close", code => { clearTimeout(timer); resolve(code === 0) })
+    let settled = false
+    let stdout = ""
+    const child = spawn(command, args, { stdio: ["ignore", "pipe", "ignore"], windowsHide: true })
+    const finish = (result: CommandResult) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(result)
+    }
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL")
+      finish({ ok: false, stdout, timedOut: true })
+    }, timeoutMs)
+    timer.unref?.()
+    child.stdout?.on("data", chunk => {
+      if (stdout.length < 200) stdout += String(chunk)
+    })
+    child.on("error", () => finish({ ok: false, stdout, timedOut: false }))
+    child.on("exit", code => finish({ ok: code === 0, stdout, timedOut: false }))
   })
+}
+
+export async function deliverDesktopNotification(request: DesktopNotificationRequest): Promise<{ delivered: boolean; action?: string }> {
+  const title = request.title.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 160)
+  const message = request.message.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 1200)
+  const urgency = request.urgency
+  const actionable = Boolean(request.requestIDs?.length)
+
+  if (process.platform === "linux") {
+    const base = ["--app-name=LaCode", "--urgency=" + urgency, "--expire-time=0", "--", title, message]
+    if (actionable) {
+      const result = await run("notify-send", [
+        "--app-name=LaCode", "--urgency=" + urgency, "--expire-time=0",
+        "--action=once=Allow once", "--action=always=Always allow", "--action=reject=Reject",
+        "--wait", "--", title, message,
+      ], 10 * 60_000 + 30_000)
+      if (result.ok || result.timedOut) {
+        const action = result.stdout.trim()
+        return { delivered: true, ...(action ? { action } : {}) }
+      }
+    }
+    const result = await run("notify-send", base)
+    return { delivered: result.ok }
+  }
+
+  if (process.platform === "darwin") {
+    const script = 'display notification (item 1 of argv) with title (item 2 of argv)'
+    const result = await run("osascript", ["-e", script, message, title])
+    return { delivered: result.ok }
+  }
+
+  if (process.platform === "win32") {
+    const script = [
+      '$title = $args[0]; $message = $args[1]',
+      '[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null',
+      '$xml = New-Object Windows.Data.Xml.Dom.XmlDocument',
+      '$xml.LoadXml("<toast><visual><binding template=\"ToastGeneric\"><text>$([System.Security.SecurityElement]::Escape($title))</text><text>$([System.Security.SecurityElement]::Escape($message))</text></binding></visual></toast>")',
+      '$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)',
+      '[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("LaCode").Show($toast)',
+    ].join("; ")
+    const result = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script, title, message])
+    return { delivered: result.ok }
+  }
+
+  return { delivered: false }
 }
