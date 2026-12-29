@@ -217,6 +217,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     },
     runtime: new OpenCodeNotificationRuntime(client, directory),
     desktopNotification,
+    soundEnabled,
     preferences: { read: async () => settings.sessionExperience ?? {}, write: async () => {} },
     log,
   })
