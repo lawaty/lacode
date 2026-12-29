@@ -2,14 +2,51 @@ import { mkdir, rename, rm } from "node:fs/promises"
 import { dirname, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import * as esbuild from "esbuild"
-const root=resolve(dirname(fileURLToPath(import.meta.url)),"..")
-const output=resolve(root,"dist/index.js")
-const staged=resolve(root,"dist/.index.js.tmp")
-export async function build(){
- await mkdir(dirname(output),{recursive:true})
- await esbuild.build({entryPoints:[resolve(root,"src/index.ts")],outfile:staged,bundle:true,format:"esm",platform:"node",target:"node22",external:["@opencode-ai/plugin","@opencode-ai/sdk","jsonc-parser","node:*"],logLevel:"silent"})
- await rename(staged,output); return output
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..")
+const entries = [
+  { input: "src/index.ts", output: "dist/index.js" },
+  { input: "src/contexts/voice-vocabulary/infrastructure/cli/voice-cli.ts", output: "dist/lacode-voice.js" },
+]
+const external = [
+  "@opencode-ai/plugin",
+  "@opencode-ai/sdk",
+  "@picovoice/porcupine-node",
+  "vosk",
+  "zod",
+  "node:*",
+]
+
+export async function build() {
+  for (const entry of entries) {
+    const output = resolve(root, entry.output)
+    const staged = resolve(root, "dist/." + output.split("/").pop() + ".tmp")
+    await mkdir(dirname(output), { recursive: true })
+    try {
+      await esbuild.build({
+        entryPoints: [resolve(root, entry.input)],
+        outfile: staged,
+        bundle: true,
+        format: "esm",
+        platform: "node",
+        target: "node22",
+        external,
+        logLevel: "silent",
+      })
+      await rename(staged, output)
+    } catch (error) {
+      await rm(staged, { force: true })
+      throw error
+    }
+  }
+  return entries.map(entry => resolve(root, entry.output))
 }
-if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
- try{console.log(`built ${await build()}`)}catch(error){await rm(staged,{force:true});console.error(error);process.exitCode=1}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    for (const output of await build()) console.log("built " + output)
+  } catch (error) {
+    console.error(error)
+    process.exitCode = 1
+  }
 }
