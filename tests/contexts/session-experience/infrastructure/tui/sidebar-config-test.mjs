@@ -212,7 +212,7 @@ test("loadSidebarConfig uses default XDG path when no options/env path", () => {
   const xdg = join(home, "xdg")
   const path = join(xdg, "lacode", "sidebar.json")
   mkdirSync(join(xdg, "lacode"), { recursive: true })
-  writeFileSync(path, JSON.stringify({ sections: [{ id: "timeline" }] }))
+  writeFileSync(path, JSON.stringify({ sections: [{ id: "pool-slots" }] }))
 
   const result = loadSidebarConfig({}, { XDG_CONFIG_HOME: xdg }, home)
   assert.deepEqual(ids(result.sections), ["pool-slots"])
