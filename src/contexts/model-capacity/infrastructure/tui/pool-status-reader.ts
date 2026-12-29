@@ -23,8 +23,7 @@ export function createOpenCodePoolStatusReader(api: TuiPluginApi, directory = pr
       repository = new FileModelCapacityRepository(paths.data.state)
       loadAvailability = createOpenCodeModelAvailabilityLoader(api.client as unknown as Client, directory)
     })()
-    return initialized
-  }
+    try {\n      return await initialized\n    } catch (error) {\n      initialized = undefined\n      throw error\n    }\n  }
 
   return {
     async read() {
