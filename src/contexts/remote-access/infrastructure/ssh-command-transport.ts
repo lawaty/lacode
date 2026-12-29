@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process"
 import type { RemoteCommand, RemoteCommandTransport, RemoteCommandResult } from "../application/ports.ts"
 import type { RemoteEndpoint } from "../domain/remote-endpoint.ts"
+import { encodeRemoteNotificationCommand } from "../domain/remote-notification.ts"
 
 export class SshCommandTransport implements RemoteCommandTransport {
   execute(endpoint: RemoteEndpoint, command: RemoteCommand, options: { timeoutMs?: number; maxOutputBytes?: number } = {}): Promise<RemoteCommandResult> {
@@ -20,7 +21,7 @@ export class SshCommandTransport implements RemoteCommandTransport {
         return
       }
       const target = endpoint.host ? `${endpoint.user}@${endpoint.host}` : `${endpoint.user}@localhost`
-      const args = [
+      const remoteCommand = typeof command === "string" ? command : encodeRemoteNotificationCommand(command)\n      const args = [
         "-T",
         "-o", "BatchMode=yes",
         "-o", `ConnectTimeout=${Math.max(1, Math.ceil(endpoint.connectTimeoutMs / 1000))}`,
