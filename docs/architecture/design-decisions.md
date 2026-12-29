@@ -95,3 +95,22 @@ YKB, YOLO permissions, Review Mode, remote SSH awareness, transcription/vocabula
 ## D-020 — Pool status is a stable read model, presentation is replaceable
 
 Model Capacity exposes a live, read-only status snapshot/stream with per-slot state, active/max parallel sessions, cooldown expiry and remaining time, role/order, and concise unavailability reason. A native OpenCode sidebar and CLI/TUI htop-style table are candidate presentations. Both consume the same application read model; neither owns or mutates pool state. Select the first presentation after verifying supported OpenCode extension surfaces.
+
+## D-021 — Provider-diverse pool generation with Go-first capacity
+
+The generated primary pool is provider-diverse by default while deliberately prioritizing OpenCode Go free capacity. Selection is performed in rounds: prefer one eligible quota domain per independent provider before allocating a second slot to any provider. A quota domain is the provider-wide shared bucket unless the provider manifest explicitly declares independent per-model quota windows. Aliases that resolve to the same upstream quota domain are never counted as independent diversity.
+
+OpenCode Go free models form the preferred head of the ordered primary pool. Their combined configured concurrency should normally provide approximately 6–10 parallel tasks, using weights 3–4 and multiple eligible Go models where available. Other providers contribute a dynamic additional capacity target, normally approximately 6–10 parallel tasks in aggregate, but only within observed/declared provider limits. Shared-bucket providers default to at most one selected model/slot and low weight (1–2); providers with independent per-model windows may contribute multiple models, still with low per-slot weights (1–2). OpenCode free models remain a fallback tail and may use weights 3–4 where their shared quota policy and runtime capacity justify it.
+
+The builder must prefer provider diversity over raw score when the pool is oversubscribed, then use operational score to choose within each provider/quota domain. It must preserve explicit exclusions, hard-failure exclusions, cooldown/availability evidence, current working pool on incomplete scans, standby slots, and paid last-resort slots. It must fail closed rather than replace a healthy pool with an incomplete or materially degraded selection.
+
+**Rationale:** A high-scoring but provider-concentrated pool can lose most of its capacity when one provider or shared quota bucket becomes unavailable. Slot count alone is not capacity; weights and concurrency ceilings express parallel capacity, while quota domains express correlated failure.
+
+**Constraints:**
+- Provider manifest is the source of truth for shared-provider versus per-model quota independence; unknown providers are treated as shared until evidence says otherwise.
+- First-pass selection maximizes distinct independent providers/quota domains; later passes may allocate additional eligible model-specific domains.
+- Do not interpret multiple model IDs sharing one bucket as multiple independent providers.
+- OpenCode Go priority is an ordering/capacity preference, not permission to exceed provider/model limits.
+- Keep slot count, per-slot weight, per-slot ceiling, and aggregate parallel capacity as separate values.
+- Builder output must be deterministic for identical inputs and fully covered by pure selection tests.
+- No live credentials, provider responses, or account-specific model IDs are embedded in the package defaults.
