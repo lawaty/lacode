@@ -6,6 +6,7 @@ import { FileProjectVocabularyReader } from "../../../voice-vocabulary/infrastru
 import { processVoiceInput } from "../../../voice-vocabulary/application/process-voice-input.ts"
 import { resolveVoiceConfig } from "../../../voice-vocabulary/infrastructure/voice/config.ts"
 import { readModes, toggleMode } from "../../../permission-policy/infrastructure/opencode/modes.ts"
+import { installClipboardShim, readShimLogEntries, shimHopMessage, shimLogPath } from "../../../clipboard/infrastructure/tui/clipboard-shim.ts"
 
 type VoiceTuiOptions = {
   enabled?: boolean
