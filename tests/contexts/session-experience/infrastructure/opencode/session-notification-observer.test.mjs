@@ -131,3 +131,31 @@ test("nested child questions are rejected so they cannot stall a delegated paren
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test("root completion waits until delegated workers are terminal", async () => {
+  const root = await mkdtemp(join(tmpdir(), "lacode-session-notify-"))
+  try {
+    let workerActive = true
+    const sent = []
+    const observer = createOpenCodeSessionNotificationObserver({
+      client: { session: { get: async ({ path }) => ({ data: { id: path.id, title: "Parent task" } }) } },
+      directory: root,
+      notifications: createSessionNotificationService({
+        delivery: { send: async input => { sent.push(input); return true } },
+      }),
+      isYoloEnabled: () => false,
+      isYoloPermission: () => false,
+      hasActiveWorkers: async () => workerActive,
+      claims: new FileNotificationClaimStore(root),
+    })
+    await observer.onEvent({ type: "session.status", properties: { sessionID: "root", status: { type: "busy" } } })
+    await observer.onEvent({ type: "session.idle", properties: { sessionID: "root" } })
+    assert.equal(sent.length, 0)
+    workerActive = false
+    await observer.onEvent({ type: "session.idle", properties: { sessionID: "root" } })
+    assert.equal(sent.length, 1)
+    observer.dispose()
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
