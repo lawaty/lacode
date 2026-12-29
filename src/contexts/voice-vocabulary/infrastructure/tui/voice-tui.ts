@@ -12,6 +12,7 @@ export type VoiceTuiOptions = {
   dictateKey?: string
   answerKey?: string
   answers?: boolean
+  dictation?: boolean
 }
 
 type QuestionRequest = {
@@ -189,24 +190,32 @@ export function createVoiceTuiContribution(api: TuiPluginApi, options: VoiceTuiO
   }
 
   const commands = [
-    {
+    ...(options.dictation === false ? [] : [{
       name: "lacode.voice.dictate",
       title: "LaCode: voice dictate",
       category: "LaCode",
       namespace: "palette",
       run: dictate,
-    },
-    {
+    }]),
+    ...(options.answers === false ? [] : [{
       name: "lacode.voice.answer",
       title: "LaCode: answer pending request by voice",
       category: "LaCode",
       namespace: "palette",
       run: answer,
-    },
+    }]),
   ]
   const bindings = [
-    { key: options.dictateKey ?? "<leader>v", cmd: "lacode.voice.dictate", desc: "LaCode voice dictation" },
-    { key: options.answerKey ?? "<leader>a", cmd: "lacode.voice.answer", desc: "LaCode voice answer" },
+    ...(options.dictation === false ? [] : [{
+      key: options.dictateKey ?? "<leader>v",
+      cmd: "lacode.voice.dictate",
+      desc: "LaCode voice dictation",
+    }]),
+    ...(options.answers === false ? [] : [{
+      key: options.answerKey ?? "<leader>a",
+      cmd: "lacode.voice.answer",
+      desc: "LaCode voice answer",
+    }]),
   ]
   return { commands, bindings }
 }
