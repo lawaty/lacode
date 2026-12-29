@@ -67,49 +67,7 @@ export function createVoiceTuiContribution(api: TuiPluginApi, options: VoiceTuiO
   let activeMode: "dictate" | "answer" = "dictate"
   let activeRequest: PendingRequest | undefined
   let daemonConnected = false
-  const daemon = options.useDaemon ? createVoiceClient({
-    host: options.daemonHost ?? config.host,
-    port: options.daemonPort ?? config.port,
-    onConnectionChange: connected => {
-      daemonConnected = connected
-      if (connected) {
-        daemon.send({ t: "hello", v: VOICE_PROTOCOL_VERSION, client: "opencode-tui" })
-        daemon.send({ t: "claim" })
-        toast("Voice daemon connected")
-      }
-    },
-    onMessage: message => {
-      if (message.t === "welcome" && message.v !== VOICE_PROTOCOL_VERSION) {
-        toast("Voice daemon protocol mismatch", "error")
-      } else if (message.t === "state" && message.phase === "recording") {
-        toast("Voice daemon recording…")
-      } else if (message.t === "state" && message.phase === "transcribing") {
-        toast("Voice daemon transcribing…")
-      } else if (message.t === "error") {
-        toast(message.message, "error")
-      } else if (message.t === "transcript") {
-        void (async () => {
-          const text = cleanTranscript(message.text)
-          if (!text) { toast("Nothing transcribed", "warning"); return }
-          try {
-            if (activeMode === "answer" && activeRequest) await answerWithText(text, activeRequest)
-            else {
-              await api.client.tui.appendPrompt({ text })
-              if (options.submit === true) await api.client.tui.submitPrompt()
-              toast(text.slice(0, 72), "success")
-            }
-          } catch (error) {
-            toast(error instanceof Error ? error.message : String(error), "error")
-          } finally {
-            activeMode = "dictate"
-            activeRequest = undefined
-          }
-        })()
-      }
-    },
-  }) : undefined
-  if (daemon) daemon.start()
-  api.lifecycle.onDispose(() => { recorder.abort(); daemon?.stop() })
+  let daemon: ReturnType<typeof createVoiceClient> | undefined
 
   const toast = (message: string, variant: "info" | "success" | "warning" | "error" = "info") => {
     api.ui.toast({ title: "LaCode voice", message, variant, duration: 4000 })
@@ -168,6 +126,52 @@ export function createVoiceTuiContribution(api: TuiPluginApi, options: VoiceTuiO
     const labels = answers.map(answer => answer.join(", ")).filter(Boolean).join("; ")
     toast(labels || "Answer submitted", "success")
   }
+
+  let daemonConnected = false
+  let daemon: ReturnType<typeof createVoiceClient> | undefined
+  if (options.useDaemon) daemon = createVoiceClient({
+    host: options.daemonHost ?? config.host,
+    port: options.daemonPort ?? config.port,
+    onConnectionChange: connected => {
+      daemonConnected = connected
+      if (connected) {
+        daemon.send({ t: "hello", v: VOICE_PROTOCOL_VERSION, client: "opencode-tui" })
+        daemon.send({ t: "claim" })
+        toast("Voice daemon connected")
+      }
+    },
+    onMessage: message => {
+      if (message.t === "welcome" && message.v !== VOICE_PROTOCOL_VERSION) {
+        toast("Voice daemon protocol mismatch", "error")
+      } else if (message.t === "state" && message.phase === "recording") {
+        toast("Voice daemon recording…")
+      } else if (message.t === "state" && message.phase === "transcribing") {
+        toast("Voice daemon transcribing…")
+      } else if (message.t === "error") {
+        toast(message.message, "error")
+      } else if (message.t === "transcript") {
+        void (async () => {
+          const text = cleanTranscript(message.text)
+          if (!text) { toast("Nothing transcribed", "warning"); return }
+          try {
+            if (activeMode === "answer" && activeRequest) await answerWithText(text, activeRequest)
+            else {
+              await api.client.tui.appendPrompt({ text })
+              if (options.submit === true) await api.client.tui.submitPrompt()
+              toast(text.slice(0, 72), "success")
+            }
+          } catch (error) {
+            toast(error instanceof Error ? error.message : String(error), "error")
+          } finally {
+            activeMode = "dictate"
+            activeRequest = undefined
+          }
+        })()
+      }
+    },
+  })
+  if (daemon) daemon.start()
+  api.lifecycle.onDispose(() => { recorder.abort(); daemon?.stop() })
 
   const finishRecording = async () => {
     if (!recording || busy) return
