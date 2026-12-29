@@ -56,5 +56,3 @@ export function extractTaskHandle(
   return result
 }
 
-/** Truncate text to a max length, appending a suffix when cut. */
-function truncateText(s: string, max: number, suffix: string): string {
