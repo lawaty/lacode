@@ -96,8 +96,8 @@ export function selectPrimaryPool(
   const providerCounts = new Map<string, number>()
   const providerCapacities = new Map<string, number>()
 
-  const add = (candidate: PoolCandidate, weight: number, domain: string) => {
-    if (selected.length >= primaryLimit || selectedModels.has(candidate.model) || usedDomains.has(domain)) return false
+  const add = (candidate: PoolCandidate, weight: number, domain: string, reserved = false) => {
+    if (selected.length >= (reserved ? poolSize : primaryLimit) || selectedModels.has(candidate.model) || usedDomains.has(domain)) return false
     const provider = providerOf(candidate.model)
     const providerPolicy = providerPolicies[provider]
     const providerCapacity = providerCapacities.get(provider) ?? 0
