@@ -96,6 +96,25 @@ The `lacode_context` tool supports explicit `initialize`, `update`, and `review`
 
 Notification output is capped at 64,000 characters. The defaults enable parent notifications and include a bounded worker-output excerpt.
 
+## Permission policy
+
+YOLO mode is opt-in. Configure it in the LaCode plugin options:
+
+```json
+{ "permissionPolicy": { "yolo": true } }
+```
+
+The legacy top-level `yolo` option remains accepted. When enabled, LaCode upgrades `ask` to `allow` only for the designated filesystem and shell permission kinds (`read`, `glob`, `grep`, `list`, `edit`, `write`, `apply_patch`, `external_directory`, and `bash`). Explicit `deny` rules remain denied. Decision-making permissions such as `task`, `question`, `webfetch`, and `websearch` continue to ask. YOLO is not a blanket permission bypass.
+
+## Agent modes
+
+LaCode provides two primary agents in addition to Cartographer:
+
+- `ykb`: autonomous primary agent for unattended work. It does not ask for clarification and makes conservative, reversible decisions, but it does not override runtime permission policy or explicit user constraints.
+- `review`: feature-by-feature review organizer. The user retains approval authority; staging is the approval signal, and LaCode does not stage files without explicit instruction.
+
+Existing user-defined agents with these names are preserved.
+
 ## Runtime requirements
 
 - Node.js 22.18 or newer.
