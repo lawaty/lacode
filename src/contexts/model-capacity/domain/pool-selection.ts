@@ -85,13 +85,13 @@ export function selectPrimaryPool(
   const free = eligible.filter(item => providerOf(item.model) === freeProvider)
   const others = eligible.filter(item => providerOf(item.model) !== goProvider && providerOf(item.model) !== freeProvider)
 
-  const selected: Array<{ candidate: PoolCandidate; weight: number; bucket?: string }> = []
+  const selected: Array<{ candidate: PoolCandidate; weight: number; bucket?: string }> = []\n  const primaryLimit = Math.max(0, poolSize - (free.length ? 1 : 0))
   const selectedModels = new Set<string>()
   const usedDomains = new Set<string>()
   const providerCounts = new Map<string, number>()
 
   const add = (candidate: PoolCandidate, weight: number, domain: string) => {
-    if (selected.length >= poolSize || selectedModels.has(candidate.model) || usedDomains.has(domain)) return false
+    if (selected.length >= primaryLimit || selectedModels.has(candidate.model) || usedDomains.has(domain)) return false
     selected.push({ candidate, weight, ...(candidate.bucket ? { bucket: candidate.bucket } : {}) })
     selectedModels.add(candidate.model)
     usedDomains.add(domain)
