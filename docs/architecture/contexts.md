@@ -1,16 +1,23 @@
 # Bounded contexts
 
-Contexts are organized around business capabilities, not OpenCode API modules. The source tree is feature-first: each context owns the complete implementation slice for its capability.
+Contexts are organized around business capabilities, not OpenCode API modules. The source tree is feature-first: each context owns the complete implementation slice for its capability. The greenfield redesign retains the established daily-use product capabilities; it does not remove them.
 
 ## Context map
 
 | Context | Responsibility | Owns |
 |---|---|---|
-| **Dispatch & Orchestration** | Accept delegation, select candidates, attempt startup, hand off | Dispatch request, attempt, startup retry policy, outcome, worker receipt |
-| **Model Capacity** | Determine eligibility and allocate model/provider capacity | Model candidate, quota bucket, capacity claim, cooldown, routing policy, paid-slot admission |
+| **Dispatch** | Accept delegation, select candidates, attempt startup, hand off | Dispatch request, attempt, startup retry policy, outcome, worker receipt |
+| **Model Capacity** | Determine eligibility and allocate model/provider capacity | Model candidate, quota bucket, capacity claim, cooldown, routing policy, paid-slot admission, pool status read model |
 | **Worker Lifecycle** | Observe, bound, and control work after startup/handoff | Worker state, progress evidence, action recurrence, failure recurrence, stop/resume identity |
 | **Project Knowledge** | Maintain project context useful to agents | Knowledge artifacts, update proposals, validation, drift/health |
-| **Session Experience** | Present status and accept user controls | Timeline/read models, notifications, pause/resume/abort commands, preferences |
+| **Autonomous Agent (YKB)** | Coordinate the user's autonomous primary workflow | Authority policy, run state, interruption, continuation, agent/session ownership |
+| **Permission Policy** | Apply user permission preferences safely | YOLO preference, permission scope, deny rules, decision audit |
+| **Review** | Manage user-controlled review and staging workflow | Review session, changed-file inventory, decisions, staging operations |
+| **Remote Access** | Detect remote execution and transport user-facing signals | Host identity, remote capability, notification and clipboard transport |
+| **Voice & Vocabulary** | Capture/transcribe speech and apply project vocabulary | Capture session, transcription, vocabulary, rewrite policy |
+| **Clipboard** | Forward clipboard content safely across local/remote boundaries | Clipboard payload, image/text transfer, size/type policy |
+| **Session Experience** | Present status and accept user controls | Notifications, pause/resume, status read models, shortcuts and TUI adapters |
+| **Timeline** | Historical worker activity projection | Deferred; not in current delivery scope |
 
 ## Feature-first module shape
 
@@ -20,30 +27,14 @@ Each context owns the layers it needs:
 src/
   index.ts                         # composition root; wiring only
   contexts/
-    dispatch/
+    <capability>/
       domain/
       application/                 # use cases and ports
-      infrastructure/              # OpenCode adapter, persistence, provider/process adapters as needed
-    model-capacity/
-      domain/
-      application/
-      infrastructure/
-    worker-lifecycle/
-      domain/
-      application/
-      infrastructure/
-    project-knowledge/
-      domain/
-      application/
-      infrastructure/
-    session-experience/
-      domain/
-      application/
-      infrastructure/
+      infrastructure/              # runtime, persistence, OS, and delivery adapters as needed
 
 tests/
   contexts/
-    <context>/
+    <capability>/
       domain/
       application/
       infrastructure/
@@ -58,18 +49,25 @@ This is a target shape, not a mandate to create empty directories. A feature may
 3. Once meaningful progress is established, Worker Lifecycle owns observation, recurrence detection, stop, and resume.
 4. Runtime adapters report facts (including actual session/model/cause); they do not decide whether a pattern is pathological.
 5. Model Capacity owns quota identity and capacity claims for LaCode-routed worker sessions. Arbitrary externally pinned root sessions are observed by Worker Lifecycle but are not automatically admitted or counted by the model pool.
-6. Session Experience reads authoritative state and invokes application use cases; its projections never own worker truth.
-7. Project Knowledge remains independent of runtime session IDs.
+6. Pool status is a read-only projection of authoritative Model Capacity state. Sidebar and CLI/TUI are alternative consumers, not owners of capacity state.
+7. YKB may coordinate Dispatch and Worker Lifecycle through application ports; it does not bypass permission policy or native runtime safety.
+8. Permission Policy is consulted at the OpenCode permission boundary; preferences cannot override hard deny rules or expand their configured scope.
+9. Review owns review/staging decisions. Session Experience may expose commands and views but does not own review state.
+10. Remote Access provides transport capabilities to Notifications and Clipboard; feature policies remain in their owning contexts.
+11. Voice & Vocabulary produces text and vocabulary suggestions; it does not directly execute agent actions.
+12. Session Experience reads authoritative state and invokes application use cases; its projections never own worker truth.
+13. Project Knowledge remains independent of runtime session IDs.
 
 ## Boundary rules
 
 - A model identifier is not a quota identity. Model Capacity owns shared quota-bucket mapping.
 - A runtime session ID is not a domain worker identity. Store it in a WorkerReference.
 - Dispatch retry policy ends at confirmed handoff; lifecycle recovery never silently becomes dispatch retry.
-- Worker Lifecycle detects recurring behavior across pooled, pinned, root, free, and paid sessions; it is not a paid-model feature. Root-session recurrence protection does not imply root-session pool-capacity accounting.
+- Worker Lifecycle detects recurring behavior across pooled, pinned, root, free, and paid sessions; it is not a paid-model feature.
 - Time-based hang detection and deterministic recurrence detection are separate policies with separate reasons.
-- Timeline and notifications are projections; delivery failure cannot mutate authoritative state.
+- Timeline is explicitly deferred. Do not add timeline persistence, UI, or compatibility scaffolding to the current delivery.
+- Notifications and status are projections; delivery failure cannot mutate authoritative state.
 - OpenCode SDK types stay inside the infrastructure folder of the feature that uses them.
-- Project knowledge formats remain runtime-agnostic.
+- OS, SSH, audio, clipboard, terminal, and process APIs stay in owning feature infrastructure adapters.
 - Cross-feature dependencies use narrow application-facing ports; avoid a global contracts bucket.
 - Contexts are modules in one package, not separate services.
