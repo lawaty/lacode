@@ -12,6 +12,10 @@ import { watchModelSlots } from "./contexts/model-capacity/infrastructure/watch-
 import { createModelCapacity } from "./contexts/model-capacity/application/create-model-capacity.ts"
 import { createPoolStatusTool } from "./contexts/model-capacity/infrastructure/opencode/pool-status-tool.ts"
 import { createOpenCodePermissionPolicy } from "./contexts/permission-policy/infrastructure/opencode/open-code-permission-policy.ts"
+import { loadRemoteEnvironment } from "./contexts/remote-access/infrastructure/remote-environment.ts"
+import { isRemoteExecution, resolveRemoteEndpoint } from "./contexts/remote-access/domain/remote-endpoint.ts"
+import { SshCommandTransport } from "./contexts/remote-access/infrastructure/ssh-command-transport.ts"
+import { sendRemoteNotification } from "./contexts/remote-access/application/send-remote-notification.ts"
 import { YKB_AGENT_NAME, createYkbAgentDefinition } from "./contexts/autonomous-agent/infrastructure/opencode/ykb-agent.ts"
 import { REVIEW_AGENT_NAME, createReviewAgentDefinition } from "./contexts/review/infrastructure/opencode/review-agent.ts"
 import { assistantUsage } from "./contexts/model-capacity/domain/paid-reserve.ts"
@@ -44,6 +48,12 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     sessionExperience?: { notifications?: boolean; includeWorkerOutput?: boolean; maxOutputCharacters?: number }
   }
   const permissionPolicy = createOpenCodePermissionPolicy(settings.permissionPolicy?.yolo ?? settings.yolo === true, client)
+  const remoteMarker = await loadRemoteEnvironment()
+  const remoteEndpoint = resolveRemoteEndpoint(process.env, remoteMarker)
+  const desktopNotification = isRemoteExecution(process.env, remoteMarker) && remoteEndpoint
+    ? { send: (notification: { title: string; message: string; urgency: "low" | "normal" | "critical" }) =>
+        sendRemoteNotification({ endpoint: remoteEndpoint, transport: new SshCommandTransport(), notification }) }
+    : undefined
   const paths = await client.path.get({ query: { directory } })
   if (paths.error) throw paths.error
 
@@ -174,6 +184,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
       waitForChild: (workerId, reason) => lifecycle.waitForChild(workerId, reason).then(() => undefined),
     },
     runtime: new OpenCodeNotificationRuntime(client, directory),
+    desktopNotification,
     preferences: { read: async () => settings.sessionExperience ?? {}, write: async () => {} },
     log,
   })
