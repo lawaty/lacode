@@ -2,7 +2,7 @@ import { spawn } from "node:child_process"
 import type { RemoteNotification } from "../domain/remote-notification.ts"
 
 export function deliverDesktopNotification(notification: RemoteNotification, platform: NodeJS.Platform = process.platform): Promise<boolean> {
-  const args: [string, string[]] | undefined = platform === "darwin"
+  const args: [string, string[]] = platform === "darwin"
     ? ["osascript", ["-e", "on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run", notification.title, notification.message]]
     : platform === "win32"
       ? ["powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
