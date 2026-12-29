@@ -1,5 +1,5 @@
 import type { PluginInput } from "@opencode-ai/plugin"
-import { shouldAutoApproveYolo, applyYoloPermissionPolicy } from "../../domain/yolo-policy.ts"
+import { shouldAutoApproveYolo } from "../../domain/yolo-policy.ts"
 import { readModes } from "./modes.ts"
 
 type Client = PluginInput["client"]
@@ -7,10 +7,6 @@ type Client = PluginInput["client"]
 export function createOpenCodePermissionPolicy(defaultEnabled: boolean, client?: Client) {
   const isEnabled = () => readModes({ yolo: defaultEnabled }).yolo
   return {
-    applyConfig(config: Record<string, unknown>) {
-      if (!isEnabled()) return false
-      return applyYoloPermissionPolicy(config)
-    },
     async onPermissionAsk(permission: { type?: string }, output: { status: string }) {
       if (shouldAutoApproveYolo({
         enabled: isEnabled(),
