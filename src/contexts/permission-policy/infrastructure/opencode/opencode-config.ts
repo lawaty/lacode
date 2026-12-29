@@ -71,7 +71,7 @@ export function findLacodePlugin(config: JsonObject): LacodePluginEntry | undefi
 export function readModeOptions(config = readOpencodeConfig()): ModeOptions {
   const entry = findLacodePlugin(config)
   const options = entry?.options
-  const yolo = typeof options?.yolo === "boolean" ? options.yolo : undefined
+  const nested = isPlainObject(options?.permissionPolicy) ? options.permissionPolicy : undefined\n  const yolo = typeof nested?.yolo === "boolean" ? nested.yolo : typeof options?.yolo === "boolean" ? options.yolo : undefined
   return { yolo }
 }
 
