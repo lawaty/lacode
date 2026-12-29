@@ -258,7 +258,7 @@ export function createVoiceTuiContribution(api: TuiPluginApi, options: VoiceTuiO
       toast("Set GROQ_KEY or configure ~/.config/lacode/voice.json", "warning")
       return
     }
-    if (options.useDaemon) {
+    if (options.useDaemon !== false) {
       toast("Groq key found (" + key.source + "); voice daemon " + (daemonConnected ? "connected" : "not connected"), daemonConnected ? "success" : "warning")
     } else {
       toast("Groq key found (" + key.source + "); direct capture enabled", "success")
