@@ -92,3 +92,34 @@ test("recognized quota errors are suppressed while unexpected root errors notify
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test("nested child questions are rejected so they cannot stall a delegated parent", async () => {
+  const root = await mkdtemp(join(tmpdir(), "lacode-session-notify-"))
+  try {
+    const sessions = {
+      grandchild: { id: "grandchild", parentID: "child", title: "Nested worker" },
+      child: { id: "child", parentID: "root", title: "Worker" },
+    }
+    const sent = []
+    const rejected = []
+    const observer = createOpenCodeSessionNotificationObserver({
+      client: {
+        session: { get: async ({ path }) => ({ data: sessions[path.id] }) },
+        question: { reject: async ({ requestID }) => { rejected.push(requestID); return { data: true } } },
+      },
+      directory: root,
+      notifications: createSessionNotificationService({
+        delivery: { send: async input => { sent.push(input); return true } },
+      }),
+      isYoloEnabled: () => false,
+      isYoloPermission: () => false,
+      claims: new FileNotificationClaimStore(root),
+    })
+    await observer.onEvent({ type: "question.asked", properties: { sessionID: "grandchild", id: "q-nested", questions: [{ question: "Choose?" }] } })
+    assert.deepEqual(rejected, ["q-nested"])
+    assert.equal(sent[0]?.title, "Nested question auto-rejected")
+    observer.dispose()
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
