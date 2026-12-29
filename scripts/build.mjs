@@ -18,7 +18,9 @@ const external = [
   "zod",
   "node:*",
   "@opentui/solid",
+  "@opentui/solid/*",
   "solid-js",
+  "solid-js/*",
 ]
 
 export async function build() {
