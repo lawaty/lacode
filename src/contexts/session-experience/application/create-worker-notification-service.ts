@@ -81,11 +81,12 @@ export function createWorkerNotificationService(options: {
       if (options.desktopNotification) {
         const failed = pending.some(worker => worker.status === "failed")
         try {
-          const delivered = await options.desktopNotification.send({
+          const result = await options.desktopNotification.send({
             title: pending.length === 1 ? "LaCode worker finished" : "LaCode workers finished",
             message: pending.length === 1 ? first.handoff!.description : pending.length + " delegated tasks finished",
             urgency: failed ? "critical" : "normal",
           })
+          const delivered = typeof result === "boolean" ? result : result.delivered
           if (!delivered) await options.log?.("Remote desktop notification could not be delivered", { parentSessionId })
         } catch (error) {
           await options.log?.("Remote desktop notification failed without affecting worker-result delivery", {
