@@ -1,0 +1,214 @@
+import type { PluginInput } from "@opencode-ai/plugin"
+import type { createSessionNotificationService } from "../../application/create-session-notification-service.ts"
+import { isInternalSessionTitle } from "../../domain/session-notification-policy.ts"
+
+type Client = PluginInput["client"]
+type SessionNotifier = ReturnType<typeof createSessionNotificationService>
+type SessionInfo = { id?: string; title?: string; parentID?: string }
+
+function requestSet(map: Map<string, Set<string>>, sessionID: string): Set<string> {
+  const existing = map.get(sessionID) ?? new Set<string>()
+  map.set(sessionID, existing)
+  return existing
+}
+
+function shortText(value: unknown, max = 180): string {
+  if (typeof value !== "string") return ""
+  return value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, max)
+}
+
+export function createOpenCodeSessionNotificationObserver(options: {
+  client: Client
+  directory: string
+  notifications: SessionNotifier
+  isYoloEnabled: () => boolean
+  log?: (message: string, extra?: Record<string, unknown>) => Promise<void>
+}) {
+  const active = new Set<string>()
+  const observed = new Set<string>()
+  const terminalNotified = new Set<string>()
+  const titles = new Map<string, string>()
+  const questions = new Map<string, Set<string>>()
+  const permissions = new Map<string, Set<string>>()
+  const notifiedQuestions = new Set<string>()
+  const permissionTimers = new Map<string, NodeJS.Timeout>()
+  const permissionDetails = new Map<string, string[]>()
+  const MAX_TRACKED = 500
+
+  const boundSet = (set: Set<string>) => {
+    while (set.size > MAX_TRACKED) set.delete(set.values().next().value as string)
+  }
+  const remember = (set: Set<string>, value: string) => {
+    set.delete(value)
+    set.add(value)
+    boundSet(set)
+  }
+  const sessionInfo = async (sessionID: string): Promise<SessionInfo | undefined> => {
+    const result = await options.client.session.get({ path: { id: sessionID }, query: { directory: options.directory } })
+    if (result.error) throw result.error
+    return result.data as SessionInfo
+  }
+  const clearSession = (sessionID: string) => {
+    active.delete(sessionID)
+    observed.delete(sessionID)
+    terminalNotified.delete(sessionID)
+    titles.delete(sessionID)
+    questions.delete(sessionID)
+    permissions.delete(sessionID)
+    const timer = permissionTimers.get(sessionID)
+    if (timer) clearTimeout(timer)
+    permissionTimers.delete(sessionID)
+    permissionDetails.delete(sessionID)
+    for (const key of notifiedQuestions) if (key.startsWith(sessionID + ":")) notifiedQuestions.delete(key)
+  }
+
+  const announcePermissionBatch = (sessionID: string) => {
+    permissionTimers.delete(sessionID)
+    const details = permissionDetails.get(sessionID) ?? []
+    permissionDetails.delete(sessionID)
+    if (!details.length) return
+    const unique = [...new Set(details)]
+    const first = unique[0] ?? "Permission request"
+    const message = unique.length > 1 ? unique.length + " permission requests: " + first : first
+    void options.notifications.notify({ kind: "permission", detail: message, yoloEnabled: options.isYoloEnabled() })
+  }
+
+  const onEvent = async (event: { type?: string; properties?: unknown }) => {
+    try {
+      const properties = (event.properties ?? {}) as Record<string, unknown>
+      if (event.type === "session.status") {
+        const sessionID = typeof properties.sessionID === "string" ? properties.sessionID : ""
+        const status = properties.status as { type?: string } | undefined
+        if (sessionID && status?.type === "busy") {
+          remember(active, sessionID)
+          remember(observed, sessionID)
+          terminalNotified.delete(sessionID)
+        }
+        return
+      }
+
+      if (event.type === "message.updated") {
+        const info = properties.info as { sessionID?: string; role?: string } | undefined
+        if (info?.sessionID) remember(observed, info.sessionID)
+        return
+      }
+
+      if (event.type === "session.updated") {
+        const info = properties.info as SessionInfo | undefined
+        if (info?.id) {
+          if (info.title) titles.set(info.id, info.title)
+          remember(observed, info.id)
+        }
+        return
+      }
+
+      if (event.type === "question.asked") {
+        const sessionID = typeof properties.sessionID === "string" ? properties.sessionID : ""
+        if (!sessionID) return
+        const requestID = typeof properties.id === "string" ? properties.id : "anonymous"
+        const key = sessionID + ":" + requestID
+        if (notifiedQuestions.has(key)) return
+        remember(observed, sessionID)
+        remember(active, sessionID)
+        requestSet(questions, sessionID).add(requestID)
+        remember(notifiedQuestions, key)
+        const items = Array.isArray(properties.questions) ? properties.questions as Array<{ question?: unknown }> : []
+        const headline = items.map(item => shortText(item.question, 100)).filter(Boolean).slice(0, 3).join("; ")
+        await options.notifications.notify({ kind: "question", detail: headline || "An agent is waiting for your answer" })
+        return
+      }
+
+      if (event.type === "question.replied" || event.type === "question.rejected") {
+        const sessionID = typeof properties.sessionID === "string" ? properties.sessionID : ""
+        const requestID = typeof properties.requestID === "string" ? properties.requestID : ""
+        if (sessionID) {
+          const set = questions.get(sessionID)
+          if (requestID) set?.delete(requestID)
+          else questions.delete(sessionID)
+        }
+        return
+      }
+
+      if (event.type === "permission.asked") {
+        const sessionID = typeof properties.sessionID === "string" ? properties.sessionID : ""
+        const permission = typeof properties.permission === "string" ? properties.permission : "permission"
+        if (!sessionID) return
+        if (options.isYoloEnabled() && ["read", "glob", "grep", "list", "edit", "write", "apply_patch", "external_directory", "bash"].includes(permission)) return
+        const requestID = typeof properties.id === "string" ? properties.id : "anonymous"
+        const set = requestSet(permissions, sessionID)
+        if (set.has(requestID)) return
+        set.add(requestID)
+        remember(observed, sessionID)
+        remember(active, sessionID)
+        const patterns = Array.isArray(properties.patterns) ? properties.patterns.map(item => shortText(item, 80)).filter(Boolean) : []
+        const detail = permission + (patterns.length ? ": " + patterns.slice(0, 3).join(", ") : "")
+        const pending = permissionDetails.get(sessionID) ?? []
+        pending.push(detail)
+        permissionDetails.set(sessionID, pending)
+        if (!permissionTimers.has(sessionID)) {
+          permissionTimers.set(sessionID, setTimeout(() => announcePermissionBatch(sessionID), 250))
+        }
+        return
+      }
+
+      if (event.type === "permission.replied") {
+        const sessionID = typeof properties.sessionID === "string" ? properties.sessionID : ""
+        const requestID = typeof properties.requestID === "string" ? properties.requestID : ""
+        if (sessionID) {
+          const set = permissions.get(sessionID)
+          if (requestID) set?.delete(requestID)
+          else permissions.delete(sessionID)
+        }
+        return
+      }
+
+      if (event.type === "session.error") {
+        const sessionID = typeof properties.sessionID === "string" ? properties.sessionID : ""
+        if (!sessionID || terminalNotified.has(sessionID)) return
+        const error = properties.error
+        const info = await sessionInfo(sessionID).catch(() => undefined)
+        const title = info?.title ?? titles.get(sessionID)
+        if (info?.parentID || isInternalSessionTitle(title)) return
+        questions.delete(sessionID)
+        permissions.delete(sessionID)
+        terminalNotified.add(sessionID)
+        await options.notifications.notify({
+          kind: "error",
+          sessionTitle: title,
+          detail: shortText(error instanceof Error ? error.message : error, 240) || "An OpenCode task failed",
+        })
+        return
+      }
+
+      if (event.type === "session.deleted") {
+        const info = properties.info as { id?: string } | undefined
+        if (info?.id) clearSession(info.id)
+        return
+      }
+
+      if (event.type !== "session.idle") return
+      const sessionID = typeof properties.sessionID === "string" ? properties.sessionID : ""
+      if (!sessionID || terminalNotified.has(sessionID) || (!active.has(sessionID) && !observed.has(sessionID))) return
+      if ((questions.get(sessionID)?.size ?? 0) > 0 || (permissions.get(sessionID)?.size ?? 0) > 0) return
+      const info = await sessionInfo(sessionID).catch(() => undefined)
+      const title = info?.title ?? titles.get(sessionID)
+      if (info?.parentID || isInternalSessionTitle(title)) return
+      terminalNotified.add(sessionID)
+      await options.notifications.notify({ kind: "done", sessionTitle: title })
+    } catch (error) {
+      await options.log?.("OpenCode session notification event failed", {
+        type: event.type,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
+  return {
+    onEvent,
+    dispose() {
+      for (const timer of permissionTimers.values()) clearTimeout(timer)
+      permissionTimers.clear()
+      permissionDetails.clear()
+    },
+  }
+}
