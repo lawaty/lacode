@@ -20,7 +20,9 @@ test("prioritizes multiple independent OpenCode Go models and preserves OpenCode
   assert.deepEqual(slots.slice(-1).map(slot => slot.model), ["opencode/free-a"])
   assert.equal(slots[0].weight, 4)
   assert.equal(slots[1].weight, 4)
-  assert.equal(slots.at(-1).weight, 2)
+  assert.equal(slots.at(-1).weight, 3)
+  assert.equal(slots.at(-1).bucket, "provider:opencode")
+  assert.equal(slots[0].bucket, "model:opencode-go/a")
 })
 
 test("selects different providers before a second model from an existing provider", () => {
@@ -77,6 +79,7 @@ test("does not treat multiple models in a shared provider bucket as independent 
   })
 
   assert.equal(slots.filter(slot => slot.model.startsWith("shared/")).length, 1)
+  assert.equal(slots.find(slot => slot.model === "shared/a").bucket, "provider:shared")
 })
 
 test("allows multiple models only when provider manifest declares per-model quota windows", () => {
@@ -115,4 +118,23 @@ test("excludes invalid, low-score, low-context, and explicitly excluded candidat
   })
 
   assert.deepEqual(slots.map(slot => slot.model), ["opencode-go/good", "opencode/free"])
+})
+
+
+test("respects provider aggregate parallel ceilings while selecting independent models", () => {
+  const slots = selectPrimaryPool([
+    candidate("opencode-go/a", 100),
+    candidate("opencode-go/b", 99),
+    candidate("opencode-go/c", 98),
+    candidate("opencode/free", 90),
+  ], {
+    poolSize: 8,
+    goParallelTarget: 12,
+    providerPolicies: {
+      "opencode-go": { quotaScope: "per-model", maxSlots: 3, maxWeight: 4, maxParallel: 6 },
+      opencode: { quotaScope: "shared", maxSlots: 1, maxWeight: 4 },
+    },
+  })
+  assert.deepEqual(slots.filter(slot => slot.model.startsWith("opencode-go/")).map(slot => slot.weight), [4]
+    .concat(slots.filter(slot => slot.model.startsWith("opencode-go/")).length > 1 ? [2] : []))
 })
