@@ -6,6 +6,7 @@ import * as esbuild from "esbuild"
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const entries = [
   { input: "src/index.ts", output: "dist/index.js" },
+  { input: "src/contexts/session-experience/infrastructure/tui/voice-tui.ts", output: "dist/tui.js" },
   { input: "src/contexts/voice-vocabulary/infrastructure/cli/voice-cli.ts", output: "dist/lacode-voice.js" },
 ]
 const external = [
