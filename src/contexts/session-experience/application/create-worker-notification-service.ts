@@ -6,6 +6,7 @@ export function createWorkerNotificationService(options: {
   workers: NotificationWorkerPort
   runtime: NotificationRuntime
   preferences?: PreferenceRepository
+  desktopNotification?: DesktopNotificationPort
   log?: (message: string, extra?: Record<string, unknown>) => Promise<void>
   now?: () => number
 }) {
