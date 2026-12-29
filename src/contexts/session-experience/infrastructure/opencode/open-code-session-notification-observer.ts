@@ -184,7 +184,7 @@ export function createOpenCodeSessionNotificationObserver(options: {
         const info = await sessionInfo(sessionID)
         if (!info) return
         const title = info.title ?? titles.get(sessionID)
-        if (info?.parentID || isInternalSessionTitle(title)) return
+        if (info.parentID || isInternalSessionTitle(title)) return
         questions.delete(sessionID)
         permissions.delete(sessionID)
         clearPermissionBatch(sessionID)
