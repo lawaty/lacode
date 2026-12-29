@@ -19,9 +19,6 @@ export type VoiceTuiOptions = {
   daemonPort?: number
   daemonHost?: string
   dictation?: boolean
-  useDaemon?: boolean
-  daemonPort?: number
-  daemonHost?: string
 }
 
 type QuestionRequest = {
