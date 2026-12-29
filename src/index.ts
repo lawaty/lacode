@@ -96,7 +96,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
         isYoloEnabled: permissionPolicy.isEnabled,
         isYoloPermission: permissionPolicy.isYoloPermission,
         claims: notificationClaims,
-        hasActiveWorkers: async sessionID => (await workerRepository.list()).some(worker => worker.targetId === sessionID && !isTerminal(worker)),
+        hasActiveWorkers: async sessionID => (await workerRepository.list()).some(worker => worker.role === "delegated" && worker.targetId === sessionID && !isTerminal(worker)),
         log,
       })
     : undefined
