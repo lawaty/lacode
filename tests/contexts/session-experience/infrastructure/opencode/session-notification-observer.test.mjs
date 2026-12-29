@@ -159,3 +159,36 @@ test("root completion waits until delegated workers are terminal", async () => {
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test("actionable permission notification replies to every request in its batch", async () => {
+  const root = await mkdtemp(join(tmpdir(), "lacode-session-notify-"))
+  try {
+    const sent = []
+    const replies = []
+    const observer = createOpenCodeSessionNotificationObserver({
+      client: {
+        session: { get: async ({ path }) => ({ data: { id: path.id, title: "Build feature" } }) },
+        permission: { reply: async input => { replies.push(input); return { data: true } } },
+      },
+      directory: root,
+      notifications: createSessionNotificationService({
+        delivery: { send: async input => { sent.push(input); return { delivered: true, action: "always" } } },
+      }),
+      isYoloEnabled: () => false,
+      isYoloPermission: () => false,
+      claims: new FileNotificationClaimStore(root),
+    })
+    await observer.onEvent({ type: "permission.asked", properties: { sessionID: "root", id: "p1", permission: "bash", patterns: ["npm test"] } })
+    await observer.onEvent({ type: "permission.asked", properties: { sessionID: "root", id: "p2", permission: "bash", patterns: ["npm run build"] } })
+    await new Promise(resolve => setTimeout(resolve, 300))
+    assert.deepEqual(sent[0]?.requestIDs, ["p1", "p2"])
+    assert.equal(sent[0]?.sound, "permission")
+    assert.deepEqual(replies, [
+      { requestID: "p1", reply: "always" },
+      { requestID: "p2", reply: "always" },
+    ])
+    observer.dispose()
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
