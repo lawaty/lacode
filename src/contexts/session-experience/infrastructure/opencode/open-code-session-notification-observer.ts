@@ -244,8 +244,10 @@ export function createOpenCodeSessionNotificationObserver(options: {
         const detail = shortText(errorMessage, 240) || "An OpenCode task failed"
         if (!await options.claims.claimCompletion(sessionID)) return
         remember(terminalNotified, sessionID)
-        if (isRecognizedSessionFailure(detail)) return
-        await options.notifications.notify({ kind: "error", sessionTitle: title, detail })
+        if (!isRecognizedSessionFailure(detail)) {
+          await options.notifications.notify({ kind: "error", sessionTitle: title, detail })
+        }
+        await options.claims.completeCompletion(sessionID)
         return
       }
 
@@ -264,9 +266,9 @@ export function createOpenCodeSessionNotificationObserver(options: {
       const title = info.title ?? titles.get(sessionID)
       if (info.parentID || isInternalSessionTitle(title)) return
       if (!await options.claims.claimCompletion(sessionID)) return
-      const delivered = await options.notifications.notify({ kind: "done", sessionTitle: title })
-      if (delivered) remember(terminalNotified, sessionID)
-      else await options.claims.releaseCompletion(sessionID)
+      await options.notifications.notify({ kind: "done", sessionTitle: title })
+      await options.claims.completeCompletion(sessionID)
+      remember(terminalNotified, sessionID)
     } catch (error) {
       await options.log?.("OpenCode session notification event failed", {
         type: event.type,
