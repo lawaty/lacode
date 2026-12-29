@@ -115,6 +115,27 @@ LaCode provides two primary agents in addition to Cartographer:
 
 Existing user-defined agents with these names are preserved.
 
+## Voice dictation
+
+The voice TUI adapter is published as the `@lawaty/lacode/tui` entry point. Enable it in the OpenCode TUI plugin configuration and set options such as:
+
+```json
+{
+  "plugin": [
+    ["@lawaty/lacode/tui", {
+      "dictation": true,
+      "submit": false,
+      "dictateKey": "<leader>v",
+      "maxSeconds": 120
+    }]
+  ]
+}
+```
+
+The voice service reads `GROQ_KEY` or `~/.config/lacode/voice.json`. The `lacode-voice` CLI supports `start`, `status`, `doctor`, and Vosk model download commands. Vosk and Picovoice wake-word engines are optional dependencies; manual TUI dictation uses the configured microphone capture backend and Groq transcription.
+
+When the project contains `.lacode/context/vocab.md`, dictation supplies its bounded vocabulary terms as transcription guidance. Vocabulary is optional and a vocabulary read failure never discards a transcript.
+
 ## Runtime requirements
 
 - Node.js 22.18 or newer.
