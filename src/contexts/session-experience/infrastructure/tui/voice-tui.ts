@@ -5,6 +5,7 @@ import { GroqVoiceTranscriber } from "../../../voice-vocabulary/infrastructure/v
 import { FileProjectVocabularyReader } from "../../../voice-vocabulary/infrastructure/file-project-vocabulary-reader.ts"
 import { processVoiceInput } from "../../../voice-vocabulary/application/process-voice-input.ts"
 import { resolveVoiceConfig } from "../../../voice-vocabulary/infrastructure/voice/config.ts"
+import { readModes, toggleMode } from "../../../permission-policy/infrastructure/opencode/modes.ts"
 
 type VoiceTuiOptions = {
   enabled?: boolean
@@ -75,13 +76,38 @@ const tui: TuiPlugin = async (api, options) => {
     }
   }
 
-  const commands = [{
-    name: "lacode.voice.dictate",
-    title: "LaCode: voice dictate",
-    category: "LaCode",
-    namespace: "palette",
-    run: dictate,
-  }]
+  const commands = [
+    {
+      name: "lacode.voice.dictate",
+      title: "LaCode: voice dictate",
+      category: "LaCode",
+      namespace: "palette",
+      run: dictate,
+    },
+    {
+      name: "lacode.mode.yolo",
+      title: "LaCode: toggle YOLO permission mode",
+      category: "LaCode",
+      namespace: "palette",
+      slashName: "yolo",
+      run: async () => {
+        try {
+          const next = toggleMode("yolo")
+          toast("YOLO " + (next.yolo ? "on" : "off"))
+        } catch (error) {
+          toast(error instanceof Error ? error.message : String(error), "error")
+        }
+      },
+    },
+    {
+      name: "lacode.mode.status",
+      title: "LaCode: show permission mode",
+      category: "LaCode",
+      namespace: "palette",
+      slashName: "modes",
+      run: async () => toast("YOLO " + (readModes().yolo ? "on" : "off")),
+    },
+  ]
   const bindings = settings.dictation === false ? [] : [{
     key: settings.dictateKey ?? "<leader>v",
     cmd: "lacode.voice.dictate",
