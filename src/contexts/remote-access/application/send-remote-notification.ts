@@ -16,7 +16,7 @@ export async function sendRemoteNotification(input: {
       timeoutMs: actionable ? 10 * 60_000 + 30_000 : input.endpoint.connectTimeoutMs + 3000,
       maxOutputBytes: 4096,
     })
-    const action = result.stdout.trim()
+    const action = result.stdout.toString("utf8").trim()
     return {
       delivered: result.ok && !result.timedOut,
       ...(action && ["once", "always", "reject"].includes(action) ? { action } : {}),
