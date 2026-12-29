@@ -152,6 +152,7 @@ The voice TUI adapter is published as the `@lawaty/lacode/tui` entry point. Enab
       "dictation": true,
       "submit": false,
       "dictateKey": "<leader>v",
+      "pauseKey": "alt+p",
       "maxSeconds": 120
     }]
   ]
