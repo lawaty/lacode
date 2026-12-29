@@ -39,7 +39,10 @@ async function playSound(sound: DesktopNotificationRequest["sound"]): Promise<vo
   if (!sound || sound === "none") return
   if (process.platform === "linux") {
     const id = ({ done: "complete", question: "dialog-question", permission: "dialog-warning", error: "dialog-error" } as const)[sound]
-    await run("canberra-gtk-play", ["--id=" + id], 1500)
+    const result = await run("canberra-gtk-play", ["--id=" + id], 1500)
+    if (!result.ok) {
+      await run("paplay", ["/usr/share/sounds/freedesktop/stereo/" + id + ".oga"], 1500)
+    }
     return
   }
   if (process.platform === "darwin") {
