@@ -61,7 +61,9 @@ export function createOpenCodeSessionNotificationObserver(options: {
   const sessionInfo = async (sessionID: string): Promise<SessionInfo | undefined> => {
     const result = await options.client.session.get({ path: { id: sessionID }, query: { directory: options.directory } })
     if (result.error) throw result.error
-    return result.data as SessionInfo
+    const data = result.data as (SessionInfo & { session?: unknown }) | undefined
+    if (data?.session && typeof data.session === "object") return data.session as SessionInfo
+    return data
   }
   const isInternalSession = async (sessionID: string): Promise<boolean> => {
     const cached = titles.get(sessionID)
