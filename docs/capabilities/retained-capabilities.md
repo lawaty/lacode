@@ -16,7 +16,7 @@ LaCode is a personal OpenCode plugin. The greenfield redesign changes ownership,
 | Notifications | Preserve completion/failure notifications and configurable delivery | Required |
 | SSH/remote awareness | Preserve remote-host detection and notification/clipboard transport with explicit trust and failure handling | Required |
 | Pause/resume and shortcuts | Preserve user controls and convenient command/shortcut entry points | Required |
-| Vocabulary and transcription | Preserve project vocabulary, speech capture/transcription, and prompt integration | Required |
+| Vocabulary and transcription | Preserve curated `.lacode/context/vocab.md` terms, derive bounded fallbacks from supported package manifests, and feed the result into speech transcription prompts | Implemented; regression tests restored |
 | Clipboard forwarding | Preserve local and remote clipboard/image forwarding with safe transport and bounded payloads | Required |
 | TUI/sidebar | Preserve useful existing sidebar and TUI workflows, redesigned around current domain read models | Required |
 | Timeline | No timeline feature or timeline UI in the current delivery scope | Deferred |
