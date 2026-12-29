@@ -42,8 +42,11 @@ export class FileNotificationClaimStore implements NotificationClaimStore {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const handle = await open(path, "wx", 0o600)
-        await handle.writeFile(String(Date.now()))
-        await handle.close()
+        try {
+          await handle.writeFile(String(Date.now()))
+        } finally {
+          await handle.close()
+        }
         return true
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") return false
