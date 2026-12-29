@@ -1,4 +1,4 @@
-export type SessionNotificationKind = "done" | "question" | "permission" | "error"
+export type SessionNotificationKind = "done" | "question" | "nested-question" | "permission" | "error"
 
 export type SessionNotificationDecision = {
   title: string
@@ -45,6 +45,8 @@ export function decideSessionNotification(input: SessionNotificationInput): Sess
       return { title: "Task finished", message: input.sessionTitle || "Your OpenCode task finished", urgency: "low" }
     case "question":
       return { title: "Agent needs an answer", message: input.detail || "An agent is waiting for your answer", urgency: "normal" }
+    case "nested-question":
+      return { title: "Nested question auto-rejected", message: input.detail || "A nested agent question was auto-rejected so its parent can continue", urgency: "low" }
     case "permission":
       return { title: "Permission needed", message: input.detail || "An agent is waiting for permission", urgency: "normal" }
     case "error":
