@@ -114,10 +114,11 @@ export function createOpenCodeSessionNotificationObserver(options: {
         await options.claims.releaseOnce(key)
         return
       }
-      if (delivery.action && ["once", "always", "reject"].includes(delivery.action)) {
+      const permissionReply = (["once", "always", "reject"] as const).find(action => action === delivery.action)
+      if (permissionReply) {
         for (const requestID of requestIDs) {
           try {
-            const reply = await options.client.permission.reply({ requestID, reply: delivery.action })
+            const reply = await options.client.permission.reply({ requestID, reply: permissionReply })
             if (reply.error) {
               await options.log?.("Permission action from desktop notification could not be applied", {
                 sessionID, requestID, error: String(reply.error),
