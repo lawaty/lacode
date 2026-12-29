@@ -1,8 +1,6 @@
 /** @jsxImportSource @opentui/solid */
-import type { TuiPlugin, TuiPluginModule } from "@opencode-ai/plugin/tui"
+import type { TuiPlugin } from "@opencode-ai/plugin/tui"
 import { REVIEW_FILES_MAX_ROWS, reviewFilesRows, rowsSignature, type ReviewFileItem } from "../../domain/review-files-view.ts"
-
-let registered = false
 
 export const reportDebug = (..._args: unknown[]) => {}
 
@@ -155,15 +153,3 @@ export function registerReviewFilesSection(api: Parameters<TuiPlugin>[0], opts: 
   })
 }
 
-const tui: TuiPlugin = async (api) => {
-  if (registered) return
-  registered = true
-  registerReviewFilesSection(api as any, { order: 140, open: true })
-}
-
-const plugin: TuiPluginModule & { id: string } = {
-  id: "lacode.review-files",
-  tui,
-}
-
-export default plugin
