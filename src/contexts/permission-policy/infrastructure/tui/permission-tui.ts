@@ -23,7 +23,8 @@ export function createPermissionTuiContribution(api: TuiPluginApi) {
               if (!pending.error) {
                 for (const request of pendingItems as Array<{ id?: string; permission?: string }>) {
                   if (!request.id || !request.permission || !YOLO_PERMISSION_KINDS.has(request.permission)) continue
-                  await api.client.permission.reply({ requestID: request.id, reply: "once" }).catch(() => undefined)
+                  const reply = await api.client.permission.reply({ requestID: request.id, reply: "once" })
+                  if (reply.error) throw reply.error
                 }
               }
             }
