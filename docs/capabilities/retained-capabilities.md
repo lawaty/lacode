@@ -7,7 +7,7 @@ LaCode is a personal OpenCode plugin. The greenfield redesign changes ownership,
 | Capability | Greenfield direction | Status |
 |---|---|---|
 | Model pool and shared quota handling | Model Capacity owns routing, quota buckets, weighted claims, cooldowns, and reload | Core implementation |
-| Pool live status | Read-only slot snapshot plus native sidebar polling | Implemented; 2-second sidebar refresh, per-slot capacity and cooldown countdown; separate CLI view undecided |
+| Pool live status | Read-only slot snapshot plus native sidebar polling | Implemented; 2-second sidebar refresh, per-slot capacity and cooldown countdown; separate CLI view undecided |\n| Pool discovery, scoring, and generation | Discover provider catalogues, measure operational suitability, and generate a safe provider-diverse pool | Domain selection policy and build use case added; provider scanner, refresh scheduler, and atomic writer still to port |
 | Dispatch and worker lifecycle | Startup failover, handoff, recurrence guard, watchdog, stop/resume, and attribution | Core implementation |
 | Cartographer | Preserve six bounded maps, validation, uncertainty markers, drift awareness, and single-writer behavior | Core implementation |
 | YKB autonomous primary agent | Preserve the autonomous primary workflow with explicit authority, interruption, session ownership, and permission boundaries | Core implementation |
