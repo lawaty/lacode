@@ -4,6 +4,7 @@ export type RemoteNotification = {
   urgency: "low" | "normal" | "critical"
   requestIDs?: string[]
   sessionID?: string
+  sound?: "done" | "question" | "permission" | "error" | "none"
 }
 
 export type RemoteNotificationCommand = { type: "notification"; notification: RemoteNotification }
@@ -20,6 +21,7 @@ export function encodeRemoteNotificationCommand(input: RemoteNotificationCommand
     payload.requestIDs = input.notification.requestIDs.slice(0, 50).map(id => clean(id, 256)).filter(Boolean)
   }
   if (input.notification.sessionID) payload.sessionID = clean(input.notification.sessionID, 256)
+  if (input.notification.sound) payload.sound = input.notification.sound
   if (!payload.title || !payload.message || !["low", "normal", "critical"].includes(String(payload.urgency))) {
     throw new Error("Invalid remote notification")
   }
@@ -38,14 +40,17 @@ export function decodeRemoteNotificationCommand(command: string): RemoteNotifica
     if (value.urgency !== "low" && value.urgency !== "normal" && value.urgency !== "critical") return undefined
     if (value.requestIDs !== undefined && (!Array.isArray(value.requestIDs) || value.requestIDs.length > 50 || value.requestIDs.some(id => typeof id !== "string" || id.length > 256))) return undefined
     if (value.sessionID !== undefined && (typeof value.sessionID !== "string" || value.sessionID.length > 256)) return undefined
+    if (value.sound !== undefined && !["done", "question", "permission", "error", "none"].includes(String(value.sound))) return undefined
     const title = clean(value.title, 160)
     const message = clean(value.message, 1200)
     const requestIDs = Array.isArray(value.requestIDs) ? value.requestIDs.map(id => clean(id as string, 256)).filter(Boolean) : undefined
     const sessionID = typeof value.sessionID === "string" ? clean(value.sessionID, 256) : undefined
+    const sound = typeof value.sound === "string" ? value.sound as RemoteNotification["sound"] : undefined
     return title && message ? {
       title, message, urgency: value.urgency,
       ...(requestIDs?.length ? { requestIDs } : {}),
       ...(sessionID ? { sessionID } : {}),
+      ...(sound ? { sound } : {}),
     } : undefined
   } catch {
     return undefined
