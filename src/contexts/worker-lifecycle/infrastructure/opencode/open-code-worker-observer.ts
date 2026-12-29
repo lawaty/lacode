@@ -285,7 +285,9 @@ export class OpenCodeWorkerObserver {
         const worker = await this.find(event.properties.sessionID)
         if (worker?.role === "root" && worker.status === "running") {
           await this.lifecycle.idle(worker.id)
-          await this.recordExecution(worker, "completed")
+          if (worker.lastProgressAt !== undefined && worker.lastProgressAt >= worker.runStartedAt) {
+            await this.recordExecution(worker, "completed")
+          }
         } else if (worker?.role === "delegated" && worker.status === "unknown" && worker.terminalReason?.includes("Resume start is ambiguous")) {
           await this.lifecycle.idle(worker.id)
           await this.log("Ambiguous resume reconciled to an idle, resumable session", { workerId: worker.id })
@@ -316,7 +318,9 @@ export class OpenCodeWorkerObserver {
             await this.log("Parent worker is waiting for delegated child results", { workerId: worker.id })
           } else {
             await this.lifecycle.idle(worker.id)
-            await this.recordExecution(worker, "completed")
+            if (worker.lastProgressAt !== undefined && worker.lastProgressAt >= worker.runStartedAt) {
+              await this.recordExecution(worker, "completed")
+            }
             await this.log("Worker turn completed; session remains resumable", { workerId: worker.id })
           }
         }
