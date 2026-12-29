@@ -147,3 +147,40 @@ test("post-abort session.error does not overwrite an existing recurrence stop re
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+
+test("reports worker-run outcomes and rate-limit events to operational telemetry", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "lacode-opencode-telemetry-"))
+  try {
+    const repository = new FileWorkerRepository(directory, "/project")
+    const lifecycle = await createWorkerLifecycle({
+      workers: repository,
+      runtime: { stop: async () => ({ stopped: true }) },
+      now: () => 100,
+    })
+    await lifecycle.register({
+      id: "telemetry-worker", targetId: "parent",
+      reference: { runtime: "opencode", sessionHandle: "telemetry-child" },
+      agent: "build", actualModel: "provider/model", role: "delegated",
+    })
+    const executions = []
+    const limits = []
+    const observer = new OpenCodeWorkerObserver(
+      { session: {} }, "/project", repository, lifecycle, async () => {},
+      async () => {}, async () => {}, undefined,
+      async (worker, outcome) => executions.push({ workerId: worker.id, outcome }),
+      async (worker, cause) => limits.push({ workerId: worker.id, cause }),
+    )
+    await observer.onEvent({
+      type: "session.error",
+      properties: {
+        sessionID: "telemetry-child",
+        error: { name: "APIError", data: { statusCode: 429, message: "rate limit exceeded" } },
+      },
+    })
+    assert.deepEqual(executions, [{ workerId: "telemetry-worker", outcome: "failed" }])
+    assert.deepEqual(limits, [{ workerId: "telemetry-worker", cause: "rate-limit" }])
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})

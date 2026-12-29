@@ -21,6 +21,8 @@ import { deliverDesktopNotification } from "./contexts/remote-access/infrastruct
 import { YKB_AGENT_NAME, createYkbAgentDefinition } from "./contexts/autonomous-agent/infrastructure/opencode/ykb-agent.ts"
 import { REVIEW_AGENT_NAME, createReviewAgentDefinition } from "./contexts/review/infrastructure/opencode/review-agent.ts"
 import { assistantUsage } from "./contexts/model-capacity/domain/paid-reserve.ts"
+import { providerOf, quotaBucket } from "./contexts/model-capacity/domain/routing.ts"
+import { createOperationalTelemetry } from "./contexts/model-capacity/application/record-operational-telemetry.ts"
 import { createWorkerFailureRecorder } from "./contexts/model-capacity/infrastructure/opencode/worker-failure-recorder.ts"
 import { FileDispatchRepository } from "./contexts/dispatch/infrastructure/file-dispatch-repository.ts"
 import { OpenCodeDispatchRuntime } from "./contexts/dispatch/infrastructure/opencode/open-code-dispatch-runtime.ts"
@@ -103,6 +105,14 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
       })
     : undefined
   const capacityRepository = new FileModelCapacityRepository(paths.data.state)
+  const operationalTelemetry = createOperationalTelemetry({ repository: capacityRepository })
+  const quotaBucketForWorker = async (worker: import("./contexts/worker-lifecycle/domain/worker.ts").Worker) => {
+    const state = await capacityRepository.load()
+    const slot = state.slots.find(item => item.index === worker.capacitySlotIndex && item.model === worker.capacityModel) ??
+      state.slots.find(item => item.model === worker.actualModel)
+    const provider = providerOf(worker.actualModel)
+    return slot ? quotaBucket(slot) : "provider:" + provider
+  }
   let modelSource
   try {
     modelSource = await resolveModelSlots({ models: settings.models, modelsFile: settings.modelsFile })
@@ -226,6 +236,47 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     model => modelCapacity.authoritativeSuccess(model).then(() => undefined),
     createWorkerFailureRecorder(modelCapacity),
     notifications,
+    async (worker, outcome) => {
+      if (!worker.actualModel || worker.actualModel === "unknown" || !worker.actualModel.includes("/")) return
+      const provider = providerOf(worker.actualModel)
+      let inputTokens = 0
+      let outputTokens = 0
+      let durationMs = 0
+      try {
+        const messages = await client.session.messages({ path: { id: worker.reference.sessionHandle }, query: { directory } })
+        if (!messages.error) {
+          const relevant = (messages.data ?? []).filter(message => {
+            const info = message.info as typeof message.info & { time?: { created?: number; completed?: number } }
+            return info?.role === "assistant" && typeof info.time?.created === "number" && info.time.created >= worker.runStartedAt
+          })
+          const usage = assistantUsage(relevant)
+          inputTokens = usage.input
+          outputTokens = usage.output
+          durationMs = relevant.reduce((max, message) => {
+            const info = message.info as typeof message.info & { time?: { completed?: number } }
+            const completed = info?.time?.completed
+            return typeof completed === "number" ? Math.max(max, completed - worker.runStartedAt) : max
+          }, 0)
+        }
+      } catch (error) {
+        await log("Unable to retrieve execution token usage for operational telemetry", {
+          workerId: worker.id, error: error instanceof Error ? error.message : String(error),
+        })
+      }
+      await operationalTelemetry.recordExecution({
+        executionId: worker.id + ":run:" + worker.runStartedAt,
+        model: worker.actualModel, provider, quotaBucket: await quotaBucketForWorker(worker),
+        outcome, inputTokens, outputTokens, durationMs,
+      })
+    },
+    async (worker, cause) => {
+      if (!worker.actualModel || worker.actualModel === "unknown" || !worker.actualModel.includes("/")) return
+      const provider = providerOf(worker.actualModel)
+      await operationalTelemetry.recordRateLimit({
+        eventId: worker.id + ":run:" + worker.runStartedAt + ":limit:" + cause,
+        model: worker.actualModel, provider, quotaBucket: await quotaBucketForWorker(worker),
+      })
+    },
   )
   let watchdogPolicy = DEFAULT_WATCHDOG_POLICY
   try {

@@ -66,12 +66,24 @@ export class OpenCodeWorkerObserver {
     private onModelSuccess: (model: string) => Promise<void> = async () => {},
     private onModelFailure: (model: string, cause: FailureCause, reason: string) => Promise<void> = async () => {},
     private notifications?: NotificationService,
+    private onExecution: (worker: Worker, outcome: "completed" | "failed" | "aborted" | "stalled") => Promise<void> = async () => {},
+    private onRateLimit: (worker: Worker, cause: FailureCause) => Promise<void> = async () => {},
   ) {}
 
   private workerId(sessionID: string) { return `opencode:${sessionID}` }
 
   private async find(sessionID: string): Promise<Worker | undefined> {
     return this.repository.findBySession(sessionID)
+  }
+
+  private async recordExecution(worker: Worker, outcome: "completed" | "failed" | "aborted" | "stalled") {
+    try { await this.onExecution(worker, outcome) }
+    catch (error) {
+      await this.log("Operational execution telemetry could not be persisted", {
+        workerId: worker.id, model: worker.actualModel, outcome,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
   }
 
   async notifyPending(parentSessionId: string): Promise<void> {
@@ -112,6 +124,16 @@ export class OpenCodeWorkerObserver {
     // OpenCode can publish the same session.error more than once; do not
     // multiply cooldown strikes for one stopped execution.
     if (current.status === "stopped" && current.lastFailureCause === cause) return
+    await this.recordExecution(current, cause === "aborted" ? "aborted" : cause === "timeout" ? "stalled" : "failed")
+    if (cause === "rate-limit" || cause === "quota-exhausted") {
+      try { await this.onRateLimit(current, cause) }
+      catch (error) {
+        await this.log("Operational rate-limit telemetry could not be persisted", {
+          workerId: current.id, model: current.actualModel,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      }
+    }
     // Persist the shared model cooldown before publishing the worker as stopped.
     // Dispatch may observe that terminal state and immediately refresh candidates.
     if (cause !== "aborted" && cause !== "tool-error") {
@@ -263,6 +285,7 @@ export class OpenCodeWorkerObserver {
         const worker = await this.find(event.properties.sessionID)
         if (worker?.role === "root" && worker.status === "running") {
           await this.lifecycle.idle(worker.id)
+          await this.recordExecution(worker, "completed")
         } else if (worker?.role === "delegated" && worker.status === "unknown" && worker.terminalReason?.includes("Resume start is ambiguous")) {
           await this.lifecycle.idle(worker.id)
           await this.log("Ambiguous resume reconciled to an idle, resumable session", { workerId: worker.id })
@@ -272,8 +295,10 @@ export class OpenCodeWorkerObserver {
               workerId: worker.id, targetId: worker.targetId, actualModel: worker.actualModel,
               cause: "timeout", occurredAt: Date.now(),
             })
+            await this.recordExecution(worker, "stalled")
           } else {
             await this.lifecycle.confirmStopped(worker.id, "Recurrence abort confirmed by idle session event; context retained")
+            await this.recordExecution(worker, "aborted")
           }
           await this.log("Worker became idle after an abort request; marked stopped with its context retained", { workerId: worker.id })
         } else if (worker?.role === "delegated" && worker.status !== "stopped" && worker.status !== "completed" && worker.status !== "failed" && worker.status !== "unknown") {
@@ -291,6 +316,7 @@ export class OpenCodeWorkerObserver {
             await this.log("Parent worker is waiting for delegated child results", { workerId: worker.id })
           } else {
             await this.lifecycle.idle(worker.id)
+            await this.recordExecution(worker, "completed")
             await this.log("Worker turn completed; session remains resumable", { workerId: worker.id })
           }
         }
@@ -301,8 +327,10 @@ export class OpenCodeWorkerObserver {
       case "session.deleted": {
         const worker = await this.find(event.properties.info.id)
         if (worker && worker.status !== "completed" && worker.status !== "failed") {
-          if (worker.role === "root") await this.lifecycle.complete(worker.id)
-          else {
+          if (worker.role === "root") {
+            await this.lifecycle.complete(worker.id)
+            await this.recordExecution(worker, "completed")
+          } else {
             await this.lifecycle.fail(worker.id, "OpenCode session was deleted before terminal state was observed")
             await this.notifyPending(worker.targetId)
           }
