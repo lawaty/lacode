@@ -80,7 +80,11 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
   }
 
   const sessionNotificationService = desktopNotification
-    ? createSessionNotificationService({ delivery: desktopNotification, log })
+    ? createSessionNotificationService({
+        delivery: desktopNotification,
+        soundEnabled: () => settings.sessionExperience?.sound !== false && !["0", "false", "off", "no"].includes((process.env.LACODE_SOUND ?? "").trim().toLowerCase()),
+        log,
+      })
     : undefined
   const notificationClaims = new FileNotificationClaimStore(paths.data.state)
 
