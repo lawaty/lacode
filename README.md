@@ -2,7 +2,18 @@
 
 LaCode is an OpenCode plugin that improves the reliability, economy, continuity, and observability of delegated agent work.
 
-It is a reliability and control layer around OpenCode—not a generic autonomous coding platform. Its core responsibilities are model capacity, dispatch, worker lifecycle, project knowledge, and session experience.
+It is an OpenCode-specific reliability and control layer—not a generic autonomous coding platform. It includes model capacity and dispatch, worker lifecycle recovery, Cartographer project knowledge, autonomous YKB and feature-by-feature Review agents, permission preferences, and session experience.
+
+## Current capabilities
+
+- Model pool routing, shared quota cooldowns, weighted parallel capacity, standby and paid last-resort slots.
+- Live pool status through the read-only `lacode_pool_status` tool.
+- Reliable dispatch and worker lifecycle controls, including recurrence detection, watchdog, and same-session continuation.
+- Cartographer project context maps and drift-aware updates.
+- YKB autonomous primary agent and Review primary agent.
+- Optional YOLO permission policy that preserves explicit denies and decision-making prompts.
+
+The remaining legacy capabilities—remote SSH awareness, transcription/vocabulary, clipboard forwarding, shortcuts, and TUI/sidebar presentation—remain in the required greenfield scope and are being migrated. Timeline is deferred.
 
 ## Documentation
 
@@ -18,14 +29,12 @@ The product and architecture are documented with [MkDocs](https://www.mkdocs.org
 - [Development method](docs/engineering/development.md)
 - [Testing strategy](docs/engineering/testing.md)
 - [Configuration](docs/engineering/configuration.md)
+- [Retained capabilities](docs/capabilities/retained-capabilities.md)
 - [Quota-burn incident analysis](docs/architecture/incidents/quota-burn-2026-12-25.md)
-- [Original quota-burn report](docs/architecture/incidents/quota-burn-source-report.md)
 
 ## Development direction
 
 We work model-first and test-first: context boundaries → domain model and invariants → application use cases → contracts → infrastructure adapters → delivery surfaces. LaCode is a feature-first modular monolith: each bounded context owns its domain, application, and infrastructure adapters; there is no shared infrastructure layer. OpenCode-specific behavior stays inside the owning feature's adapter, while project knowledge remains portable.
-
-See [retained capabilities](docs/capabilities/retained-capabilities.md) for behavior carried forward from the previous implementation.
 
 ## License
 
