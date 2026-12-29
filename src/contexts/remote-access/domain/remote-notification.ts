@@ -20,7 +20,7 @@ export function encodeRemoteNotificationCommand(input: RemoteNotificationCommand
   if (input.notification.requestIDs?.length) {
     payload.requestIDs = input.notification.requestIDs.slice(0, 50).map(id => clean(id, 64)).filter(Boolean)
   }
-  if (input.notification.sessionID) payload.sessionID = clean(input.notification.sessionID, 256)
+  if (input.notification.sessionID) payload.sessionID = clean(input.notification.sessionID, 128)
   if (input.notification.sound) payload.sound = input.notification.sound
   if (!payload.title || !payload.message || !["low", "normal", "critical"].includes(String(payload.urgency))) {
     throw new Error("Invalid remote notification")
