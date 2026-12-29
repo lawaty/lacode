@@ -7,7 +7,7 @@ Contexts are organized around business capabilities, not OpenCode API modules. T
 | Context | Responsibility | Owns |
 |---|---|---|
 | **Dispatch** | Accept delegation, select candidates, attempt startup, hand off | Dispatch request, attempt, startup retry policy, outcome, worker receipt |
-| **Model Capacity** | Determine eligibility and allocate model/provider capacity | Model candidate, quota bucket, capacity claim, cooldown, routing policy, paid-slot admission, pool status read model |
+| **Model Capacity** | Determine eligibility and allocate model/provider capacity | Model candidate, quota bucket, capacity claim, cooldown, routing policy, paid-slot admission, operational statistics, adaptive pool evidence, pool status read model |
 | **Worker Lifecycle** | Observe, bound, and control work after startup/handoff | Worker state, progress evidence, action recurrence, failure recurrence, stop/resume identity |
 | **Project Knowledge** | Maintain project context useful to agents | Knowledge artifacts, update proposals, validation, drift/health |
 | **Autonomous Agent (YKB)** | Coordinate the user's autonomous primary workflow | Authority policy, run state, interruption, continuation, agent/session ownership |
@@ -61,7 +61,7 @@ This is a target shape, not a mandate to create empty directories. A feature may
 
 ## Boundary rules
 
-- A model identifier is not a quota identity. Model Capacity owns shared quota-bucket mapping, provider quota-scope metadata, deterministic pool generation, and capacity weights.
+- A model identifier is not a quota identity. Model Capacity owns shared quota-bucket mapping, provider quota-scope metadata, deterministic pool generation, capacity weights, and operational evidence at model/provider/bucket levels.
 - A runtime session ID is not a domain worker identity. Store it in a WorkerReference.
 - Dispatch retry policy ends at confirmed handoff; lifecycle recovery never silently becomes dispatch retry.
 - Worker Lifecycle detects recurring behavior across pooled, pinned, root, free, and paid sessions; it is not a paid-model feature.

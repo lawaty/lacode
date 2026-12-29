@@ -11,11 +11,18 @@ This is the initial vocabulary and invariant set. Prefer the smallest model that
 
 ## Model Capacity
 
-- **ModelCandidate:** model plus provider, score, capability/limit and routing metadata.\n- **ProviderPoolPolicy:** provider quota scope (shared or per-model), slot/weight limits, and optional parallel ceiling.\n- **PrimaryPoolPolicy:** deterministic Go-first capacity targets, provider-diversity rules, pool size, and exclusions.\n- **PoolSelection:** ordered primary slots with independent quota domains and explicit concurrency weights.
+- **ModelCandidate:** model plus provider, score, capability/limit and routing metadata.
+- **ProviderPoolPolicy:** provider quota scope (shared or per-model), slot/weight limits, and optional parallel ceiling.
+- **PrimaryPoolPolicy:** deterministic Go-first capacity targets, provider-diversity rules, pool size, and exclusions.
+- **PoolSelection:** ordered primary slots with independent quota domains and explicit concurrency weights.
 - **QuotaBucket:** shared provider/account quota identity; multiple model IDs may consume one bucket.
 - **CapacityClaim:** reservation against weighted/concurrent capacity.
 - **Availability:** eligible, cooling, exhausted, quarantined, or unavailable, with evidence and reason.
 - **PaidSlotAdmission:** admission against the existing paid-slot reserve policy. This is not a promise to cap the lifetime cost of a running worker.
+- **ExecutionObservation:** deduplicated terminal task outcome attributed to actual model, provider, and quota bucket, with token usage, duration, and intervention evidence.
+- **OperationalAggregate:** cumulative attempts, completions, failures, aborts, stalls, tokens, duration, interventions, and rate-limit samples for a model, provider, or bucket.
+- **BucketPendingUsage:** work processed by a shared quota bucket since its previous rate-limit event, including per-model contributions.
+- **OperationalStatistics:** durable model/provider/bucket aggregates and bounded event-deduplication identities used as evidence for adaptive allocation.
 
 ## Worker Lifecycle
 

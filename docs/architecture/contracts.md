@@ -69,7 +69,9 @@ The shapes are semantic examples. Runtime identifiers remain opaque strings.
 
 - Return ordered eligible candidates and exclusion reasons.
 - Acquire/release claims idempotently.
-- Attribute outcomes to model and shared quota bucket.
+- Attribute terminal execution outcomes, token usage, duration, and user interventions to the actual model, provider, and shared quota bucket.
+- Record rate-limit events separately and snapshot work processed since the previous event, including per-model contributions within a shared bucket.
+- Expose durable operational aggregates for model, provider, and bucket without exposing credentials or raw provider responses.
 - Report paid-slot admission state and quota/cooldown evidence.
 
 ### WorkerRepository

@@ -1,6 +1,7 @@
 import type { ModelSlot } from "./slot.ts"
 import type { ModelCooldown } from "./routing.ts"
 import type { QuotaState } from "./quota.ts"
+import { emptyOperationalStatistics, type OperationalStatistics } from "./operational-statistics.ts"
 
 export type CapacityClaim = {
   id: string
@@ -19,22 +20,24 @@ export type PaidSpendWindow = { windowStart: number; cents: number }
 export type PaidSpendEvent = { at: number; cents: number }
 export type PaidUsageLedgerEntry = { inputTokens: number; outputTokens: number; updatedAt: number }
 export type ModelCapacityState = {
-  version: 1 | 2
+  version: 1 | 2 | 3
   slots: ModelSlot[]
   claims: CapacityClaim[]
   quota: QuotaState
   paidSpend: PaidSpendWindow
   paidSpendEvents: PaidSpendEvent[]
   paidUsage: Record<string, PaidUsageLedgerEntry>
+  operational: OperationalStatistics
 }
 export const emptyModelCapacityState = (): ModelCapacityState => ({
-  version: 2,
+  version: 3,
   slots: [],
   claims: [],
   quota: { cooldowns: {}, strikes: {}, quarantined: [] },
   paidSpend: { windowStart: 0, cents: 0 },
   paidSpendEvents: [],
   paidUsage: {},
+  operational: emptyOperationalStatistics(),
 })
 export function activeClaims(state: ModelCapacityState, now: number, ttlMs = 10 * 60_000): CapacityClaim[] {
   return state.claims.filter(claim => now - claim.heartbeatAt < ttlMs)

@@ -22,6 +22,8 @@ test("capacity state persists globally across repository instances", async () =>
     const state = await reopened.load()
     assert.equal(state.slots[0].model, "provider/a")
     assert.equal(state.claims[0].workerSession, "child")
+    assert.equal(state.version, 3)
+    assert.ok(state.operational)
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
@@ -40,7 +42,7 @@ test("concurrent capacity transactions do not overwrite one another", async () =
   }
 })
 
-test("migrates version-one spend windows into rolling usage events", async () => {
+test("migrates version-one spend windows into rolling usage events and initializes telemetry", async () => {
   const directory = await mkdtemp(join(tmpdir(), "lacode-capacity-migration-"))
   try {
     const stateDirectory = join(directory, "state", "lacode")
@@ -52,7 +54,8 @@ test("migrates version-one spend windows into rolling usage events", async () =>
     }))
     const repository = new FileModelCapacityRepository(join(directory, "state"))
     const state = await repository.load()
-    assert.equal(state.version, 2)
+    assert.equal(state.version, 3)
     assert.deepEqual(state.paidSpendEvents, [{ at: 100, cents: 25 }])
+    assert.deepEqual(state.operational.models, {})
   } finally { await rm(directory, { recursive: true, force: true }) }
 })

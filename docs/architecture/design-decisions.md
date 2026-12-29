@@ -114,3 +114,18 @@ The builder must prefer provider diversity over raw score when the pool is overs
 - Keep slot count, per-slot weight, per-slot ceiling, and aggregate parallel capacity as separate values.
 - Builder output must be deterministic for identical inputs and fully covered by pure selection tests.
 - No live credentials, provider responses, or account-specific model IDs are embedded in the package defaults.
+
+
+## D-022 — Learn operational capacity from attributed execution evidence
+
+Model Capacity maintains durable operational statistics independently for each model, provider, and quota bucket. The statistics describe observed workload outcomes and quota behavior; they are evidence for future pool selection, not a direct measure of model intelligence.
+
+Record deduplicated terminal execution observations with outcome (completed, failed, aborted, stalled), input/output token usage, duration, and user intervention. Record rate-limit events separately. At each rate-limit event, capture the work processed since the previous event for the affected shared quota bucket, including per-model contributions, then begin a new observation window. Preserve cumulative outcome/token totals and rate-limit samples across restarts.
+
+OpenCode Go and OpenCode free capacity are initial high-priority hypotheses based on operational experience, not fixed 20x/10x quota multipliers. Do not encode unverified quota ratios as facts. As evidence accumulates, estimate sustainable capacity and reliability with uncertainty-aware statistics.
+
+Adaptive allocation must be bounded and reversible. It must distinguish model quality from provider quota exhaustion, respect authoritative availability/cooldown and shared-bucket identity, avoid overreacting to small samples, and retain limited exploration of alternatives. No learning-based policy may override hard provider/model limits, paid-slot admission, or explicit user exclusions. Task category/complexity should be considered before comparing success rates across materially different workloads.
+
+**Rationale:** Static provider preferences are useful starting priors, but actual throughput, exhaustion behavior, and task outcomes vary by account, model, provider, and over time. Durable evidence lets LaCode improve its pool without treating guesses as quota facts.
+
+**Implementation boundary:** Instrumentation and durable statistics precede adaptive reordering. Selection policy changes only after sufficient evidence, explicit confidence/hysteresis rules, and comparative evaluation exist.

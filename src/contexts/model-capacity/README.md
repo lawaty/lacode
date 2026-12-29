@@ -10,3 +10,10 @@ The feature owns:
 - File persistence, cached OpenCode provider/catalog availability, worker-failure attribution, config resolution, and live pool watching.
 
 Claims are global across OpenCode sessions for the same LaCode state directory. Slot changes are deferred while a live claim references the old slot definition.
+
+
+## Operational learning
+
+Model Capacity persists deduplicated terminal execution observations and separate rate-limit events at three levels: model, provider, and shared quota bucket. It tracks task outcomes, input/output tokens, duration, user interventions, and the amount of work processed between rate-limit events. Shared-bucket windows include per-model contributions so a provider-wide limit is not misrepresented as independent model capacity.
+
+These statistics are durable evidence for a later adaptive selector. OpenCode Go and OpenCode free are initial preference hypotheses, not hard-coded quota multipliers. Runtime event wiring, confidence-aware capacity estimation, exploration, and adaptive pool refresh remain separate follow-up work. The statistics must never override hard availability, quota, concurrency, exclusion, or paid-admission constraints.

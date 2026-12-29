@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { emptyModelCapacityState, type ModelCapacityState } from "../domain/state.ts"
+import { emptyOperationalStatistics } from "../domain/operational-statistics.ts"
 import type { ModelCapacityRepository } from "../application/ports.ts"
 
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
@@ -40,7 +41,7 @@ export class FileModelCapacityRepository implements ModelCapacityRepository {
   private async read(): Promise<ModelCapacityState> {
     try {
       const state = JSON.parse(await readFile(this.path, "utf8")) as ModelCapacityState
-      if ((state.version !== 1 && state.version !== 2) || !Array.isArray(state.slots) || !Array.isArray(state.claims) || !state.quota || !state.paidSpend) {
+      if ((state.version !== 1 && state.version !== 2 && state.version !== 3) || !Array.isArray(state.slots) || !Array.isArray(state.claims) || !state.quota || !state.paidSpend) {
         throw new Error("Unsupported or corrupt model-capacity state")
       }
       if (!Array.isArray(state.paidSpendEvents) || (!state.paidSpendEvents.length && state.paidSpend.cents > 0)) {
@@ -49,7 +50,8 @@ export class FileModelCapacityRepository implements ModelCapacityRepository {
           : []
       }
       state.paidUsage ??= {}
-      state.version = 2
+      state.operational ??= emptyOperationalStatistics()
+      state.version = 3
       state.quota.cooldowns ??= {}
       state.quota.strikes ??= {}
       state.quota.quarantined ??= []
