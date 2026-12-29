@@ -6,7 +6,8 @@ type Client = PluginInput["client"]
 type SessionNotifier = ReturnType<typeof createSessionNotificationService>
 type SessionInfo = { id?: string; title?: string; parentID?: string }
 
-function requestSet(map: Map<string, Set<string>>, sessionID: string): Set<string> {
+function requestSet(map: Map<string, Set<string>>, sessionID: string, max = 500): Set<string> {
+  if (!map.has(sessionID) && map.size >= max) map.delete(map.keys().next().value as string)
   const existing = map.get(sessionID) ?? new Set<string>()
   map.set(sessionID, existing)
   return existing
@@ -43,6 +44,14 @@ export function createOpenCodeSessionNotificationObserver(options: {
     set.delete(value)
     set.add(value)
     boundSet(set)
+  }
+  const rememberTitle = (sessionID: string, title: string) => {
+    titles.delete(sessionID)
+    titles.set(sessionID, title)
+    while (titles.size > MAX_TRACKED) titles.delete(titles.keys().next().value as string)
+  }
+  const clearPermissionBatch = (sessionID: string) => {
+    clearPermissionBatch(sessionID)
   }
   const sessionInfo = async (sessionID: string): Promise<SessionInfo | undefined> => {
     const result = await options.client.session.get({ path: { id: sessionID }, query: { directory: options.directory } })
@@ -97,7 +106,7 @@ export function createOpenCodeSessionNotificationObserver(options: {
       if (event.type === "session.updated") {
         const info = properties.info as SessionInfo | undefined
         if (info?.id) {
-          if (info.title) titles.set(info.id, info.title)
+          if (info.title) rememberTitle(info.id, info.title)
           remember(observed, info.id)
         }
         return
@@ -126,6 +135,7 @@ export function createOpenCodeSessionNotificationObserver(options: {
           const set = questions.get(sessionID)
           if (requestID) set?.delete(requestID)
           else questions.delete(sessionID)
+          if (set?.size === 0) questions.delete(sessionID)
         }
         return
       }
@@ -136,7 +146,7 @@ export function createOpenCodeSessionNotificationObserver(options: {
         if (!sessionID) return
         if (options.isYoloEnabled() && options.isYoloPermission(permission)) return
         const requestID = typeof properties.id === "string" ? properties.id : "anonymous"
-        const set = requestSet(permissions, sessionID)
+        const set = requestSet(permissions, sessionID, MAX_TRACKED)
         if (set.has(requestID)) return
         set.add(requestID)
         remember(observed, sessionID)
@@ -159,6 +169,10 @@ export function createOpenCodeSessionNotificationObserver(options: {
           const set = permissions.get(sessionID)
           if (requestID) set?.delete(requestID)
           else permissions.delete(sessionID)
+          if (set?.size === 0) {
+            permissions.delete(sessionID)
+            clearPermissionBatch(sessionID)
+          }
         }
         return
       }
@@ -167,12 +181,14 @@ export function createOpenCodeSessionNotificationObserver(options: {
         const sessionID = typeof properties.sessionID === "string" ? properties.sessionID : ""
         if (!sessionID || terminalNotified.has(sessionID)) return
         const error = properties.error
-        const info = await sessionInfo(sessionID).catch(() => undefined)
-        const title = info?.title ?? titles.get(sessionID)
+        const info = await sessionInfo(sessionID)
+        if (!info) return
+        const title = info.title ?? titles.get(sessionID)
         if (info?.parentID || isInternalSessionTitle(title)) return
         questions.delete(sessionID)
         permissions.delete(sessionID)
-        terminalNotified.add(sessionID)
+        clearPermissionBatch(sessionID)
+        remember(terminalNotified, sessionID)
         await options.notifications.notify({
           kind: "error",
           sessionTitle: title,
