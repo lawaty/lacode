@@ -11,7 +11,7 @@ export async function serveRemoteClipboardRequest(input: {
 }): Promise<RemoteClipboardResponse> {
   if (input.settings.LACODE_RECEIVE_CLIPBOARD !== "1") return { ok: false, error: "denied" }
   const parsedMax = Number(input.settings.LACODE_IMAGE_MAX_BYTES)
-  const maxBytes = Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax : 4 * 1024 * 1024
+  const maxBytes = Math.min(Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax : 4 * 1024 * 1024, 4 * 1024 * 1024)
   try {
     const bytes = await input.reader.readImage()
     if (!bytes?.length) return { ok: false, error: "no-image" }
