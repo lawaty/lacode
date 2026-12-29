@@ -174,15 +174,9 @@ function readConfigFile(path: string): { raw: unknown; missing: boolean; error?:
 
 function applyLegacyFlags(
   sections: SidebarSectionConfig[],
-  options: { timeline?: unknown; reviewFiles?: unknown } | undefined,
+  options: { reviewFiles?: unknown } | undefined,
 ): void {
   if (!options) return
-
-  const timeline = options.timeline
-  if (timeline === false || (isRecord(timeline) && timeline.enabled === false)) {
-    const section = sections.find((item) => item.id === "timeline")
-    if (section) section.enabled = false
-  }
 
   const reviewFiles = options.reviewFiles
   if (reviewFiles === false || (isRecord(reviewFiles) && reviewFiles.enabled === false)) {
@@ -194,7 +188,6 @@ function applyLegacyFlags(
 type LoadOptions = {
   sidebar?: unknown
   sidebarConfig?: string
-  timeline?: unknown
   reviewFiles?: unknown
 }
 
