@@ -11,7 +11,7 @@ import { deliverDesktopNotification } from "../desktop-notification.ts"
 async function main() {
   const command = process.env.SSH_ORIGINAL_COMMAND ?? ""
   if (command === "clipboard-image") {
-    const path = join(process.env.HOME || homedir(), ".config", "opencode", "receive.env")
+    const path = join(process.env.XDG_CONFIG_HOME || join(process.env.HOME || homedir(), ".config"), "opencode", "receive.env")
     let settings: Record<string, string> = {}
     try {
       settings = parseRemoteEnvironment(await readFile(path, "utf8"))
