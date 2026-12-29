@@ -9,3 +9,9 @@ export type ModelCapacityAvailability = () => Promise<{
   credentialedProviders?: ReadonlySet<string>
   catalog?: ReadonlyMap<string, string>
 }>
+
+import type { ModelPoolStatus } from "../domain/pool-status.ts"
+
+export interface ModelPoolStatusReader {
+  read(): Promise<ModelPoolStatus>
+}
