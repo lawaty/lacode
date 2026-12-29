@@ -1,5 +1,5 @@
 import { mkdir, rename, rm } from "node:fs/promises"
-import { dirname, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import * as esbuild from "esbuild"
 
@@ -20,7 +20,7 @@ const external = [
 export async function build() {
   for (const entry of entries) {
     const output = resolve(root, entry.output)
-    const staged = resolve(root, "dist/." + output.split("/").pop() + ".tmp")
+    const staged = join(dirname(output), "." + basename(output) + ".tmp")
     await mkdir(dirname(output), { recursive: true })
     try {
       await esbuild.build({
