@@ -370,8 +370,9 @@ function poolSlotsSectionSpec(reader: ModelPoolStatusReader): SectionSpec {
             slot.state === "cooling-down" ? "◷" : slot.state === "disabled" ? "×" : "!"
           const capacity = slot.activeSessions + "/" + slot.maxParallelSessions
           const cooldown = slot.cooldownRemainingMs ? " · " + formatCooldown(slot.cooldownRemainingMs) : ""
+          const detail = cooldown || (slot.reason ? " · " + slot.reason : "")
           const role = slot.role === "last-resort" ? " paid" : slot.role === "standby" ? " standby" : ""
-          return marker + " " + slot.model + "  " + capacity + cooldown + role
+          return marker + " " + slot.model + "  " + capacity + detail + role
         })
         return { visible: true, header, rows: capSidebarRows(rows, 12) }
       } catch {
