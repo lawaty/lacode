@@ -23,6 +23,7 @@ test("completion claims persist until the session starts another turn", async ()
   try {
     const store = new FileNotificationClaimStore(root)
     assert.equal(await store.claimCompletion("s1"), true)
+    await store.completeCompletion("s1")
     assert.equal(await store.claimCompletion("s1"), false)
     await store.releaseCompletion("s1")
     assert.equal(await store.claimCompletion("s1"), true)
