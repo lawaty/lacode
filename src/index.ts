@@ -16,6 +16,7 @@ import { loadRemoteEnvironment } from "./contexts/remote-access/infrastructure/r
 import { isRemoteExecution, resolveRemoteEndpoint } from "./contexts/remote-access/domain/remote-endpoint.ts"
 import { SshCommandTransport } from "./contexts/remote-access/infrastructure/ssh-command-transport.ts"
 import { sendRemoteNotification } from "./contexts/remote-access/application/send-remote-notification.ts"
+import { deliverDesktopNotification } from "./contexts/remote-access/infrastructure/desktop-notification.ts"
 import { YKB_AGENT_NAME, createYkbAgentDefinition } from "./contexts/autonomous-agent/infrastructure/opencode/ykb-agent.ts"
 import { REVIEW_AGENT_NAME, createReviewAgentDefinition } from "./contexts/review/infrastructure/opencode/review-agent.ts"
 import { assistantUsage } from "./contexts/model-capacity/domain/paid-reserve.ts"
@@ -53,10 +54,14 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
   const permissionPolicy = createOpenCodePermissionPolicy(settings.permissionPolicy?.yolo ?? (settings.yolo === true), client)
   const remoteMarker = await loadRemoteEnvironment({ configHome: process.env.XDG_CONFIG_HOME })
   const remoteEndpoint = resolveRemoteEndpoint(process.env, remoteMarker)
-  const desktopNotification = isRemoteExecution(process.env, remoteMarker) && remoteEndpoint
-    ? { send: (notification: { title: string; message: string; urgency: "low" | "normal" | "critical" }) =>
-        sendRemoteNotification({ endpoint: remoteEndpoint, transport: new SshCommandTransport(), notification }) }
-    : undefined
+  const remoteExecution = isRemoteExecution(process.env, remoteMarker)
+  const desktopNotification = remoteExecution
+    ? remoteEndpoint
+      ? { send: (notification: { title: string; message: string; urgency: "low" | "normal" | "critical" }) =>
+          sendRemoteNotification({ endpoint: remoteEndpoint, transport: new SshCommandTransport(), notification }) }
+      : undefined
+    : { send: (notification: { title: string; message: string; urgency: "low" | "normal" | "critical" }) =>
+        deliverDesktopNotification(notification) }
   const paths = await client.path.get({ query: { directory } })
   if (paths.error) throw paths.error
 
