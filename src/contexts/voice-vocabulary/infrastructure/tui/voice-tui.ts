@@ -216,12 +216,12 @@ export function createVoiceTuiContribution(api: TuiPluginApi, options: VoiceTuiO
 
   const dictate = async () => {
     if (busy) return
+    if (recording) return finishRecording()
     if (daemonConnected && daemon) {
       activeMode = "dictate"
       activeRequest = undefined
       if (daemon.send({ t: "toggle" })) return
     }
-    if (recording) return finishRecording()
     startRecording("dictate")
   }
 
