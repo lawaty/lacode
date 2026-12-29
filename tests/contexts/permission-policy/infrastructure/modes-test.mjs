@@ -17,7 +17,7 @@ const baseConfig = (options = { yolo: false }, name = LACODE) =>
   `{\n  "plugin": [\n    ["${name}", ${JSON.stringify(options)}]\n  ]\n}\n`
 const reset = () => writeConfig(baseConfig())
 
-const { readModes, toggleMode, writeModes } = await import("../../../../../src/contexts/permission-policy/infrastructure/opencode/modes.ts")
+const { readModes, toggleMode, writeModes } = await import("../../../../src/contexts/permission-policy/infrastructure/opencode/modes.ts")
 const { modesHooks } = await import("../src/plugins/modes.ts")
 
 const fakeClient = () => {
