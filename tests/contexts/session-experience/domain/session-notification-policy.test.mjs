@@ -22,3 +22,11 @@ test("recognized quota and abort failures do not create noisy error notification
   assert.equal(decideSessionNotification({ kind: "error", detail: "429 quota exceeded" }), undefined)
   assert.equal(decideSessionNotification({ kind: "error", detail: "SyntaxError: unexpected token" })?.urgency, "critical")
 })
+
+test("assigns outcome-specific sounds and respects the sound opt-out", () => {
+  assert.equal(decideSessionNotification({ kind: "done" })?.sound, "done")
+  assert.equal(decideSessionNotification({ kind: "question" })?.sound, "question")
+  assert.equal(decideSessionNotification({ kind: "permission" })?.sound, "permission")
+  assert.equal(decideSessionNotification({ kind: "error", detail: "unexpected" })?.sound, "error")
+  assert.equal(decideSessionNotification({ kind: "done", soundEnabled: false })?.sound, "none")
+})
