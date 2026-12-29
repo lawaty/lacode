@@ -127,16 +127,14 @@ export function createVoiceTuiContribution(api: TuiPluginApi, options: VoiceTuiO
     toast(labels || "Answer submitted", "success")
   }
 
-  let daemonConnected = false
-  let daemon: ReturnType<typeof createVoiceClient> | undefined
   if (options.useDaemon) daemon = createVoiceClient({
     host: options.daemonHost ?? config.host,
     port: options.daemonPort ?? config.port,
     onConnectionChange: connected => {
       daemonConnected = connected
       if (connected) {
-        daemon.send({ t: "hello", v: VOICE_PROTOCOL_VERSION, client: "opencode-tui" })
-        daemon.send({ t: "claim" })
+        daemon?.send({ t: "hello", v: VOICE_PROTOCOL_VERSION, client: "opencode-tui" })
+        daemon?.send({ t: "claim" })
         toast("Voice daemon connected")
       }
     },
