@@ -22,6 +22,7 @@ export function createOpenCodeSessionNotificationObserver(options: {
   directory: string
   notifications: SessionNotifier
   isYoloEnabled: () => boolean
+  isYoloPermission: (permission: string) => boolean
   log?: (message: string, extra?: Record<string, unknown>) => Promise<void>
 }) {
   const active = new Set<string>()
@@ -133,7 +134,7 @@ export function createOpenCodeSessionNotificationObserver(options: {
         const sessionID = typeof properties.sessionID === "string" ? properties.sessionID : ""
         const permission = typeof properties.permission === "string" ? properties.permission : "permission"
         if (!sessionID) return
-        if (options.isYoloEnabled() && ["read", "glob", "grep", "list", "edit", "write", "apply_patch", "external_directory", "bash"].includes(permission)) return
+        if (options.isYoloEnabled() && options.isYoloPermission(permission)) return
         const requestID = typeof properties.id === "string" ? properties.id : "anonymous"
         const set = requestSet(permissions, sessionID)
         if (set.has(requestID)) return
