@@ -30,7 +30,8 @@
   "main": "./dist/index.js",
   "exports": {
     ".": "./dist/index.js",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./tui": "./dist/tui.js"
   },
   "files": [
     "dist",
