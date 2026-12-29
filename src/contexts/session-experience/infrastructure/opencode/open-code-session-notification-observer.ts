@@ -229,15 +229,10 @@ export function createOpenCodeSessionNotificationObserver(options: {
         permissions.delete(sessionID)
         clearPermissionBatch(sessionID)
         const detail = shortText(error instanceof Error ? error.message : error, 240) || "An OpenCode task failed"
-        if (isRecognizedSessionFailure(detail)) {
-          remember(terminalNotified, sessionID)
-          return
-        }
-        const claimKey = "error:" + sessionID + ":" + detail
-        if (!await options.claims.claimOnce(claimKey)) return
-        const delivered = await options.notifications.notify({ kind: "error", sessionTitle: title, detail })
-        if (delivered) remember(terminalNotified, sessionID)
-        else await options.claims.releaseOnce(claimKey)
+        if (!await options.claims.claimCompletion(sessionID)) return
+        remember(terminalNotified, sessionID)
+        if (isRecognizedSessionFailure(detail)) return
+        await options.notifications.notify({ kind: "error", sessionTitle: title, detail })
         return
       }
 
