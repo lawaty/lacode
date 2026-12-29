@@ -255,8 +255,15 @@ export function createVoiceTuiContribution(api: TuiPluginApi, options: VoiceTuiO
 
   const checkSetup = async () => {
     const key = resolveGroqKey()
-    if (key) toast("Groq key found (" + key.source + ")")
-    else toast("Set GROQ_KEY or configure ~/.config/lacode/voice.json", "warning")
+    if (!key) {
+      toast("Set GROQ_KEY or configure ~/.config/lacode/voice.json", "warning")
+      return
+    }
+    if (options.useDaemon) {
+      toast("Groq key found (" + key.source + "); voice daemon " + (daemonConnected ? "connected" : "not connected"), daemonConnected ? "success" : "warning")
+    } else {
+      toast("Groq key found (" + key.source + "); direct capture enabled", "success")
+    }
   }
 
   const commands = [
