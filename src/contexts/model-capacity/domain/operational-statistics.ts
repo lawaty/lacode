@@ -36,6 +36,7 @@ export type BucketPendingUsage = {
   tokens: number
   tasks: number
   models: Record<string, { tokens: number; tasks: number }>
+  providers: Record<string, { tokens: number; tasks: number }>
 }
 
 export type OperationalStatistics = {
@@ -100,13 +101,16 @@ export function recordExecution(
     target.lastObservedAt = Math.max(target.lastObservedAt ?? 0, observation.occurredAt)
   }
 
-  const pending = statistics.pendingByBucket[observation.quotaBucket] ??= { tokens: 0, tasks: 0, models: {} }
+  const pending = statistics.pendingByBucket[observation.quotaBucket] ??= { tokens: 0, tasks: 0, models: {}, providers: {} }
   const tokens = inputTokens + outputTokens
   pending.tokens += tokens
   pending.tasks++
   const modelPending = pending.models[observation.model] ??= { tokens: 0, tasks: 0 }
   modelPending.tokens += tokens
   modelPending.tasks++
+  const providerPending = pending.providers[observation.provider] ??= { tokens: 0, tasks: 0 }
+  providerPending.tokens += tokens
+  providerPending.tasks++
 
   statistics.processedExecutionIds.push(observation.executionId)
   if (statistics.processedExecutionIds.length > 10_000) statistics.processedExecutionIds.splice(0, statistics.processedExecutionIds.length - 10_000)
@@ -131,7 +135,7 @@ export function recordRateLimit(
   const statistics = current ?? emptyOperationalStatistics()
   if (statistics.processedRateLimitIds.includes(input.eventId)) return { statistics, recorded: false }
 
-  const pending = statistics.pendingByBucket[input.quotaBucket] ?? { tokens: 0, tasks: 0, models: {} }
+  const pending = statistics.pendingByBucket[input.quotaBucket] ?? { tokens: 0, tasks: 0, models: {}, providers: {} }
   const bucket = aggregate(statistics.buckets, input.quotaBucket)
   const provider = aggregate(statistics.providers, input.provider)
   const model = aggregate(statistics.models, input.model)
@@ -139,7 +143,8 @@ export function recordRateLimit(
   provider.rateLimitEvents++
   model.rateLimitEvents++
   addRateLimitSample(bucket, pending.tokens, pending.tasks, input.occurredAt)
-  addRateLimitSample(provider, pending.tokens, pending.tasks, input.occurredAt)
+  const providerPending = pending.providers[input.provider] ?? { tokens: 0, tasks: 0 }
+  addRateLimitSample(provider, providerPending.tokens, providerPending.tasks, input.occurredAt)
 
   for (const [modelId, usage] of Object.entries(pending.models)) {
     addRateLimitSample(aggregate(statistics.models, modelId), usage.tokens, usage.tasks, input.occurredAt)
