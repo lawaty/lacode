@@ -19,3 +19,7 @@ export interface PreferenceRepository {
   read(): Promise<Partial<SessionExperiencePreferences> | undefined>
   write(value: SessionExperiencePreferences): Promise<void>
 }
+
+export interface DesktopNotificationPort {
+  send(input: { title: string; message: string; urgency: "low" | "normal" | "critical" }): Promise<boolean>
+}
