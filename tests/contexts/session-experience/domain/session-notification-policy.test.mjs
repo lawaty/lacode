@@ -4,7 +4,7 @@ import { decideSessionNotification, isInternalSessionTitle, isRecognizedSessionF
 
 test("completion notification is concise and suppresses internal sessions", () => {
   assert.deepEqual(decideSessionNotification({ kind: "done", sessionTitle: "Implement dispatch" }), {
-    title: "Task finished", message: "Implement dispatch", urgency: "low",
+    title: "Task finished", message: "Implement dispatch", urgency: "low", sound: "done",
   })
   assert.equal(isInternalSessionTitle("Cartographer (auto)"), true)
   assert.equal(decideSessionNotification({ kind: "done", sessionTitle: "Pool probe 123" }), undefined)
