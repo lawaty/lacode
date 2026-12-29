@@ -1,5 +1,4 @@
 import type { ModelSlot } from "./slot.ts"
-import type { ModelCooldown } from "./routing.ts"
 import type { QuotaState } from "./quota.ts"
 import { emptyOperationalStatistics, type OperationalStatistics } from "./operational-statistics.ts"
 
