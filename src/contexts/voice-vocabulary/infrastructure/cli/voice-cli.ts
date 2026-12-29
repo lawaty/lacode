@@ -19,20 +19,6 @@ import { c, symbols, createProgress, createSpinner, humanBytes } from "./cli-dis
 
 const require = createRequire(import.meta.url)
 
-if (!process.features?.typescript) {
-  if (process.env.LACODE_STRIP_TYPECHECKED === "1") {
-    console.error("lacode-voice: this node cannot load TypeScript sources; node >= 22.18 is required.")
-    process.exit(1)
-  }
-  const { spawnSync } = await import("node:child_process")
-  const result = spawnSync(
-    process.execPath,
-    ["--experimental-strip-types", "--no-warnings", fileURLToPath(import.meta.url), ...process.argv.slice(2)],
-    { stdio: "inherit", env: { ...process.env, LACODE_STRIP_TYPECHECKED: "1" } },
-  )
-  process.exit(result.status ?? 1)
-}
-
 const USAGE = `lacode-voice — CLI for the LaCode voice daemon
 
   lacode-voice [start]
