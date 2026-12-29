@@ -7,7 +7,7 @@ It is an OpenCode-specific reliability and control layer—not a generic autonom
 ## Current capabilities
 
 - Model pool routing, shared quota cooldowns, weighted parallel capacity, standby and paid last-resort slots.
-- Live pool status through the read-only `lacode_pool_status` tool.
+- Live pool status through the read-only `lacode_pool_status` tool and native sidebar Pool slots monitor (2-second refresh, per-slot parallelism and cooldown countdown).
 - Reliable dispatch and worker lifecycle controls, including recurrence detection, watchdog, and same-session continuation.
 - Cartographer project context maps and drift-aware updates.
 - YKB autonomous primary agent and Review primary agent.
