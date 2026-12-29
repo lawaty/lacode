@@ -25,7 +25,8 @@ Each context owns the layers it needs:
 
 ```text
 src/
-  index.ts                         # composition root; wiring only
+  index.ts                         # OpenCode plugin composition root
+  tui.ts                           # native TUI plugin composition root
   contexts/
     <capability>/
       domain/
