@@ -21,8 +21,8 @@ export function parseRemoteEnvironment(text: string): Record<string, string> {
   return result
 }
 
-export async function loadRemoteEnvironment(input: { home?: string; read?: (path: string) => Promise<string> } = {}): Promise<Record<string, string>> {
-  const path = join(input.home ?? homedir(), ".config", "opencode", "remote.env")
+export async function loadRemoteEnvironment(input: { home?: string; configHome?: string; read?: (path: string) => Promise<string> } = {}): Promise<Record<string, string>> {
+  const path = join(input.configHome ?? join(input.home ?? homedir(), ".config"), "opencode", "remote.env")
   try {
     return parseRemoteEnvironment(await (input.read ?? (file => readFile(file, "utf8")))(path))
   } catch {
