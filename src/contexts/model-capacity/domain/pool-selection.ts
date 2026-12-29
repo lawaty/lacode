@@ -163,7 +163,7 @@ export function selectPrimaryPool(
   if (selected.length < poolSize && free.length) {
     const candidate = free[0]
     const domain = quotaDomain(candidate, providerPolicies[freeProvider] ?? { quotaScope: "shared" })
-    add(candidate, freeWeight, domain)
+    add(candidate, freeWeight, domain, true)
   }
 
   return selected.map(({ candidate, weight, bucket }, index) => ({
