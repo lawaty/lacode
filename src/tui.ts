@@ -23,7 +23,7 @@ const tui: TuiPlugin = async (api, options) => {
   const contributions = [
     createPermissionTuiContribution(api),
     createSessionExperienceTuiContribution(api, { pauseKey: settings.pauseKey }),
-    ...(settings.dictation === false ? [] : [createVoiceTuiContribution(api, settings)]),
+    ...((settings.dictation !== false || settings.answers !== false) ? [createVoiceTuiContribution(api, settings)] : []),
   ]
   api.keymap.registerLayer({
     mode: "base",
