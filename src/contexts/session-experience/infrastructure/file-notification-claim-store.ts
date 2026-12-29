@@ -1,13 +1,7 @@
 import { createHash } from "node:crypto"
 import { mkdir, open, readdir, stat, unlink } from "node:fs/promises"
 import { join } from "node:path"
-
-export interface NotificationClaimStore {
-  claimOnce(key: string, ttlMs?: number): Promise<boolean>
-  releaseOnce(key: string): Promise<void>
-  claimCompletion(sessionID: string): Promise<boolean>
-  releaseCompletion(sessionID: string): Promise<void>
-}
+import type { NotificationClaimStore } from "../application/ports.ts"
 
 export class FileNotificationClaimStore implements NotificationClaimStore {
   private readonly onceDirectory: string
