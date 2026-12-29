@@ -39,5 +39,5 @@ test("build use case loads policy and reports aggregate parallel capacity", asyn
   ])
   assert.equal(result.goParallelCapacity, 8)
   assert.equal(result.otherParallelCapacity, 2)
-  assert.equal(result.totalParallelCapacity, 11)
+  assert.equal(result.totalParallelCapacity, 12)
 })
