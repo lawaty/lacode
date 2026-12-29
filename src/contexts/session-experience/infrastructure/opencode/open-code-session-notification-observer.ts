@@ -67,6 +67,7 @@ export function createOpenCodeSessionNotificationObserver(options: {
     active.delete(sessionID)
     observed.delete(sessionID)
     terminalNotified.delete(sessionID)
+    void options.claims.releaseCompletion(sessionID)
     titles.delete(sessionID)
     questions.delete(sessionID)
     permissions.delete(sessionID)
@@ -222,11 +223,14 @@ export function createOpenCodeSessionNotificationObserver(options: {
       const sessionID = typeof properties.sessionID === "string" ? properties.sessionID : ""
       if (!sessionID || terminalNotified.has(sessionID) || (!active.has(sessionID) && !observed.has(sessionID))) return
       if ((questions.get(sessionID)?.size ?? 0) > 0 || (permissions.get(sessionID)?.size ?? 0) > 0) return
-      const info = await sessionInfo(sessionID).catch(() => undefined)
-      const title = info?.title ?? titles.get(sessionID)
-      if (info?.parentID || isInternalSessionTitle(title)) return
-      terminalNotified.add(sessionID)
-      await options.notifications.notify({ kind: "done", sessionTitle: title })
+      const info = await sessionInfo(sessionID)
+      if (!info) return
+      const title = info.title ?? titles.get(sessionID)
+      if (info.parentID || isInternalSessionTitle(title)) return
+      if (!await options.claims.claimCompletion(sessionID)) return
+      const delivered = await options.notifications.notify({ kind: "done", sessionTitle: title })
+      if (delivered) remember(terminalNotified, sessionID)
+      else await options.claims.releaseCompletion(sessionID)
     } catch (error) {
       await options.log?.("OpenCode session notification event failed", {
         type: event.type,
