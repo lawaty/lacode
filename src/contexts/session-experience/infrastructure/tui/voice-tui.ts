@@ -18,6 +18,10 @@ type VoiceTuiOptions = {
 
 const tui: TuiPlugin = async (api, options) => {
   const settings = (options ?? {}) as VoiceTuiOptions
+  const toast = (message: string, variant: "info" | "success" | "warning" | "error" = "info") => {
+    api.ui.toast({ title: "LaCode voice", message, variant, duration: 4000 })
+  }
+
   const shim = installClipboardShim()
   if (shim.installed) {
     const logPath = shimLogPath()
@@ -36,7 +40,7 @@ const tui: TuiPlugin = async (api, options) => {
   } else if (shim.reason === "no-tunnel") {
     api.ui.toast({ title: "LaCode clipboard", message: "Remote clipboard is unavailable: configure the SSH tunnel.", variant: "warning" })
   }
-  if (settings.enabled === false || settings.dictation === false) return
+  if (settings.enabled === false) return
   const config = resolveVoiceConfig()
   const recorder: Recorder = createRecorder({ maxSeconds: settings.maxSeconds ?? 120 })
   let recording = false
@@ -44,11 +48,8 @@ const tui: TuiPlugin = async (api, options) => {
 
   api.lifecycle.onDispose(() => recorder.abort())
 
-  const toast = (message: string, variant: "info" | "success" | "warning" | "error" = "info") => {
-    api.ui.toast({ title: "LaCode voice", message, variant, duration: 4000 })
-  }
-
   const dictate = async () => {
+    if (settings.dictation === false) { toast("Voice dictation is disabled", "warning"); return }
     if (busy) return
     if (!recording) {
       try {
