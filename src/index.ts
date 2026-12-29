@@ -254,8 +254,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
 
   return {
     config: async config => {
-      const mutable = config as unknown as Record<string, unknown> & { agent?: Record<string, unknown> }
-      permissionPolicy.applyConfig(mutable)
+      const mutable = config as unknown as { agent?: Record<string, unknown> }
       mutable.agent ??= {}
       for (const [name, definition] of [
         [YKB_AGENT_NAME, createYkbAgentDefinition()],
