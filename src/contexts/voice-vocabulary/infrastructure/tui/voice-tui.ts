@@ -5,6 +5,7 @@ import { GroqVoiceTranscriber } from "../voice/groq-transcriber.ts"
 import { FileProjectVocabularyReader } from "../file-project-vocabulary-reader.ts"
 import { processVoiceInput } from "../../application/process-voice-input.ts"
 import { resolveVoiceConfig } from "../voice/config.ts"
+import { resolveGroqKey } from "../voice/groq.ts"
 
 export type VoiceTuiOptions = {
   submit?: boolean
@@ -189,7 +190,21 @@ export function createVoiceTuiContribution(api: TuiPluginApi, options: VoiceTuiO
     }
   }
 
+  const checkSetup = async () => {
+    const key = resolveGroqKey()
+    if (key) toast("Groq key found (" + key.source + ")")
+    else toast("Set GROQ_KEY or configure ~/.config/lacode/voice.json", "warning")
+  }
+
   const commands = [
+    {
+      name: "lacode.voice.check",
+      title: "LaCode: check voice setup",
+      category: "LaCode",
+      namespace: "palette",
+      slashName: "voice-check",
+      run: checkSetup,
+    },
     ...(options.dictation === false ? [] : [{
       name: "lacode.voice.dictate",
       title: "LaCode: voice dictate",
