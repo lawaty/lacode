@@ -122,7 +122,7 @@ The voice TUI adapter is published as the `@lawaty/lacode/tui` entry point. Enab
 ```json
 {
   "plugin": [
-    ["@lawaty/lacode/tui", {
+    ["@lawaty/lacode", {
       "dictation": true,
       "submit": false,
       "dictateKey": "<leader>v",
