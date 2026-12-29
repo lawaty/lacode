@@ -61,7 +61,8 @@ test("questions and batched permission prompts notify, but YOLO-safe permissions
     await observer.onEvent({ type: "permission.asked", properties: { sessionID: "child", id: "p3", permission: "task", patterns: ["delegate"] } })
     await new Promise(resolve => setTimeout(resolve, 300))
     assert.equal(sent.filter(item => item.title === "Agent needs an answer").length, 1)
-    assert.equal(sent.filter(item => item.title === "Permission needed").length, 2)
+    assert.equal(sent.filter(item => item.title === "Permission needed").length, 1)
+    assert.match(sent.find(item => item.title === "Permission needed")?.message ?? "", /2 permission requests/)
     observer.dispose()
   } finally {
     await rm(root, { recursive: true, force: true })
