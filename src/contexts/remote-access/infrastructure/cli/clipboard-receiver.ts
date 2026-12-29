@@ -36,8 +36,9 @@ async function main() {
 
   const notification = decodeRemoteNotificationCommand(command)
   if (notification) {
-    const delivered = await deliverDesktopNotification(notification)
-    if (!delivered) process.exitCode = 1
+    const delivery = await deliverDesktopNotification(notification)
+    if (delivery.action) process.stdout.write(delivery.action + "\n")
+    if (!delivery.delivered) process.exitCode = 1
     return
   }
 
