@@ -1,6 +1,6 @@
 import type { RemoteEndpoint } from "../domain/remote-endpoint.ts"
 
-export type RemoteCommandResult = { ok: boolean; stdout: Buffer; stderr: string; timedOut: boolean }
+export type RemoteCommand = "clipboard-image"\nexport type RemoteCommandResult = { ok: boolean; stdout: Buffer; stderr: string; timedOut: boolean }
 export interface RemoteCommandTransport {
-  execute(endpoint: RemoteEndpoint, command: string, options?: { timeoutMs?: number; maxOutputBytes?: number }): Promise<RemoteCommandResult>
+  execute(endpoint: RemoteEndpoint, command: RemoteCommand, options?: { timeoutMs?: number; maxOutputBytes?: number }): Promise<RemoteCommandResult>
 }
