@@ -153,7 +153,9 @@ export function createOpenCodeSessionNotificationObserver(options: {
           const nestedKey = "nested-question:" + sessionID + ":" + requestID
           if (!await options.claims.claimOnce(nestedKey)) return
           const questionClient = options.client as unknown as { question?: { reject?: (input: { requestID: string }) => Promise<{ error?: unknown }> } }
-          const rejected = await questionClient.question?.reject?.({ requestID })
+          let rejected: { error?: unknown } | undefined
+          try { rejected = await questionClient.question?.reject?.({ requestID }) }
+          catch { rejected = undefined }
           if (rejected && !rejected.error) {
             await options.notifications.notify({
               kind: "nested-question",
