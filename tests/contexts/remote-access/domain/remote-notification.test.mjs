@@ -13,3 +13,16 @@ test("rejects malformed or empty remote notification payloads", () => {
   assert.equal(decodeRemoteNotificationCommand("notify:;rm -rf"), undefined)
   assert.throws(() => encodeRemoteNotificationCommand({ type: "notification", notification: { title: "", message: "x", urgency: "normal" } }))
 })
+
+test("round-trips bounded action and sound metadata for permission notifications", () => {
+  const notification = {
+    title: "Permission needed",
+    message: "bash: npm test",
+    urgency: "normal",
+    requestIDs: ["permission-1", "permission-2"],
+    sessionID: "session-1",
+    sound: "permission",
+  }
+  const command = encodeRemoteNotificationCommand({ type: "notification", notification })
+  assert.deepEqual(decodeRemoteNotificationCommand(command), notification)
+})
