@@ -1,8 +1,8 @@
 import type { TuiPlugin, TuiPluginModule } from "@opencode-ai/plugin/tui"
 import { installClipboardTui } from "./contexts/clipboard/infrastructure/tui/clipboard-tui.ts"
-import { createPermissionTuiContribution } from "./contexts/permission-policy/infrastructure/opencode/permission-tui.ts"
+import { createPermissionTuiContribution } from "./contexts/permission-policy/infrastructure/tui/permission-tui.ts"
 import { createSessionExperienceTuiContribution } from "./contexts/session-experience/infrastructure/tui/session-experience-tui.ts"
-import { createVoiceTuiContribution } from "./contexts/voice-vocabulary/infrastructure/voice/voice-tui.ts"
+import { createVoiceTuiContribution } from "./contexts/voice-vocabulary/infrastructure/tui/voice-tui.ts"
 
 type LaCodeTuiOptions = {
   enabled?: boolean
