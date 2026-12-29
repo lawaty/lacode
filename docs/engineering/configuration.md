@@ -176,3 +176,15 @@ When the project contains `.lacode/context/vocab.md`, dictation supplies its bou
 
 - Node.js 22.18 or newer.
 - OpenCode plugin SDK peer dependency `@opencode-ai/plugin@1.18.34`.
+
+
+## Slash commands
+
+LaCode registers these OpenCode commands only when the project has not already defined the same name:
+
+- `/pool` — show the live model pool snapshot.
+- `/paused` — list active/waiting LaCode workers.
+- `/lacode-pause` and `/lacode-resume` — control an existing worker by its task ID while preserving session context.
+- `/context-init`, `/context-update`, and `/context-review` — ask Cartographer to initialize, update, or audit project context maps.
+
+The command templates delegate to the same feature-owned tools used by agents; they do not implement separate orchestration paths.
