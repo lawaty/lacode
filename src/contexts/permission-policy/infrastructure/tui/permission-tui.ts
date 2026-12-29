@@ -19,8 +19,9 @@ export function createPermissionTuiContribution(api: TuiPluginApi) {
             toast("YOLO " + (next.yolo ? "on" : "off"))
             if (next.yolo) {
               const pending = await api.client.permission.list()
-              const pendingItems = Array.isArray(pending) ? pending : Array.isArray(pending.data) ? pending.data : []
-              if (!pending.error) {
+              const response = pending as { error?: unknown; data?: unknown }
+              const pendingItems = Array.isArray(pending) ? pending : Array.isArray(response.data) ? response.data : []
+              if (!response.error) {
                 for (const request of pendingItems as Array<{ id?: string; permission?: string }>) {
                   if (!request.id || !request.permission || !YOLO_PERMISSION_KINDS.has(request.permission)) continue
                   const reply = await api.client.permission.reply({ requestID: request.id, reply: "once" })
