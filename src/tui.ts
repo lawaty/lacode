@@ -10,6 +10,8 @@ type LaCodeTuiOptions = {
   submit?: boolean
   maxSeconds?: number
   dictateKey?: string
+  answerKey?: string
+  answers?: boolean
   pauseKey?: string
 }
 
