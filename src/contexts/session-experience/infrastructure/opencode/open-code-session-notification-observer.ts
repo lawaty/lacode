@@ -150,6 +150,8 @@ export function createOpenCodeSessionNotificationObserver(options: {
         if (!sessionID || await isInternalSession(sessionID)) return
         const requestID = typeof properties.id === "string" ? properties.id : "anonymous"
         if (requestID !== "anonymous" && await isNestedSession(sessionID)) {
+          const nestedKey = "nested-question:" + sessionID + ":" + requestID
+          if (!await options.claims.claimOnce(nestedKey)) return
           const questionClient = options.client as unknown as { question?: { reject?: (input: { requestID: string }) => Promise<{ error?: unknown }> } }
           const rejected = await questionClient.question?.reject?.({ requestID })
           if (rejected && !rejected.error) {
@@ -159,14 +161,15 @@ export function createOpenCodeSessionNotificationObserver(options: {
             })
             return
           }
+          await options.claims.releaseOnce(nestedKey)
         }
         const key = sessionID + ":" + requestID
         if (notifiedQuestions.has(key)) return
-        const claimed = await options.claims.claimOnce("question:" + key)
-        if (!claimed) return
         remember(observed, sessionID)
         remember(active, sessionID)
         requestSet(questions, sessionID).add(requestID)
+        const claimed = await options.claims.claimOnce("question:" + key)
+        if (!claimed) return
         const items = Array.isArray(properties.questions) ? properties.questions as Array<{ question?: unknown }> : []
         const headline = items.map(item => shortText(item.question, 100)).filter(Boolean).slice(0, 3).join("; ")
         const delivered = await options.notifications.notify({ kind: "question", detail: headline || "An agent is waiting for your answer" })
@@ -235,7 +238,8 @@ export function createOpenCodeSessionNotificationObserver(options: {
         questions.delete(sessionID)
         permissions.delete(sessionID)
         clearPermissionBatch(sessionID)
-        const detail = shortText(error instanceof Error ? error.message : error, 240) || "An OpenCode task failed"
+        const errorMessage = error instanceof Error ? error.message : typeof error === "string" ? error : (error as { message?: unknown } | undefined)?.message
+        const detail = shortText(errorMessage, 240) || "An OpenCode task failed"
         if (!await options.claims.claimCompletion(sessionID)) return
         remember(terminalNotified, sessionID)
         if (isRecognizedSessionFailure(detail)) return
