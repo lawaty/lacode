@@ -47,7 +47,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     permissionPolicy?: { yolo?: boolean }
     sessionExperience?: { notifications?: boolean; includeWorkerOutput?: boolean; maxOutputCharacters?: number }
   }
-  const permissionPolicy = createOpenCodePermissionPolicy(settings.permissionPolicy?.yolo ?? settings.yolo === true, client)
+  const permissionPolicy = createOpenCodePermissionPolicy(settings.permissionPolicy?.yolo ?? (settings.yolo === true), client)
   const remoteMarker = await loadRemoteEnvironment({ configHome: process.env.XDG_CONFIG_HOME })
   const remoteEndpoint = resolveRemoteEndpoint(process.env, remoteMarker)
   const desktopNotification = isRemoteExecution(process.env, remoteMarker) && remoteEndpoint
