@@ -17,7 +17,7 @@ LaCode 4 is a documented greenfield rebuild. The previous implementation remains
 - YOLO permission policy with persistent configuration-backed TUI toggle; explicit denies and decision-making prompts remain protected.
 - Voice & Vocabulary with the existing voice engine, regression tests, Groq transcription, project vocabulary guidance, a TUI dictation/voice-answer plugin, and a dedicated daemon CLI.
 - Remote Access with environment/marker discovery, restricted SSH command transport, remote desktop notifications, and explicitly opt-in bounded clipboard-image transfer integrated with OpenCode's native Ctrl+V path.
-- Session Experience with parent completion notifications and explicit pause/resume controls.
+- Session Experience with the native sidebar, review-file and review-step panels, current worker status, parent completion notifications, and pause/resume controls. Pool slots refresh every two seconds and expose parallelism and cooldown countdowns; timeline remains deferred.
 - MkDocs product, architecture, design, configuration, and incident documentation.
 - Focused domain, application, infrastructure, and adapter regression tests.
 
