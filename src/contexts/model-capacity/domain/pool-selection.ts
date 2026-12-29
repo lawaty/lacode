@@ -105,7 +105,8 @@ export function selectPrimaryPool(
   // name alone.
   let goCapacity = 0
   for (const candidate of go) {
-    if (goCapacity >= (options.goParallelTarget ?? 8) || selected.length >= poolSize) break
+    if (goCapacity >= (options.goParallelTarget ?? 8) || selected.length >= primaryLimit) break
+    if ((providerCounts.get(goProvider) ?? 0) >= (providerPolicies[goProvider]?.maxSlots ?? 3)) break
     const providerPolicy = providerPolicies[goProvider]
     const domain = quotaDomain(candidate, providerPolicy)
     if (add(candidate, goWeight, domain)) goCapacity += goWeight
@@ -127,7 +128,7 @@ export function selectPrimaryPool(
   })
   let otherCapacity = 0
   for (const provider of providerOrder) {
-    if (selected.length >= poolSize || otherCapacity >= (options.otherParallelTarget ?? 8)) break
+    if (selected.length >= primaryLimit || otherCapacity >= (options.otherParallelTarget ?? 8)) break
     const providerPolicy = providerPolicies[provider]
     const first = byProvider.get(provider)![0]
     const domain = quotaDomain(first, providerPolicy)
@@ -139,7 +140,7 @@ export function selectPrimaryPool(
   // Second pass: only explicitly per-model quota providers may add another
   // model. Shared-bucket providers stay at one slot regardless of catalog size.
   for (const provider of providerOrder) {
-    if (selected.length >= poolSize || otherCapacity >= (options.otherParallelTarget ?? 8)) break
+    if (selected.length >= primaryLimit || otherCapacity >= (options.otherParallelTarget ?? 8)) break
     const providerPolicy = providerPolicies[provider]
     if (providerPolicy?.quotaScope !== "per-model") continue
     const maxSlots = Math.max(1, providerPolicy.maxSlots ?? 2)
