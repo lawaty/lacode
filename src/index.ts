@@ -257,7 +257,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
 
   return {
     config: async config => {
-      const mutable = config as unknown as { agent?: Record<string, unknown> }
+      const mutable = config as unknown as { agent?: Record<string, unknown>; command?: Record<string, unknown> }
       mutable.agent ??= {}
       mutable.command ??= {}
       const commands = {
