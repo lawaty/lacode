@@ -43,7 +43,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     permissionPolicy?: { yolo?: boolean }
     sessionExperience?: { notifications?: boolean; includeWorkerOutput?: boolean; maxOutputCharacters?: number }
   }
-  const permissionPolicy = createOpenCodePermissionPolicy(settings.permissionPolicy?.yolo ?? settings.yolo === true)
+  const permissionPolicy = createOpenCodePermissionPolicy(settings.permissionPolicy?.yolo ?? settings.yolo === true, client, directory)
   const paths = await client.path.get({ query: { directory } })
   if (paths.error) throw paths.error
 
@@ -265,6 +265,11 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     tool: { lacode_dispatch: dispatchTool, lacode_context: contextTool, lacode_worker_control: workerControlTool, lacode_status: workerStatusTool, lacode_pool_status: poolStatusTool },
     "permission.ask": permissionPolicy.onPermissionAsk,
     event: async ({ event }) => {
+      try {
+        await permissionPolicy.onEvent(event)
+      } catch (error) {
+        await log("Permission policy event processing failed", { error: error instanceof Error ? error.message : String(error) })
+      }
       try {
         await observer.onEvent(event)
       } catch (error) {
