@@ -37,7 +37,13 @@ export function createPermissionTuiContribution(api: TuiPluginApi) {
         category: "LaCode",
         namespace: "palette",
         slashName: "modes",
-        run: async () => toast("YOLO " + (readModes().yolo ? "on" : "off")),
+        run: async () => {
+          try {
+            toast("YOLO " + (readModes().yolo ? "on" : "off"))
+          } catch (error) {
+            toast(error instanceof Error ? error.message : String(error), "error")
+          }
+        },
       },
     ],
     bindings: [],
