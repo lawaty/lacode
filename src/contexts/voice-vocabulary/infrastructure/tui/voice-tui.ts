@@ -127,7 +127,7 @@ export function createVoiceTuiContribution(api: TuiPluginApi, options: VoiceTuiO
     toast(labels || "Answer submitted", "success")
   }
 
-  if (options.useDaemon) daemon = createVoiceClient({
+  if (options.useDaemon !== false) daemon = createVoiceClient({
     host: options.daemonHost ?? config.host,
     port: options.daemonPort ?? config.port,
     onConnectionChange: connected => {
