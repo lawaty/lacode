@@ -4,6 +4,7 @@ import { orderedCandidates, quotaBucket, routingSlots, type ModelAvailability } 
 import { activeClaims, currentPaidSpend, type CapacityClaim, type ModelCapacityState } from "../domain/state.ts"
 import type { ModelSlot } from "../domain/slot.ts"
 import type { ModelCapacityAvailability, ModelCapacityRepository } from "./ports.ts"
+import { projectModelPoolStatus } from "../domain/pool-status.ts"
 
 export async function createModelCapacity(options: {
   repository: ModelCapacityRepository
@@ -41,7 +42,7 @@ export async function createModelCapacity(options: {
     })
   }
 
-  async function candidates(request: {
+  async function status() {\n    const timestamp = now()\n    const available = await availability()\n    const state = await options.repository.transact(async current => {\n      await prune(current, timestamp)\n      return structuredClone(current)\n    })\n    return projectModelPoolStatus({ state, availability: available, now: timestamp })\n  }\n\n  async function candidates(request: {
     neededContext?: number
     preferProvider?: string
   } = {}) {
@@ -306,5 +307,5 @@ export async function createModelCapacity(options: {
     })
   }
 
-  return { snapshot, candidates, claim, restoreClaim, release, releaseWithUsage, bindWorkerSession, heartbeat, recordFailure, authoritativeSuccess, recordPaidUsage, replaceSlots, updatePaidReserve }
+  return { snapshot, status, candidates, claim, restoreClaim, release, releaseWithUsage, bindWorkerSession, heartbeat, recordFailure, authoritativeSuccess, recordPaidUsage, replaceSlots, updatePaidReserve }
 }
