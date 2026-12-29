@@ -20,7 +20,7 @@ const YOLO_SAFE_PERMISSIONS = new Set([
 
 export function isInternalSessionTitle(title: string | undefined): boolean {
   const normalized = (title ?? "").trim().toLowerCase()
-  return normalized.startsWith("cartographer (auto") ||
+  return normalized.startsWith("cartographer") ||
     normalized.startsWith("context (auto") ||
     normalized.startsWith("pool probe") ||
     normalized.startsWith("lacode pool probe")
