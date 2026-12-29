@@ -23,3 +23,10 @@ export interface PreferenceRepository {
 export interface DesktopNotificationPort {
   send(input: { title: string; message: string; urgency: "low" | "normal" | "critical" }): Promise<boolean>
 }
+
+export interface NotificationClaimStore {
+  claimOnce(key: string, ttlMs?: number): Promise<boolean>
+  releaseOnce(key: string): Promise<void>
+  claimCompletion(sessionID: string): Promise<boolean>
+  releaseCompletion(sessionID: string): Promise<void>
+}
