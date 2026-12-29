@@ -43,3 +43,17 @@ test("does not label a provider unavailable when no authoritative provider snaps
   const result = projectModelPoolStatus({ state, now: 100 })
   assert.equal(result.slots[0].state, "available")
 })
+
+test("does not count paid last-resort slots as dispatchable while ordinary capacity is available", () => {
+  const state = emptyModelCapacityState()
+  state.slots = parseSlots({ slots: [
+    { model: "free/ordinary", weight: 1 },
+    { model: "paid/reserve", weight: 1, lastResort: true },
+  ] }).slots
+  const result = projectModelPoolStatus({
+    state,
+    now: 100,
+    availability: { connectedProviders: new Set(["free", "paid"]) },
+  })
+  assert.equal(result.dispatchableSlots, 1)
+})
