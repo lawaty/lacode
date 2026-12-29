@@ -2,7 +2,7 @@
 
 LaCode is an OpenCode plugin that improves the reliability, economy, continuity, and observability of delegated agent work.
 
-It is an OpenCode-specific reliability and control layer—not a generic autonomous coding platform. It includes model capacity and dispatch, worker lifecycle recovery, Cartographer project knowledge, autonomous YKB and feature-by-feature Review agents, permission preferences, and session experience.
+It is an OpenCode-specific reliability and control layer—not a generic autonomous coding platform. It includes model capacity and dispatch, worker lifecycle recovery, Cartographer project knowledge, autonomous YKB and feature-by-feature Review agents, permission preferences, voice input, remote desktop integration, and session experience.
 
 ## Current capabilities
 
@@ -11,9 +11,11 @@ It is an OpenCode-specific reliability and control layer—not a generic autonom
 - Reliable dispatch and worker lifecycle controls, including recurrence detection, watchdog, and same-session continuation.
 - Cartographer project context maps and drift-aware updates.
 - YKB autonomous primary agent and Review primary agent.
-- Optional YOLO permission policy that preserves explicit denies and decision-making prompts.
+- Optional YOLO permission policy with persistent TUI toggle, preserving explicit denies and decision-making prompts.
+- Voice dictation TUI plugin and `lacode-voice` daemon CLI, with project vocabulary guidance.
+- SSH-aware worker completion notifications and opt-in, size-bounded clipboard image transport through a restricted forced command.
 
-The remaining legacy capabilities—remote SSH awareness, transcription/vocabulary, clipboard forwarding, shortcuts, and TUI/sidebar presentation—remain in the required greenfield scope and are being migrated. Timeline is deferred.
+The richer native sidebar/pool monitor, full shortcut set, and remaining legacy TUI workflows are still being migrated. Timeline is explicitly deferred.
 
 ## Documentation
 
