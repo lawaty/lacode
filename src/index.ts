@@ -35,6 +35,9 @@ import { OpenCodeCartographerDispatcher } from "./contexts/project-knowledge/inf
 import { OpenCodeCartographerObserver } from "./contexts/project-knowledge/infrastructure/opencode/open-code-cartographer-observer.ts"
 import { createLaCodeContextTool } from "./contexts/project-knowledge/infrastructure/opencode/lacode-context-tool.ts"
 import { FileProjectKnowledgeRepository } from "./contexts/project-knowledge/infrastructure/file-project-knowledge-repository.ts"
+import { createPoolCommand } from "./contexts/model-capacity/infrastructure/opencode/pool-command.ts"
+import { createWorkerCommands } from "./contexts/session-experience/infrastructure/opencode/worker-commands.ts"
+import { createContextCommands } from "./contexts/project-knowledge/infrastructure/opencode/context-commands.ts"
 
 const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {}) => {
   const settings = pluginOptions as {
@@ -256,6 +259,16 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     config: async config => {
       const mutable = config as unknown as { agent?: Record<string, unknown> }
       mutable.agent ??= {}
+      mutable.command ??= {}
+      const commands = {
+        pool: createPoolCommand(),
+        ...createWorkerCommands(),
+        ...createContextCommands(),
+      }
+      for (const [name, definition] of Object.entries(commands)) {
+        if (mutable.command[name] === undefined) mutable.command[name] = definition
+        else await log("Command name is already defined by the project; preserving the existing definition.", { command: name })
+      }
       for (const [name, definition] of [
         [YKB_AGENT_NAME, createYkbAgentDefinition()],
         [REVIEW_AGENT_NAME, createReviewAgentDefinition()],
