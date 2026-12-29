@@ -26,6 +26,6 @@ test("waits for and returns a validated permission action", async () => {
     } },
     notification: { title: "Permission needed", message: "bash", urgency: "normal", requestIDs: ["p1"], sessionID: "s1" },
   })
-  assert.equal(options.timeoutMs, 10 * 60_000 + 30_000)
+  assert.equal(options.timeoutMs, 10 * 60_000 + 60_000)
   assert.deepEqual(result, { delivered: true, action: "always" })
 })
