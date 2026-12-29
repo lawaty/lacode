@@ -12,8 +12,8 @@ It is an OpenCode-specific reliability and control layer—not a generic autonom
 - Cartographer project context maps and drift-aware updates.
 - YKB autonomous primary agent and Review primary agent.
 - Optional YOLO permission policy with persistent TUI toggle, preserving explicit denies and decision-making prompts.
-- Voice dictation TUI plugin and `lacode-voice` daemon CLI, with project vocabulary guidance.
-- SSH-aware worker completion notifications and opt-in, size-bounded clipboard image transport through a restricted forced command.
+- Voice dictation and spoken answers for pending questions/permissions, plus the `lacode-voice` daemon CLI and project vocabulary guidance.
+- SSH-aware worker completion notifications and native Ctrl+V clipboard shim and opt-in, size-bounded remote image transport through a restricted forced command.
 
 The richer native sidebar/pool monitor, full shortcut set, and remaining legacy TUI workflows are still being migrated. Timeline is explicitly deferred.
 
