@@ -9,7 +9,7 @@ Work vertically inside the owning bounded context. For each capability, use this
 3. **Application:** define use cases, inputs, outputs, and feature-owned ports.
 4. **Infrastructure:** implement the adapters this feature needs (OpenCode, filesystem, provider, process, OS).
 5. **Delivery:** expose tools, hooks, commands, CLI/TUI, or notifications from this feature only where required.
-6. **Composition:** wire completed feature modules in the root `src/index.ts`.
+6. **Composition:** wire completed feature modules in the delivery roots: `src/index.ts` for the server plugin and `src/tui.ts` for the TUI plugin.
 
 Do not create abstractions or directories just to satisfy a template. A small capability may live in one cohesive module while respecting dependency direction. There is no global infrastructure/application/domain/contracts layer.
 
