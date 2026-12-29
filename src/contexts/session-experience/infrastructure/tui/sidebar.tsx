@@ -1,6 +1,5 @@
 import type { TuiPlugin } from "@opencode-ai/plugin/tui"
 import { loadSidebarConfig } from "./sidebar-config.ts"
-import { reportDebug } from "./sidebar-logger.ts"
 import { registerBuiltinSidebarSection, registerPoolSlotsSection, registerReviewStepsSection } from "./sidebar-sections.tsx"
 import { registerReviewFilesSection } from "./review-files.tsx"
 
