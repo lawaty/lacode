@@ -10,7 +10,8 @@ Do not introduce distributed services, message brokers, dependency-injection fra
 
 ```text
 src/
-  index.ts                 # composition root; dependency wiring only
+  index.ts                 # OpenCode plugin composition root
+  tui.ts                   # native TUI plugin composition root
   contexts/
     dispatch/
       domain/
@@ -32,6 +33,26 @@ src/
       domain/
       application/
       infrastructure/
+    autonomous-agent/
+      infrastructure/
+    permission-policy/
+      domain/
+      application/
+      infrastructure/
+    review/
+      infrastructure/
+    remote-access/
+      domain/
+      application/
+      infrastructure/
+    voice-vocabulary/
+      domain/
+      application/
+      infrastructure/
+    clipboard/
+      domain/
+      application/
+      infrastructure/
 
 tests/
   contexts/
@@ -41,7 +62,7 @@ tests/
       infrastructure/
 ```
 
-The tree is a target shape, not a requirement to create empty folders. Add a layer when a feature has code that belongs there. Keep feature tests aligned with the owning context. The root entry point composes feature modules; it must not become a second application layer.
+The tree is a target shape, not a requirement to create empty folders. Add a layer when a feature has code that belongs there. Keep feature tests aligned with the owning context. `src/index.ts` composes the OpenCode server plugin and `src/tui.ts` composes the native TUI plugin. They are delivery composition roots, not additional application layers.
 
 ## Dependency direction inside a feature
 
