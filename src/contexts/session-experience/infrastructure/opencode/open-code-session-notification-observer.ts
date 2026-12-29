@@ -101,7 +101,7 @@ export function createOpenCodeSessionNotificationObserver(options: {
           remember(active, sessionID)
           remember(observed, sessionID)
           terminalNotified.delete(sessionID)
-          void options.claims.releaseCompletion(sessionID)
+          await options.claims.releaseCompletion(sessionID)
         }
         return
       }
