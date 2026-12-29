@@ -26,6 +26,7 @@ export function createOpenCodeSessionNotificationObserver(options: {
   isYoloEnabled: () => boolean
   isYoloPermission: (permission: string) => boolean
   claims: NotificationClaimStore
+  hasActiveWorkers?: (sessionID: string) => Promise<boolean>
   log?: (message: string, extra?: Record<string, unknown>) => Promise<void>
 }) {
   const active = new Set<string>()
@@ -265,6 +266,7 @@ export function createOpenCodeSessionNotificationObserver(options: {
       if (!info) return
       const title = info.title ?? titles.get(sessionID)
       if (info.parentID || isInternalSessionTitle(title)) return
+      if (await options.hasActiveWorkers?.(sessionID)) return
       if (!await options.claims.claimCompletion(sessionID)) return
       await options.notifications.notify({ kind: "done", sessionTitle: title })
       await options.claims.completeCompletion(sessionID)
