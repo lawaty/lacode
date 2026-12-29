@@ -152,14 +152,16 @@ The voice TUI adapter is published as the `@lawaty/lacode/tui` entry point. Enab
       "dictation": true,
       "submit": false,
       "dictateKey": "<leader>v",
+      "answerKey": "<leader>a",
       "pauseKey": "alt+p",
+      "answers": true,
       "maxSeconds": 120
     }]
   ]
 }
 ```
 
-The voice service reads `GROQ_KEY` or `~/.config/lacode/voice.json`. The `lacode-voice` CLI supports `start`, `status`, `doctor`, and Vosk model download commands. Vosk and Picovoice wake-word engines are optional dependencies; manual TUI dictation uses the configured microphone capture backend and Groq transcription.
+The TUI provides voice dictation and voice answers for one pending permission/question at a time; use the keyboard when multiple requests are pending. The voice service reads `GROQ_KEY` or `~/.config/lacode/voice.json`. The `lacode-voice` CLI supports `start`, `status`, `doctor`, and Vosk model download commands. Vosk and Picovoice wake-word engines are optional dependencies; manual TUI dictation uses the configured microphone capture backend and Groq transcription.
 
 When the project contains `.lacode/context/vocab.md`, dictation supplies its bounded vocabulary terms as transcription guidance. Vocabulary is optional and a vocabulary read failure never discards a transcript.
 
