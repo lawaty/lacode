@@ -7,6 +7,7 @@ export function createWorkerNotificationService(options: {
   runtime: NotificationRuntime
   preferences?: PreferenceRepository
   desktopNotification?: DesktopNotificationPort
+  soundEnabled?: () => boolean
   log?: (message: string, extra?: Record<string, unknown>) => Promise<void>
   now?: () => number
 }) {
@@ -85,7 +86,7 @@ export function createWorkerNotificationService(options: {
             title: pending.length === 1 ? "LaCode worker finished" : "LaCode workers finished",
             message: pending.length === 1 ? first.handoff!.description : pending.length + " delegated tasks finished",
             urgency: failed ? "critical" : "normal",
-            sound: failed ? "error" : "done",
+            sound: options.soundEnabled?.() === false ? "none" : failed ? "error" : "done",
           })
           const delivered = typeof result === "boolean" ? result : result.delivered
           if (!delivered) await options.log?.("Remote desktop notification could not be delivered", { parentSessionId })
