@@ -5,4 +5,5 @@ import { parseProjectVocabulary, vocabularyPrompt } from "../../../../src/contex
 test("parses bounded unique vocabulary bullets", () => {
   assert.deepEqual(parseProjectVocabulary("# Vocabulary\n- OpenCode\n- LaCode\n- opencode\n- build").terms, ["OpenCode", "LaCode"])
   assert.equal(vocabularyPrompt(["OpenCode"]), "Project vocabulary (preserve these spellings): OpenCode")
+  assert.deepEqual(parseProjectVocabulary("- OpenCode", 0).terms, [])
 })
