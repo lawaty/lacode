@@ -15,7 +15,7 @@ It is an OpenCode-specific reliability and control layer—not a generic autonom
 - Voice dictation and spoken answers for pending questions/permissions, plus the `lacode-voice` daemon CLI and project vocabulary guidance.
 - SSH-aware worker completion notifications and native Ctrl+V clipboard shim and opt-in, size-bounded remote image transport through a restricted forced command.
 
-The native sidebar and live pool monitor are restored. Remaining work is focused on the last legacy shortcut conveniences and complete voice vocabulary refinement. Timeline is explicitly deferred.
+The native sidebar, live pool monitor, voice and permission shortcuts, session notification lifecycle, remote desktop integrations, and vocabulary-guided transcription are restored. Timeline is explicitly deferred; a separate htop-style CLI pool view remains optional.
 
 ## Documentation
 
