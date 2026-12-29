@@ -137,6 +137,11 @@ Clipboard reads on the desktop are disabled by default. To opt in, add this to t
 ```dotenv
 LACODE_RECEIVE_CLIPBOARD=1
 LACODE_IMAGE_MAX_BYTES=4194304
+# Optional desktop-session environment for notifications/clipboard tools:
+DISPLAY=:0
+WAYLAND_DISPLAY=wayland-0
+XDG_RUNTIME_DIR=/run/user/1000
+DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
 ```
 
 Worker completion notifications use the same restricted SSH route when a remote endpoint is configured. Notification delivery is best-effort and cannot fail worker-result delivery. Clipboard payloads are bounded and image types are validated on both sides.
