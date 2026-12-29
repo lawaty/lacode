@@ -138,11 +138,18 @@ const tui: TuiPlugin = async (api, options) => {
       run: async () => toast("YOLO " + (readModes().yolo ? "on" : "off")),
     },
   ]
-  const bindings = settings.dictation === false ? [] : [{
-    key: settings.dictateKey ?? "<leader>v",
-    cmd: "lacode.voice.dictate",
-    desc: "LaCode voice dictation",
-  }]
+  const bindings = [
+    ...(settings.dictation === false ? [] : [{
+      key: settings.dictateKey ?? "<leader>v",
+      cmd: "lacode.voice.dictate",
+      desc: "LaCode voice dictation",
+    }]),
+    {
+      key: settings.pauseKey ?? "alt+p",
+      cmd: "lacode.pause",
+      desc: "Pause active LaCode/native sub-agent",
+    },
+  ]
   api.keymap.registerLayer({ mode: "base", commands, bindings } as never)
 }
 
