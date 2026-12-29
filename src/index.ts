@@ -12,6 +12,7 @@ import { createOpenCodeModelAvailabilityLoader } from "./contexts/model-capacity
 import { watchModelSlots } from "./contexts/model-capacity/infrastructure/watch-model-slots.ts"
 import { createModelCapacity } from "./contexts/model-capacity/application/create-model-capacity.ts"
 import { createPoolStatusTool } from "./contexts/model-capacity/infrastructure/opencode/pool-status-tool.ts"
+import { createPoolStatsTool } from "./contexts/model-capacity/infrastructure/opencode/pool-stats-tool.ts"
 import { createOpenCodePermissionPolicy } from "./contexts/permission-policy/infrastructure/opencode/open-code-permission-policy.ts"
 import { loadRemoteEnvironment } from "./contexts/remote-access/infrastructure/remote-environment.ts"
 import { isRemoteExecution, resolveRemoteEndpoint } from "./contexts/remote-access/domain/remote-endpoint.ts"
@@ -203,6 +204,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     },
   })
   const poolStatusTool = createPoolStatusTool(modelCapacity)
+  const poolStatsTool = createPoolStatsTool(operationalTelemetry)
   const dispatchRepository = new FileDispatchRepository(paths.data.state, worktree || directory)
   const dispatchRuntime = new OpenCodeDispatchRuntime(client, directory)
   const dispatchCoordinator = await createDispatchCoordinator({
@@ -366,7 +368,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
         cartographerAgentReady = true
       }
     },
-    tool: { lacode_dispatch: dispatchTool, lacode_context: contextTool, lacode_worker_control: workerControlTool, lacode_status: workerStatusTool, lacode_pool_status: poolStatusTool },
+    tool: { lacode_dispatch: dispatchTool, lacode_context: contextTool, lacode_worker_control: workerControlTool, lacode_status: workerStatusTool, lacode_pool_status: poolStatusTool, lacode_pool_stats: poolStatsTool },
     "permission.ask": permissionPolicy.onPermissionAsk,
     event: async ({ event }) => {
       try {
