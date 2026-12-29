@@ -1,4 +1,4 @@
-import { deriveProjectVocabulary } from "../domain/vocabulary.ts"
+import { deriveProjectVocabulary } from "./project-vocabulary-reader.ts"
 import type { ProjectVocabularyReader } from "../application/ports.ts"
 
 export class FileProjectVocabularyReader implements ProjectVocabularyReader {
