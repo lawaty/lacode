@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { mkdir, open, readFile, readdir, stat, unlink, writeFile } from "node:fs/promises"
+import { mkdir, open, readFile, readdir, stat, unlink } from "node:fs/promises"
 import { join } from "node:path"
 import type { NotificationClaimStore } from "../application/ports.ts"
 
@@ -99,7 +99,17 @@ export class FileNotificationClaimStore implements NotificationClaimStore {
 
   async completeCompletion(sessionID: string): Promise<void> {
     const path = this.path(this.completionDirectory, sessionID)
-    await writeFile(path, "done", { mode: 0o600 }).catch(() => undefined)
+    try {
+      const handle = await open(path, "r+")
+      try {
+        await handle.truncate(0)
+        await handle.writeFile("done")
+      } finally {
+        await handle.close()
+      }
+    } catch {
+      // A concurrent new turn may already have released the pending claim.
+    }
   }
 
   async releaseCompletion(sessionID: string): Promise<void> {
