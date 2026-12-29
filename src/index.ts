@@ -43,7 +43,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     permissionPolicy?: { yolo?: boolean }
     sessionExperience?: { notifications?: boolean; includeWorkerOutput?: boolean; maxOutputCharacters?: number }
   }
-  const permissionPolicy = createOpenCodePermissionPolicy(settings.permissionPolicy?.yolo ?? settings.yolo === true, client, directory)
+  const permissionPolicy = createOpenCodePermissionPolicy(settings.permissionPolicy?.yolo ?? settings.yolo === true, client)
   const paths = await client.path.get({ query: { directory } })
   if (paths.error) throw paths.error
 
