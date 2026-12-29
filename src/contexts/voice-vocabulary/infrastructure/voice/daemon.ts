@@ -142,6 +142,7 @@ export function createVoiceDaemon(deps?: VoiceDaemonDeps): VoiceDaemon {
         } else {
           const transcribeFn = deps?.transcribe ?? transcribe
           const wav = encodeWav(audio, { sampleRate: config.sampleRate })
+          const vocabulary = await new FileProjectVocabularyReader(process.cwd()).read()
           const text = cleanTranscript(
             await transcribeFn({
               audio: wav,
@@ -149,6 +150,7 @@ export function createVoiceDaemon(deps?: VoiceDaemonDeps): VoiceDaemon {
               key: config.groqKey ?? "",
               model: config.model,
               language: config.language,
+              prompt: vocabularyPrompt(vocabulary.terms),
             }),
           )
           if (isSilenceHallucination(text, (audio.length / config.sampleRate) * 1000)) {
