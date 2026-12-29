@@ -21,7 +21,8 @@ export class SshCommandTransport implements RemoteCommandTransport {
         return
       }
       const target = endpoint.host ? `${endpoint.user}@${endpoint.host}` : `${endpoint.user}@localhost`
-      const remoteCommand = typeof command === "string" ? command : encodeRemoteNotificationCommand(command)\n      const args = [
+      const remoteCommand = typeof command === "string" ? command : encodeRemoteNotificationCommand(command)
+      const args = [
         "-T",
         "-o", "BatchMode=yes",
         "-o", `ConnectTimeout=${Math.max(1, Math.ceil(endpoint.connectTimeoutMs / 1000))}`,
