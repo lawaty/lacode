@@ -8,16 +8,24 @@ import { decodeRemoteNotificationCommand } from "../../domain/remote-notificatio
 import { SystemClipboardImageReader } from "../../../clipboard/infrastructure/system-clipboard-image-reader.ts"
 import { deliverDesktopNotification } from "../desktop-notification.ts"
 
+async function loadDesktopEnvironment(): Promise<Record<string, string>> {
+  const path = join(process.env.XDG_CONFIG_HOME || join(process.env.HOME || homedir(), ".config"), "opencode", "receive.env")
+  try {
+    return parseRemoteEnvironment(await readFile(path, "utf8"))
+  } catch {
+    return {}
+  }
+}
+
 async function main() {
   const command = process.env.SSH_ORIGINAL_COMMAND ?? ""
+  const settings = await loadDesktopEnvironment()
+  for (const key of ["DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "XAUTHORITY"] as const) {
+    const value = settings[key]
+    if (value && !/[\r\n\u0000]/.test(value)) process.env[key] = value
+  }
+
   if (command === "clipboard-image") {
-    const path = join(process.env.XDG_CONFIG_HOME || join(process.env.HOME || homedir(), ".config"), "opencode", "receive.env")
-    let settings: Record<string, string> = {}
-    try {
-      settings = parseRemoteEnvironment(await readFile(path, "utf8"))
-    } catch {
-      settings = {}
-    }
     const response = await serveRemoteClipboardRequest({
       reader: new SystemClipboardImageReader(),
       settings,
