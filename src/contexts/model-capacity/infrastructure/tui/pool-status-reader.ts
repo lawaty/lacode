@@ -28,7 +28,8 @@ export function createOpenCodePoolStatusReader(api: TuiPluginApi, directory = pr
     } catch (error) {
       initialized = undefined
       throw error
-    }\n  }
+    }
+  }
 
   return {
     async read() {
