@@ -1,6 +1,7 @@
 import type { PluginInput } from "@opencode-ai/plugin"
 import type { createSessionNotificationService } from "../../application/create-session-notification-service.ts"
-import { isInternalSessionTitle } from "../../domain/session-notification-policy.ts"
+import { isInternalSessionTitle, isRecognizedSessionFailure } from "../../domain/session-notification-policy.ts"
+import type { NotificationClaimStore } from "../file-notification-claim-store.ts"
 
 type Client = PluginInput["client"]
 type SessionNotifier = ReturnType<typeof createSessionNotificationService>
@@ -24,6 +25,7 @@ export function createOpenCodeSessionNotificationObserver(options: {
   notifications: SessionNotifier
   isYoloEnabled: () => boolean
   isYoloPermission: (permission: string) => boolean
+  claims: NotificationClaimStore
   log?: (message: string, extra?: Record<string, unknown>) => Promise<void>
 }) {
   const active = new Set<string>()
@@ -80,7 +82,12 @@ export function createOpenCodeSessionNotificationObserver(options: {
     const unique = [...new Set(details)]
     const first = unique[0] ?? "Permission request"
     const message = unique.length > 1 ? unique.length + " permission requests: " + first : first
-    void options.notifications.notify({ kind: "permission", detail: message, yoloEnabled: options.isYoloEnabled() })
+    void (async () => {
+      const key = "permission:" + sessionID + ":" + first
+      if (!await options.claims.claimOnce(key)) return
+      const delivered = await options.notifications.notify({ kind: "permission", detail: message, yoloEnabled: options.isYoloEnabled() })
+      if (!delivered) await options.claims.releaseOnce(key)
+    })()
   }
 
   const onEvent = async (event: { type?: string; properties?: unknown }) => {
@@ -93,6 +100,7 @@ export function createOpenCodeSessionNotificationObserver(options: {
           remember(active, sessionID)
           remember(observed, sessionID)
           terminalNotified.delete(sessionID)
+          void options.claims.releaseCompletion(sessionID)
         }
         return
       }
@@ -118,13 +126,16 @@ export function createOpenCodeSessionNotificationObserver(options: {
         const requestID = typeof properties.id === "string" ? properties.id : "anonymous"
         const key = sessionID + ":" + requestID
         if (notifiedQuestions.has(key)) return
+        const claimed = await options.claims.claimOnce("question:" + key)
+        if (!claimed) return
         remember(observed, sessionID)
         remember(active, sessionID)
         requestSet(questions, sessionID).add(requestID)
-        remember(notifiedQuestions, key)
         const items = Array.isArray(properties.questions) ? properties.questions as Array<{ question?: unknown }> : []
         const headline = items.map(item => shortText(item.question, 100)).filter(Boolean).slice(0, 3).join("; ")
-        await options.notifications.notify({ kind: "question", detail: headline || "An agent is waiting for your answer" })
+        const delivered = await options.notifications.notify({ kind: "question", detail: headline || "An agent is waiting for your answer" })
+        if (delivered) remember(notifiedQuestions, key)
+        else await options.claims.releaseOnce("question:" + key)
         return
       }
 
@@ -188,12 +199,16 @@ export function createOpenCodeSessionNotificationObserver(options: {
         questions.delete(sessionID)
         permissions.delete(sessionID)
         clearPermissionBatch(sessionID)
-        remember(terminalNotified, sessionID)
-        await options.notifications.notify({
-          kind: "error",
-          sessionTitle: title,
-          detail: shortText(error instanceof Error ? error.message : error, 240) || "An OpenCode task failed",
-        })
+        const detail = shortText(error instanceof Error ? error.message : error, 240) || "An OpenCode task failed"
+        if (isRecognizedSessionFailure(detail)) {
+          remember(terminalNotified, sessionID)
+          return
+        }
+        const claimKey = "error:" + sessionID + ":" + detail
+        if (!await options.claims.claimOnce(claimKey)) return
+        const delivered = await options.notifications.notify({ kind: "error", sessionTitle: title, detail })
+        if (delivered) remember(terminalNotified, sessionID)
+        else await options.claims.releaseOnce(claimKey)
         return
       }
 
