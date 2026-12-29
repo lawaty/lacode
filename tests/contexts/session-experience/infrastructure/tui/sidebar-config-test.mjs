@@ -15,7 +15,6 @@ const defaultIds = [
   "todo",
   "files",
   "review-files",
-  "timeline",
   "mcp",
   "lsp",
   "pool-slots",
@@ -37,10 +36,9 @@ test("exports default section ids and metadata defaults", () => {
     { id: "todo", enabled: true, open: true, order: 2 },
     { id: "files", enabled: true, open: true, order: 3 },
     { id: "review-files", enabled: true, open: true, order: 4 },
-    { id: "timeline", enabled: true, open: true, order: 5 },
-    { id: "mcp", enabled: true, open: false, order: 6 },
-    { id: "lsp", enabled: true, open: false, order: 7 },
-    { id: "pool-slots", enabled: true, open: false, order: 8 },
+    { id: "mcp", enabled: true, open: false, order: 5 },
+    { id: "lsp", enabled: true, open: false, order: 6 },
+    { id: "pool-slots", enabled: true, open: false, order: 7 },
   ])
 })
 
@@ -130,14 +128,14 @@ test("enabled only explicit false disables; open defaults when absent/invalid", 
   const result = parseSidebarConfig({
     sections: [
       { id: "mcp", enabled: false, open: "yes" },
-      { id: "timeline", enabled: true, open: false },
+      { id: "pool-slots", enabled: true, open: false },
       { id: "lsp", enabled: "false" },
       { id: "context" },
     ],
   })
   assert.deepEqual(result.sections, [
     { id: "mcp", enabled: false, open: false, order: 0 },
-    { id: "timeline", enabled: true, open: false, order: 1 },
+    { id: "pool-slots", enabled: true, open: false, order: 1 },
     { id: "lsp", enabled: true, open: false, order: 2 },
     { id: "context", enabled: true, open: true, order: 3 },
   ])
@@ -179,7 +177,7 @@ test("loadSidebarConfig precedence: options.sidebar path over sidebarConfig/env/
   writeFileSync(otherPath, JSON.stringify({ sections: [{ id: "todo" }] }))
   writeFileSync(envPath, JSON.stringify({ sections: [{ id: "files" }] }))
   mkdirSync(join(home, ".config", "lacode"), { recursive: true })
-  writeFileSync(defaultPath, JSON.stringify({ sections: [{ id: "timeline" }] }))
+  writeFileSync(defaultPath, JSON.stringify({ sections: [{ id: "pool-slots" }] }))
 
   const result = loadSidebarConfig(
     { sidebar: configPath, sidebarConfig: otherPath },
@@ -217,7 +215,7 @@ test("loadSidebarConfig uses default XDG path when no options/env path", () => {
   writeFileSync(path, JSON.stringify({ sections: [{ id: "timeline" }] }))
 
   const result = loadSidebarConfig({}, { XDG_CONFIG_HOME: xdg }, home)
-  assert.deepEqual(ids(result.sections), ["timeline"])
+  assert.deepEqual(ids(result.sections), ["pool-slots"])
   assert.equal(result.source, path)
 })
 
@@ -251,22 +249,20 @@ test("invalid JSON returns defaults with warning and never throws", () => {
   assert.equal(result.source, path)
 })
 
-test("legacy options disable timeline/review-files without adding unlisted sections", () => {
+test("legacy reviewFiles option disables that section without adding unlisted sections", () => {
   const result = loadSidebarConfig({
-    sidebar: { sections: [{ id: "context" }, { id: "timeline" }] },
-    timeline: false,
+    sidebar: { sections: [{ id: "context" }, { id: "review-files" }] },
     reviewFiles: { enabled: false },
   })
   assert.deepEqual(result.sections, [
     { id: "context", enabled: true, open: true, order: 0 },
-    { id: "timeline", enabled: false, open: true, order: 1 },
+    { id: "review-files", enabled: false, open: true, order: 1 },
   ])
 })
 
-test("legacy options can disable sections in default config", () => {
-  const result = loadSidebarConfig({ timeline: { enabled: false }, reviewFiles: false }, {}, DIR)
+test("legacy reviewFiles option can disable a section in default config", () => {
+  const result = loadSidebarConfig({ reviewFiles: false }, {}, DIR)
   const byId = new Map(result.sections.map((s) => [s.id, s]))
-  assert.equal(byId.get("timeline")?.enabled, false)
   assert.equal(byId.get("review-files")?.enabled, false)
   assert.equal(byId.get("context")?.enabled, true)
   assert.deepEqual(ids(result.sections), defaultIds)
