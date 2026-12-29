@@ -4,18 +4,16 @@ import { readModes } from "./modes.ts"
 
 type Client = PluginInput["client"]
 
-export function createOpenCodePermissionPolicy(enabled: boolean, client?: Client, directory?: string) {
+export function createOpenCodePermissionPolicy(defaultEnabled: boolean, client?: Client) {
+  const isEnabled = () => readModes({ yolo: defaultEnabled }).yolo
   return {
     applyConfig(config: Record<string, unknown>) {
       if (!isEnabled()) return false
       return applyYoloPermissionPolicy(config)
     },
-    async onPermissionAsk(
-      permission: { type?: string },
-      output: { status: string },
-    ) {
+    async onPermissionAsk(permission: { type?: string }, output: { status: string }) {
       if (shouldAutoApproveYolo({
-        enabled,
+        enabled: isEnabled(),
         permission: permission?.type,
         status: output.status as "ask" | "allow" | "deny",
       })) output.status = "allow"
@@ -24,7 +22,7 @@ export function createOpenCodePermissionPolicy(enabled: boolean, client?: Client
       if (!isEnabled() || event.type !== "permission.asked" || !client) return
       const properties = event.properties as { id?: unknown; sessionID?: unknown; permission?: unknown } | undefined
       if (typeof properties?.permission !== "string" || !shouldAutoApproveYolo({
-        enabled,
+        enabled: isEnabled(),
         permission: properties.permission,
         status: "ask",
       })) return
