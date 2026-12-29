@@ -43,12 +43,17 @@ that is exactly `# --- fallback ---` (or `[fallback]`) in `pool.txt`, is still
 accepted for compatibility: the marker is ignored and its entries are folded
 onto the tail of the same ordered list, with a deprecation warning.
 
-The refresh tool caps a **shared provider** (Google, Groq, Cloudflare, openrouter, …)
-at two slots. Its free models spend one account-level quota window, so when one
-is limited they all are; extra slots on it are not extra capacity. `opencode-go`
-publishes a per-model window and is not capped; `openrouter`'s `:free` models
-share one account-level request window and are therefore treated as shared
-(`PER_MODEL_PROVIDERS` in `scripts/pool-selection.mjs`).
+The refresh builds the primary pool as `opencode-go` head (up to 3 slots at
+w4/w3/w3), then a provider-diverse middle, then `opencode` tail (up to 2 at w3
+with `b:opencode`). A **shared provider** (Mistral, Cloudflare, openrouter, an
+unknown provider) is capped at **one slot at w1/w2**, because its free models
+spend one account-level quota window and extra slots are not extra capacity.
+**Per-model providers** (Google, Groq, `opencode-go`) publish independent model
+windows; Google/Groq may use up to two middle slots at w2/w1, while `opencode-go`
+is the head. Shared/unknown providers get `b:<provider>` written automatically,
+so a limit on one benches all of their slots together; per-model providers get no
+bucket token. `opencode-go` and `opencode` are exempt from the diversity trim and
+in their tiers may carry w3/w4.
 
 ### Paid last resort (cash budget)
 

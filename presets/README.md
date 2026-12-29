@@ -64,10 +64,13 @@ marker, or a `"fallbackSlots": [...]` array in JSON, is still accepted: the
 marker is ignored and its entries are folded onto the tail of the same ordered
 list, with a deprecation warning.
 
-The refresh selector caps a **shared provider** (Google, Groq, Cloudflare,
-openrouter, …) at two slots: its free models spend one quota window, so a limit
-on one is a limit on all. `opencode-go` publishes per-model windows and is not
-capped. The paid
+The refresh selector builds `opencode-go` head first (up to 3 slots at
+w4/w3/w3), then a provider-diverse middle, then `opencode` tail (up to 2 at w3
+with `b:opencode`). A **shared provider** (Mistral, Cloudflare, openrouter,
+unknown) is capped at **one slot at w1/w2** because its free models spend one
+quota window; **per-model providers** (Google, Groq) may use two middle slots at
+w2/w1. Shared/unknown providers carry `b:<provider>` so a limit on one benches
+them all. `opencode-go` and `opencode` are exempt from the diversity trim. The paid
 last resort is a **cash budget** in cents per slot per rolling hour
 (`paidReserve`; default 0 = opt-in, `true` = 5¢/slot, `0` = off). The refresh
 keeps the two cheapest paid opencode-go models as weight-2 `lastresort` slots

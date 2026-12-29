@@ -238,6 +238,14 @@ export const PROVIDER_HEADERS = entries().reduce(function (out, pair) {
   return out
 }, {})
 
+export function quotaClassFor(providerId, manifest) {
+  if (manifest === void 0) manifest = ACTIVE_MANIFEST
+  var entry = getProvider(providerId, manifest)
+  var policy = entry && entry.policy
+  if (policy && policy.quotaClass === "normal") return "normal"
+  return "small"
+}
+
 export function statusAliasesFor(id, manifest) {
   if (manifest === void 0) manifest = ACTIVE_MANIFEST
   var entry = getProvider(id, manifest)

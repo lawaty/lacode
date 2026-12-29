@@ -233,7 +233,10 @@ The paid tier sits after the standby block in the one ordered list; it is consul
 - [ ] Given concurrent spawns in one process, When they route, Then an in-process mutex serializes snapshot → pick → paid gate → acquire so claims spread across slots; `LACODE_POOL_ROUTE_MUTEX=0` restores the old path.
 - [ ] Given a chosen slot becomes unavailable or over ceiling during preflight awaits, When the spawn is about to acquire, Then it re-snapshots and re-picks at most once (excluding the stale model), or fails with no-routable-slot using the fresh snapshot.
 - [ ] Given a background probe holds `s.probing`, When a spawn preflights, Then it prefers a verified slot, then a usable non-recently-benched slot, before any blind pick.
-- [ ] Given the refresh enforces diversity, Then no provider keeps more than 30% of free weight (unless it is the only provider) nor more than 3 slots, standbys and paid winners are on providers disjoint from primaries, and a scarcity of fewer than four rankable providers relaxes the score floor by 15.
+- [ ] Given the primary pool is built, Then `opencode-go` fills the head first (up to 3 slots at weights 4/3/3, capacity 7-10), then the provider-diverse middle favors one slot from each provider before a repeat (shared-account providers max 1 slot at w1/w2; per-model providers max 2 slots at w2/w1), and `opencode` fills the last slots (up to 2 at w3 with `b:opencode`).
+- [ ] Given a shared or unknown T2 provider is selected, Then its generated line carries `b:<provider>` (or its declared shared bucket) so one quota death benches all its slots; per-model providers emit no bucket.
+- [ ] Given weights arrive out of range, Then the writer clamps them to the tier cap (T2 max w2, `opencode-go`/`opencode` max w4) with a warning, fresh healthy picks win over retained failed slots, and primary output never exceeds `POOL_SIZE`.
+- [ ] Given the refresh enforces diversity, Then `opencode-go` and `opencode` are exempt, T2 keeps its shared 1 / per-model 2 slot caps and a 30% share safety cap measured against the whole free pool, standbys and paid winners are on providers disjoint from primaries, and a scarcity of fewer than four rankable providers relaxes the score floor by 15.
 - [ ] Given an `# exclude-provider: name until <date>` directive, When the date has passed, Then the exclusion lifts automatically.
 - [ ] Given fewer than 40% of free slots are usable, When the survival monitor ticks, Then survival mode engages: probe cadence tightens to 5 minutes, quarantine TTL shortens to 1 hour, and a structured transition event is emitted.
 - [ ] Given overflow (all usable slots at ceiling), When routing picks, Then it prefers the provider with lower aggregate load before slot index ties.
@@ -267,7 +270,7 @@ A daily scan was killed by a reboot mid-run, and because systemd records a trigg
 - [ ] Given a scan probe times out or fails on the network, When the scan finishes, Then that model is **not** benched; only a scan-confirmed quota/rate limit is benched (at its stated reset, else a short 15-minute fallback), so a cold boot can never turn every slot into a cooldown.
 - [ ] Given a permanent failure (401, 403 agreement, 404), When selection runs, Then the model is not retried and does not fall back to a previous score.
 - [ ] Given three consecutive provider-level timeouts or network errors during a scan, When the breaker trips, Then the scan stops probing that provider, keeps its previous rows, and names the provider as degraded.
-- [ ] Given enough other providers to fill the pool, When selection runs, Then exactly one `opencode` slot is reserved last with weight 2.
+- [ ] Given enough other providers to fill the pool, When selection runs, Then up to two `opencode` slots are reserved last with weight 3 and `b:opencode`.
 - [ ] Given two refreshes overlap, When the second starts, Then it skips while the lock is held, and a lock left by a dead PID is reclaimed.
 
 ### US-40: A degraded scan never shrinks the pool, and recovery is detected within minutes
@@ -294,7 +297,7 @@ Selection retains current members unless the run proved them hard-dead (gone, cr
 
 **Story ID(s) for tests:** US-41
 **Acceptance criteria:**
-- [ ] Given a current member whose probe failed transiently, When selection runs, Then the member is retained in place (marked retained) with its pool weight, and head/tail positions are never vacated.
+- [ ] Given a current member whose probe failed transiently, When selection runs, Then fresh healthy picks win first and the member is retained (marked retained) only in a remaining seat with its weight normalized to the tier cap, and head/tail positions are never vacated.
 - [ ] Given a current member that is healthy but capped out, When selection runs, Then it is not retained — the caps decide.
 - [ ] Given a model absent from a cleanly scanned catalogue, When selection runs, Then it is dropped as hard-dead, not retained.
 - [ ] Given a retained member, When the refresh finishes, Then a flat `scan-kept` cooling record benches it without entering the strike memory, and a member that answered has any stale bench cleared.

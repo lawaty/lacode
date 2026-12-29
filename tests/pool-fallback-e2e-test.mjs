@@ -33,8 +33,8 @@ const spawnExplore = async (hooks, callID) => {
 }
 
 test("scorer payload -> pool.txt -> runtime keeps ceiling and order", () => {
-  // Nine go models fill the head, one zen model is the tail reserve; the small
-  // mistral row is ranked into the middle. No secondary/fallback tier is emitted.
+  // Go fills the head (max 3), mistral is the provider-diverse middle, and one
+  // zen model is the tail reserve. No secondary/fallback tier is emitted.
   const providers = [
     { provider: "opencode-go", rows: Array.from({ length: 8 }, (_, i) => row(`opencode-go/m${i}`, 95 - i)) },
     { provider: "opencode", rows: [row("opencode/zen", 80)] },
@@ -45,7 +45,7 @@ test("scorer payload -> pool.txt -> runtime keeps ceiling and order", () => {
   const result = selectPool({ providers, currentSlots })
   assert.equal("fallback" in result, false, "selectPool must not return a separate fallback tier")
   const { selection, warnings } = result
-  assert.equal(selection.length, 10, "all rankable candidates are one ordered list")
+  assert.equal(selection.length, 5, "head + provider-diverse middle + zen tail are one ordered list")
   assert.ok(selection.some((entry) => entry.model === "mistral/x"), "the tail row is part of the same list")
   assert.equal(selection.find((entry) => entry.model === "opencode-go/m0").ceiling, 8)
 
@@ -59,10 +59,11 @@ test("scorer payload -> pool.txt -> runtime keeps ceiling and order", () => {
 
   const parsed = pool.parseSlotText(built.text, "e2e")
   assert.deepEqual(parsed.problems, [], `the generated pool must parse cleanly: ${parsed.problems.join("; ")}`)
-  assert.equal(parsed.slots.length, 10)
+  const primary = parsed.slots.filter((slot) => !slot.standby && !slot.lastResort)
+  assert.equal(primary.length, 5)
   assert.equal(parsed.slots.some((slot) => slot.fallback), false, "no slot carries a fallback flag")
-  assert.equal(parsed.slots.find((slot) => slot.model === "opencode-go/m0").ceiling, 8)
-  assert.equal(parsed.slots[parsed.slots.length - 1].model, "opencode/zen", "the zen tail stays last")
+  assert.equal(primary.find((slot) => slot.model === "opencode-go/m0").ceiling, 8)
+  assert.equal(primary[primary.length - 1].model, "opencode/zen", "the zen tail stays last among primaries")
 })
 
 test("a parsed pool fills in declaration order and folds a legacy fallback section into the tail", async () => {

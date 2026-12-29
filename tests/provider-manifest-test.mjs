@@ -10,6 +10,7 @@ import {
   loadManifest,
   getProvider,
   statusAliasesFor,
+  quotaClassFor,
   SESSION_PROVIDERS,
   FREE_ONLY_PROVIDERS,
   RESERVE_PROVIDER,
@@ -36,8 +37,15 @@ test("derived constants match old literals", () => {
   // pool-selection literals were: new Set(["console-openrouter", "cloudflare-ai-gateway"])
   assert.deepEqual([...MEMBER_ONLY_ALIAS_PROVIDERS].sort(), ["cloudflare-ai-gateway", "console-openrouter"])
   // pool-selection literals were: { opencode: "opencode" } and new Set(["opencode-go"])
-  assert.deepEqual(SHARED_PROVIDER_BUCKETS, { opencode: "opencode" })
-  assert.deepEqual([...PER_MODEL_PROVIDERS].sort(), ["opencode-go"])
+  assert.deepEqual(SHARED_PROVIDER_BUCKETS, {
+    "cerebras": "cerebras",
+    "cloudflare-workers-ai": "cloudflare-workers-ai",
+    "mistral": "mistral",
+    "opencode": "opencode",
+    "openrouter": "openrouter",
+    "sambanova": "sambanova",
+  })
+  assert.deepEqual([...PER_MODEL_PROVIDERS].sort(), ["google", "groq", "opencode-go"])
 })
 
 test("getProvider and header values match current code", () => {
@@ -65,6 +73,21 @@ test("getProvider and header values match current code", () => {
   assert.equal(zen.policy.sharedBucket, "opencode")
   assert.equal(getProvider("does-not-exist"), null)
   assert.equal(statusAliasesFor("opencode"), null)
+})
+
+test("quotaClassFor returns normal for explicit normal providers and small otherwise", () => {
+  assert.equal(quotaClassFor("google"), "normal")
+  assert.equal(quotaClassFor("groq"), "normal")
+  assert.equal(quotaClassFor("opencode-go"), "normal")
+
+  assert.equal(quotaClassFor("mistral"), "small")
+  assert.equal(quotaClassFor("openrouter"), "small")
+  assert.equal(quotaClassFor("cloudflare-workers-ai"), "small")
+  assert.equal(quotaClassFor("does-not-exist"), "small")
+
+  // shared bucket/per-model sets still work
+  assert.deepEqual(SHARED_PROVIDER_BUCKETS.opencode, "opencode")
+  assert.equal(PER_MODEL_PROVIDERS.has("opencode-go"), true)
 })
 
 test("overlay merge works using a temp dir and does not touch real home", () => {

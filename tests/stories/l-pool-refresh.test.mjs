@@ -105,13 +105,12 @@ test("[US-39] a permanent failure is not retried and does not fall back", () => 
   assert.equal(retry, undefined, "a permanent failure must not schedule a retry")
 })
 
-test("[US-39] a full field still reserves exactly one zen slot at the end", () => {
+test("[US-39] a full field reserves up to two zen tail slots at the end", () => {
   const { selection } = selectPool({ providers: makeProviders(), now: NOW })
   const zen = selection.filter((row) => row.model.startsWith("opencode/"))
-  assert.equal(zen.length, 1, `exactly one zen slot, got ${JSON.stringify(zen)}`)
-  assert.equal(zen[0].bucket, "opencode")
-  assert.equal(zen[0].weight, 2)
-  assert.equal(selection[selection.length - 1].model, zen[0].model, "zen must be the last slot")
+  assert.equal(zen.length, 2, `up to two zen tail slots, got ${JSON.stringify(zen)}`)
+  assert.ok(zen.every((row) => row.bucket === "opencode" && row.weight === 3))
+  assert.deepEqual(selection.slice(-2).map((row) => row.model), zen.map((row) => row.model), "zen must be the last slots")
 })
 
 test("[US-39] overlapping refreshes serialize, and a dead PID's lock is reclaimed", () => {
@@ -190,9 +189,14 @@ test("[US-41] a failed scan never vacates head or tail: members are retained", (
   const { selection } = selectPool({ providers: outage, previousProviders: [], currentSlots: current, now: NOW })
   const models = selection.map((row) => row.model)
   assert.ok(models.includes("opencode-go/a"), `the failed head member must be retained, got ${models.join(", ")}`)
-  assert.equal(models[0], "opencode-go/a", "the retained head must stay first")
-  assert.equal(models[models.length - 1], "opencode/zen", "the tail must stay last")
+  const head = selection.filter((row) => row.model.startsWith("opencode-go/"))
+  assert.deepEqual(head.map((row) => [row.model, row.weight]), [
+    ["opencode-go/b", 4],
+    ["opencode-go/c", 3],
+    ["opencode-go/a", 3],
+  ], "fresh healthy head slots win; the failed member fills the remaining head seat")
   assert.ok(selection.find((row) => row.model === "opencode-go/a")?.retained, "retention must be marked")
+  assert.ok(selection.slice(-2).every((row) => row.model.startsWith("opencode/")), "the tail must stay last")
 })
 
 test("[US-41] a catalogue removal on a clean scan vacates the slot", () => {
@@ -223,19 +227,19 @@ test("[US-41] a hard-dead model is replaced, never retained", () => {
 test("[US-41] the structural verdict names the violation", () => {
   const goodText = [
     "opencode-go/a  4  c:1048576",
-    "opencode-go/b  4  c:1048576",
-    "opencode-go/c  4  c:262144",
+    "opencode-go/b  3  c:1048576",
+    "opencode-go/c  3  c:262144",
     "google/small  2  c:131072",
     "groq/a  2  c:131072",
-    "groq/b  2  c:131072",
-    "mistral/a  2  c:262144",
-    "console-openrouter/a  2  c:131072",
-    "openrouter/a  2  c:131072",
-    "opencode/zen  2  c:1048576  b:opencode",
+    "groq/b  1  c:131072",
+    "mistral/a  1  c:262144  b:mistral",
+    "console-openrouter/a  1  c:131072  b:console-openrouter",
+    "openrouter/a  1  c:131072  b:openrouter",
+    "opencode/zen  3  c:1048576  b:opencode",
   ]
   const good = poolStructureValid(goodText)
   assert.equal(good.valid, true)
-  const headless = poolStructureValid(["groq/a  2", "opencode/zen  2  b:opencode"])
+  const headless = poolStructureValid(["groq/a  2", "opencode/zen  3  b:opencode"])
   assert.equal(headless.valid, false)
   assert.ok(headless.problems.some((p) => p.includes("head")), `head violation must be named, got ${headless.problems.join("; ")}`)
   const tailless = poolStructureValid(["opencode-go/a  4", "groq/a  2"])
@@ -267,8 +271,8 @@ test("[US-40] an opencode outage rechecks on the bounded cadence; a sooner reset
 })
 
 test("[US-40] recovery is always allowed: a fuller scan replaces a thin pool", () => {
-  const thin = "# pool\nopencode-go/a  4\nopencode/zen  2  b:opencode\n"
-  const fuller = ["opencode-go/a  4", "opencode-go/b  4", "groq/a  2", "groq/b  2", "google/a  1", "opencode/zen  2  b:opencode"]
+  const thin = "# pool\nopencode-go/a  4\nopencode/zen  3  b:opencode\n"
+  const fuller = ["opencode-go/a  4", "opencode-go/b  3", "groq/a  2", "groq/b  1", "google/a  1", "opencode/zen  3  b:opencode"]
   assert.equal(shouldKeepPool({ currentPoolText: thin, newSlots: fuller }).keep, false)
   assert.equal(shouldKeepPool({ currentPoolText: "", newSlots: fuller.slice(0, 2) }).keep, false)
 })

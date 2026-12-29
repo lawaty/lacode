@@ -14,6 +14,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { EMPTY_RESPONSE_COOLDOWN_BASE_MS, parseTextSlots, recordStrike, slotBucket, state } from "../src/lib/pool.ts"
+import { buildPool } from "../scripts/refresh-pool.mjs"
 
 const scratchState = (slots) => {
   const dir = mkdtempSync(join(tmpdir(), "bucket-"))
@@ -67,6 +68,37 @@ test("a limit on an unbucketed model benches only that model", () => {
     recordStrike(s, "opencode/a", "rate_limit", 60_000)
     assert.deepEqual([...s.cooling.keys()], ["opencode/a"])
     assert.equal(s.cooling.has("opencode/b"), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("builder-emitted shared bucket benches sibling slots at runtime", () => {
+  const built = buildPool({
+    scores: {
+      generatedAt: "2026-12-29T22:00:00.000Z",
+      providers: [],
+      selection: [
+        { model: "mistral/a", weight: 1, context: null },
+        { model: "mistral/b", weight: 1, context: null },
+        { model: "google/a", weight: 2, context: null },
+        { model: "google/b", weight: 1, context: null },
+      ],
+    },
+    currentPoolText: "# pool\n",
+    now: new Date("2026-12-29T22:00:00.000Z"),
+  })
+  assert.ok(built.slots.includes("mistral/a  1  b:mistral"))
+  assert.ok(built.slots.includes("mistral/b  1  b:mistral"))
+  assert.ok(built.slots.includes("google/a  2"))
+  assert.ok(built.slots.includes("google/b  1"))
+  const parsed = parseTextSlots(built.slots.join("\n") + "\n", "test")
+  const { s, dir } = scratchState(parsed.slots)
+  try {
+    recordStrike(s, "mistral/a", "rate_limit", 60_000)
+    assert.deepEqual([...s.cooling.keys()].sort(), ["mistral/a", "mistral/b"])
+    recordStrike(s, "google/a", "rate_limit", 60_000)
+    assert.equal(s.cooling.has("google/b"), false, "a per-model provider must not bench its sibling model")
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

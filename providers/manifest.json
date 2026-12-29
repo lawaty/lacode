@@ -17,7 +17,26 @@
       "session": true,
       "reserve": true,
       "policy": {
-        "perModel": true
+        "perModel": true,
+        "quotaClass": "normal"
+      }
+    },
+    "google": {
+      "policy": {
+        "perModel": true,
+        "quotaClass": "normal"
+      }
+    },
+    "groq": {
+      "policy": {
+        "perModel": true,
+        "quotaClass": "normal"
+      }
+    },
+    "mistral": {
+      "policy": {
+        "sharedBucket": "mistral",
+        "quotaClass": "small"
       }
     },
     "openrouter": {
@@ -26,6 +45,28 @@
       "headers": {
         "HTTP-Referer": "https://opencode.ai",
         "X-Title": "LaCode score"
+      },
+      "policy": {
+        "sharedBucket": "openrouter",
+        "quotaClass": "small"
+      }
+    },
+    "cloudflare-workers-ai": {
+      "policy": {
+        "sharedBucket": "cloudflare-workers-ai",
+        "quotaClass": "small"
+      }
+    },
+    "cerebras": {
+      "policy": {
+        "sharedBucket": "cerebras",
+        "quotaClass": "small"
+      }
+    },
+    "sambanova": {
+      "policy": {
+        "sharedBucket": "sambanova",
+        "quotaClass": "small"
       }
     },
     "console-openrouter": {

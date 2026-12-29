@@ -8,19 +8,11 @@ export const MIN_SCORE = 60
 // The pool is ONE ordered list. There is no secondary/fallback tier: a later
 // slot is the implicit fallback for the ones before it, so the selector just
 // ranks the best slots and lets declaration order decide who gets used first.
-// Per-model providers (opencode-go) are not capped; every other provider spends
-// ONE shared window, so it is capped at two slots.
+// Primary composition is go head + provider-diverse middle + opencode tail.
+// Only opencode-go/opencode may carry w3/w4/multiple high-weight slots; every
+// other provider is capped at w2, with shared-account providers capped at one
+// slot and per-model providers at two.
 export const POOL_SIZE = 10
-export const MAX_ZEN = 1
-export const LARGE_RESERVE = 3
-export const MAX_PER_PROVIDER = 2
-export const MAX_PER_PROVIDER_LARGE = 2
-// Diversity guards: no provider may hold more than this share of the total
-// free-slot weight (unless it is the only provider with a slot), nor more than
-// this many slots. They stop the score-ranked selector from concentrating the
-// pool onto one account when other providers decay.
-export const MAX_PROVIDER_WEIGHT_SHARE = 0.3
-export const MAX_SLOTS_PER_PROVIDER = 3
 // When rankable providers are scarce, admit the next-best models slightly below
 // the normal score floor instead of leaving the pool half empty.
 export const SCARCITY_PROVIDER_MIN = 4
@@ -30,6 +22,13 @@ export const SCARCITY_SCORE_RELAXATION = 15
 // would only make the file promise a slot that disappears at load, so the
 // selector skips it up front and fills the room with the next candidate.
 export const MIN_LEARNED_TPM = 20_000
+// Primary composition (decided): go head + T2 middle + opencode tail.
+export const GO_MAX_SLOTS = 3
+export const GO_SLOT_WEIGHTS = [4, 3, 3]
+export const ZEN_MAX_SLOTS = 2
+export const ZEN_SLOT_WEIGHT = 3
+export const ZEN_BUCKET = "opencode"
+export const T2_WEIGHT_SHARE_CAP = 0.3
 export const DEFAULT_QUOTA_RETRY_MS = 15 * 60 * 1000
 export const CREDIT_RETRY_MS = 6 * 60 * 60 * 1000
 export const MAX_RETRY_DELAY_MS = 24 * 60 * 60 * 1000
@@ -265,27 +264,38 @@ export function selectStandbys(
       rows.push({ model: row.model, score, context: row.context ?? null })
     }
   }
-  rows.sort((a, b) => b.score - a.score || a.model.localeCompare(b.model))
-  const perProvider = new Map()
-  const out = []
-  let zen = 0
+  // Prefer one standby from every provider before giving any provider a second
+  // one. This keeps the backup tier provider-diverse instead of stacking the
+  // best-scoring account while other providers sit unused.
+  const groups = new Map()
   for (const row of rows) {
-    if (out.length >= limit) break
     const provider = providerOf(row.model)
-    if (provider === "opencode") {
-      if (zen >= zenCap) continue
-      zen++
-    } else {
-      const n = perProvider.get(provider) ?? 0
-      if (n >= perProviderCap) continue
-      perProvider.set(provider, n + 1)
+    const list = groups.get(provider) ?? []
+    list.push(row)
+    groups.set(provider, list)
+  }
+  const ordered = [...groups.entries()]
+    .map(([provider, items]) => {
+      const sorted = [...items].sort((a, b) => b.score - a.score || a.model.localeCompare(b.model))
+      return { provider, rows: sorted, best: Number(sorted[0]?.score) || 0 }
+    })
+    .sort((a, b) => b.best - a.best || a.provider.localeCompare(b.provider))
+  const out = []
+  const maxCap = Math.max(perProviderCap, zenCap)
+  for (let round = 0; round < maxCap && out.length < limit; round++) {
+    for (const group of ordered) {
+      if (out.length >= limit) break
+      const cap = group.provider === "opencode" ? zenCap : perProviderCap
+      if (round >= cap) continue
+      const row = group.rows[round]
+      if (!row) continue
+      out.push({ model: row.model, weight: 1, context: row.context })
     }
-    out.push({ model: row.model, weight: 1, context: row.context })
   }
   return out
 }
 
-import { MEMBER_ONLY_ALIAS_PROVIDERS, PER_MODEL_PROVIDERS, SHARED_PROVIDER_BUCKETS } from "./provider-manifest.mjs"
+import { MEMBER_ONLY_ALIAS_PROVIDERS, PER_MODEL_PROVIDERS, SHARED_PROVIDER_BUCKETS, quotaClassFor } from "./provider-manifest.mjs"
 
 // Which providers spend ONE shared quota window across their free models.
 // `opencode` (Zen) is the known case: every free model draws from the same free
@@ -297,6 +307,69 @@ import { MEMBER_ONLY_ALIAS_PROVIDERS, PER_MODEL_PROVIDERS, SHARED_PROVIDER_BUCKE
 // it treats the provider as one shared window (the safe direction).
 export { MEMBER_ONLY_ALIAS_PROVIDERS, SHARED_PROVIDER_BUCKETS, PER_MODEL_PROVIDERS }
 
+export function isPerModelProvider(provider) {
+  return PER_MODEL_PROVIDERS.has(String(provider ?? ""))
+}
+
+export function maxSlotsForProvider(provider) {
+  return isPerModelProvider(provider) ? 2 : 1
+}
+
+export function t2WeightFor(row) {
+  const provider = providerOf(row?.model)
+  const score = Number(row?.score)
+  const normal = quotaClassFor(provider) === "normal"
+  if (normal && Number.isFinite(score) && score >= 70) return 2
+  return 1
+}
+
+function compareRows(a, b) {
+  return (Number(b?.score) || 0) - (Number(a?.score) || 0) || String(a?.model ?? "").localeCompare(String(b?.model ?? ""))
+}
+
+export function buildT2Rounds(rows) {
+  const groups = new Map()
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const provider = providerOf(row?.model)
+    if (!provider) continue
+    const list = groups.get(provider) ?? []
+    list.push(row)
+    groups.set(provider, list)
+  }
+  const ordered = [...groups.entries()].map(([provider, items]) => {
+    const sorted = [...items].sort(compareRows)
+    return { provider, rows: sorted, best: Number(sorted[0]?.score) || 0 }
+  })
+  ordered.sort((a, b) => b.best - a.best || a.provider.localeCompare(b.provider))
+  const round1 = []
+  const round2 = []
+  for (const group of ordered) {
+    const cap = maxSlotsForProvider(group.provider)
+    if (group.rows[0]) round1.push(group.rows[0])
+    if (cap > 1 && group.rows[1]) round2.push(group.rows[1])
+  }
+  return { round1, round2, groups: ordered }
+}
+
+export function pickT2(rows, budget) {
+  const limit = Math.max(0, Number(budget) || 0)
+  if (limit === 0) return []
+  const { round1, round2 } = buildT2Rounds(rows)
+  const picked = []
+  // Round 1 guarantees one slot per distinct provider first (so when budget < provider count,
+  // every picked slot comes from a different provider). Round 2 gives per-model providers a
+  // second slot only after every provider has had a first.
+  for (const row of round1) {
+    if (picked.length >= limit) return picked
+    picked.push(row)
+  }
+  for (const row of round2) {
+    if (picked.length >= limit) return picked
+    picked.push(row)
+  }
+  return picked
+}
+
 /** The quota group a candidate actually spends: declared, known-shared, or its own model. */
 export function effectiveBucketFor(model, declared) {
   if (declared) return declared
@@ -305,9 +378,17 @@ export function effectiveBucketFor(model, declared) {
   return SHARED_PROVIDER_BUCKETS[provider] ?? provider
 }
 
-/** The bucket that must be written into pool.txt for a slot, when it is a known shared one. */
+/**
+ * The bucket that must be written into pool.txt for a slot. Per-model providers
+ * (opencode-go, google, groq) are independent and get no token; every shared or
+ * unknown provider gets its declared shared bucket or its provider id so a quota
+ * death benches all of its models together.
+ */
 export function bucketToWriteFor(model, declared) {
-  return declared ?? SHARED_PROVIDER_BUCKETS[providerOf(model)]
+  if (declared) return declared
+  const provider = providerOf(model)
+  if (PER_MODEL_PROVIDERS.has(provider)) return undefined
+  return SHARED_PROVIDER_BUCKETS[provider] ?? provider
 }
 
 /**
@@ -341,14 +422,15 @@ export function parsePoolDirectives(text, now = Date.now()) {
 }
 
 /**
- * Trim a selected slot table so no provider dominates it: drop extra slots from
- * any provider over `maxSlots` or holding more than `maxWeightShare` of total
- * weight (while keeping at least one slot for that provider). Retained slots are
- * dropped only as a last resort.
+ * Trim a selected slot table so no provider dominates it. opencode-go and
+ * opencode are exempt entirely (head/tail contract). For T2, enforce shared 1 /
+ * per-model 2 slot caps and a weight-share safety cap (0.3). Choose victim
+ * within the violating provider by lowest score (tie later position, benched/missing before healthy).
+ * Retained slots are dropped only as a last resort. Never removes healthy go/opencode slots.
  */
 export function applyProviderDiversity(
   selection,
-  { maxWeightShare = MAX_PROVIDER_WEIGHT_SHARE, maxSlots = MAX_SLOTS_PER_PROVIDER } = {},
+  { maxWeightShare = T2_WEIGHT_SHARE_CAP } = {},
 ) {
   const list = Array.isArray(selection) ? [...selection] : []
   const removed = []
@@ -360,23 +442,47 @@ export function applyProviderDiversity(
     for (const entry of list) {
       if (!entry || typeof entry.model !== "string") continue
       const provider = providerOf(entry.model)
+      if (provider === "opencode-go" || provider === "opencode") continue
       const entries = groups.get(provider) ?? []
       entries.push(entry)
       groups.set(provider, entries)
     }
+    let victim = null
+    let victimProvider = null
     for (const [provider, entries] of groups) {
+      const cap = maxSlotsForProvider(provider)
       const weight = entries.reduce((sum, entry) => sum + Math.max(1, Number(entry?.weight) || 1), 0)
       const share = totalWeight > 0 ? weight / totalWeight : 0
-      const exceedsSlots = entries.length > maxSlots
+      const exceedsSlots = entries.length > cap
       const exceedsShare = entries.length > 1 && share > maxWeightShare
       if (!exceedsSlots && !exceedsShare) continue
-      const victim = [...entries].reverse().find((entry) => entry?.retained !== true) ?? entries[entries.length - 1]
+      // victim: lowest score, tie later position, benched/missing before healthy.
+      // retained only as last resort within this provider.
+      const scoreOf = (entry) => {
+        const s = Number(entry?.score)
+        return Number.isFinite(s) ? s : Number.NEGATIVE_INFINITY
+      }
+      const healthRank = (entry) => (entry?.retained === true ? 2 : 0) // healthy fresh first (keep), retained last resort
+      const byVictim = (a, b) =>
+        healthRank(a) - healthRank(b) || scoreOf(a) - scoreOf(b) || list.indexOf(a) - list.indexOf(b)
+      const sorted = [...entries].sort(byVictim)
+      // prefer dropping a non-retained violating slot; if all retained, drop worst retained
+      const nonRetained = sorted.filter((entry) => entry?.retained !== true)
+      const pick = (nonRetained.length > 0 ? nonRetained : sorted)[0]
+      if (!pick) continue
+      // take the first offending provider's worst victim (deterministic group order)
+      if (!victim) {
+        victim = pick
+        victimProvider = provider
+      }
+    }
+    if (victim) {
       const index = list.indexOf(victim)
-      if (index < 0) continue
-      list.splice(index, 1)
-      removed.push({ provider, model: victim.model, weight: Math.max(1, Number(victim.weight) || 1) })
-      changed = true
-      break
+      if (index >= 0) {
+        list.splice(index, 1)
+        removed.push({ provider: victimProvider, model: victim.model, weight: Math.max(1, Number(victim.weight) || 1) })
+        changed = true
+      }
     }
   }
   return { selection: list, removed }
@@ -452,16 +558,26 @@ export function poolStructureValid(slots, options = {}) {
       problems.push("opencode-go slots must all come first")
       break
     }
-    if (goSlots[i].weight !== 4) {
-      problems.push("opencode-go head slots must have weight 4")
+    const expected = GO_SLOT_WEIGHTS[i] ?? GO_SLOT_WEIGHTS[GO_SLOT_WEIGHTS.length - 1]
+    if (goSlots[i].weight !== expected) {
+      problems.push(`opencode-go head slot ${i + 1} must have weight ${expected}`)
       break
     }
   }
-  if (tails.length !== 1) problems.push(`expected exactly one opencode tail, found ${tails.length}`)
-  else {
-    const tail = tails[0]
-    if (lines[lines.length - 1] !== tail) problems.push("opencode tail slot must be last")
-    if (tail.weight !== 2 || tail.bucket !== "opencode") problems.push("opencode tail must be weight 2 with b:opencode")
+  if (tails.length < 1 || tails.length > ZEN_MAX_SLOTS) {
+    problems.push(`expected 1-${ZEN_MAX_SLOTS} opencode tail slots, found ${tails.length}`)
+  } else {
+    const tailStart = lines.length - tails.length
+    for (let i = 0; i < tails.length; i++) {
+      if (lines[tailStart + i] !== tails[i]) {
+        problems.push("opencode tail slots must be last")
+        break
+      }
+      if (tails[i].weight !== ZEN_SLOT_WEIGHT || tails[i].bucket !== ZEN_BUCKET) {
+        problems.push(`opencode tail must be weight ${ZEN_SLOT_WEIGHT} with b:${ZEN_BUCKET}`)
+        break
+      }
+    }
   }
   if (lines.length !== POOL_SIZE) problems.push(`expected ${POOL_SIZE} slots, found ${lines.length}`)
   const structural = problems.filter((p) => !p.startsWith(`expected ${POOL_SIZE}`))
@@ -484,7 +600,7 @@ export function selectPool({
   minContext = MIN_CONTEXT,
   minScore = MIN_SCORE,
   poolSize = POOL_SIZE,
-  maxZen = MAX_ZEN,
+  maxZen = ZEN_MAX_SLOTS,
   learnedTpm,
   excludedModels = [],
   goStructure,
@@ -605,67 +721,22 @@ export function selectPool({
     return out.sort(byScore)
   }
 
-  // The go head/tail layout is the default contract only while go is actually
-  // available (a rankable go row, or go slots already in the current pool so a
-  // transient outage does not reshape the pool); otherwise every provider is
-  // selected uniformly.
+  // Composition (decided): go head + T2 middle (round-robin) + opencode tail.
+  // Generic mode: when no go models exist (or goStructure is explicitly false),
+  // head is empty and go is treated as T2; opencode tail still applies.
   const goAll = merge((row) => providerOf(row.model) === "opencode-go")
   const currentHasGo = freeCurrentSlots.some(
     (slot) => providerOf(slot?.model) === "opencode-go",
   )
   const useGoStructure = goStructure !== undefined ? !!goStructure : goAll.length > 0 || currentHasGo
-  const go = useGoStructure ? goAll : []
-  const zen = useGoStructure ? merge((row) => providerOf(row.model) === "opencode") : []
-  const other = useGoStructure
-    ? merge((row) => providerOf(row.model) !== "opencode-go" && providerOf(row.model) !== "opencode")
-    : merge(() => true)
-
-  const small = other
-    .filter((row) => row.context != null && row.context < SMALL_CONTEXT_MAX)
-    .sort(byScore)
-  const large = other
-    .filter((row) => row.context == null || row.context >= SMALL_CONTEXT_MAX)
-    .sort(byScore)
-
-  const capPerProvider = (rows, max) => {
-    const counts = new Map()
-    const out = []
-    for (const row of rows) {
-      const provider = providerOf(row.model)
-      // A per-model provider has an independent window per model, so extra
-      // slots are real capacity and are not capped. Shared providers are.
-      if (!PER_MODEL_PROVIDERS.has(provider)) {
-        const count = counts.get(provider) ?? 0
-        if (count >= max) continue
-        counts.set(provider, count + 1)
-      }
-      out.push(row)
-    }
-    return out
-  }
-
-  const cappedSmall = capPerProvider(small, MAX_PER_PROVIDER)
-  const cappedLarge = capPerProvider(large, MAX_PER_PROVIDER_LARGE)
-
-  // Reserve the last slot for zen when a rankable one exists. Without the
-  // reservation a full field of other providers squeezes zen out entirely, which
-  // is the opposite of "exactly one zen slot at the end".
-  const zenReserve = zen.length > 0 ? Math.max(0, Math.min(maxZen, poolSize - go.length)) : 0
-  const remaining = Math.max(0, poolSize - go.length - zenReserve)
-  const pickedLarge = cappedLarge.slice(0, Math.min(LARGE_RESERVE, remaining))
-  const pickedSmall = cappedSmall.slice(0, Math.max(0, remaining - pickedLarge.length))
-
-  if (pickedLarge.length + pickedSmall.length < remaining) {
-    const need = remaining - pickedLarge.length - pickedSmall.length
-    pickedLarge.push(...cappedLarge.slice(pickedLarge.length, pickedLarge.length + need))
-  }
-  if (pickedLarge.length + pickedSmall.length < remaining) {
-    const need = remaining - pickedLarge.length - pickedSmall.length
-    pickedSmall.push(...cappedSmall.slice(pickedSmall.length, pickedSmall.length + need))
-  }
-
-  const pickedZen = zen.slice(0, zenReserve)
-
+  const zen = merge((row) => providerOf(row.model) === "opencode")
+  const t2 = useGoStructure
+    ? merge((row) => {
+        const p = providerOf(row.model)
+        return p !== "opencode-go" && p !== "opencode"
+      })
+    : merge((row) => providerOf(row.model) !== "opencode")
+  const zenCap = Math.max(0, Math.min(ZEN_MAX_SLOTS, maxZen))
   const warnings = []
   if (scarce) {
     warnings.push(
@@ -676,81 +747,136 @@ export function selectPool({
     warnings.push(`excluded ${excluded.size} observed hard-failure model(s): ${[...excluded].join(", ")}`)
   }
 
-  // Pool-level retention: a current member stays unless this run proved it
-  // hard-dead. A healthy-but-unselected model (caps, score floors) is NOT
-  // retained — the caps decided that. A transiently failed, unscanned, or
-  // budget-cut model is retained and benched in place by the writer; only a
-  // catalogue removal on a cleanly scanned provider vacates the slot. Head
-  // and tail are never vacated by a failed or partial scan.
+  // Primary composition: fresh healthy picks always win first — go head,
+  // provider-diverse T2 middle, opencode tail. Retained current members only fill
+  // left-over seats after fresh picks; they never exceed tier caps or poolSize.
+  // A transiently failed, unscanned, or budget-cut model is retained and benched
+  // in place by the writer; a cleanly scanned catalogue removal vacates the slot.
   const rowByModel = new Map(rows.map((row) => [row.model, row]))
   const cleanlyScanned = (model) => {
     const provider = providerOf(model)
     return scannedProviders.has(provider) && !truncatedProviders.has(provider) && !erroredProviders.has(provider)
   }
-  const placedModels = new Set([...go, ...cappedSmall, ...cappedLarge, ...pickedZen].map((row) => row.model))
-  // What actually fills the pool, as opposed to every capped candidate. A failed
-  // middle slot may be kept only while this leaves spare capacity; otherwise a
-  // healthy candidate should take the seat. Structural head/tail slots are kept.
-  const pickedModels = new Set([...go, ...pickedSmall, ...pickedLarge, ...pickedZen].map((row) => row.model))
-  let retentionBudget = Math.max(0, poolSize - pickedModels.size)
-  const isStructural = (model) => useGoStructure && (providerOf(model) === "opencode-go" || providerOf(model) === "opencode")
-  const shouldRetain = (model) => {
-    if (!model.includes("/") || placedModels.has(model)) return false
+  const retainEligible = (slot) => {
+    const model = String(slot?.model ?? "")
+    if (!model.includes("/")) return false
     if (excluded.has(model)) return false
     // A below-floor learned TPM is a runtime fact: the model cannot serve a pooled
     // request, so retaining it writes a seat the router immediately drops.
     if (!learnedOk(model)) return false
     const row = rowByModel.get(model)
-    // Retain a failed member only while its consecutive-failure streak is short.
-    // Past the cap the slot has proved it cannot serve; leaving it in the pool
-    // just benches a seat every refresh and hands work to it between refreshes.
     if (row) {
       if (row.ok !== false || isHardDeadRow(row) || Number(row.failStreak ?? 0) >= MAX_TRANSIENT_STREAK) return false
-      if (isStructural(model)) return true
-      if (retentionBudget <= 0) return false
-      retentionBudget--
       return true
     }
     return !cleanlyScanned(model)
   }
-  const retainedHead = []
-  const retainedMiddle = []
-  let retainedTail = null
-  for (const slot of Array.isArray(currentSlots) ? currentSlots : []) {
-    if (slot?.lastResort || slot?.standby) continue
-    const model = String(slot?.model ?? "")
-    if (!shouldRetain(model)) continue
-    const weight = Number(slot?.weight)
-    if (useGoStructure && providerOf(model) === "opencode-go") {
-      retainedHead.push({ model, weight: 4, context: slot?.context ?? null, retained: true })
-    } else if (useGoStructure && providerOf(model) === "opencode") {
-      if (!retainedTail) retainedTail = { model, weight: 2, bucket: "opencode", context: slot?.context ?? null, retained: true }
-    } else {
-      retainedMiddle.push({
-        model,
-        weight: Number.isFinite(weight) && weight > 0 ? weight : 2,
-        ...(slot?.bucket ? { bucket: slot.bucket } : {}),
-        context: slot?.context ?? null,
-        retained: true,
-      })
+
+  // Head: fresh go rows first, then retained go rows for any unfilled head seat.
+  const head = []
+  const headSeen = new Set()
+  const headCandidates = []
+  if (useGoStructure) {
+    for (const row of goAll.slice(0, GO_MAX_SLOTS)) {
+      headCandidates.push({ model: row.model, context: row.context ?? null, score: row.score })
+    }
+    for (const slot of freeCurrentSlots) {
+      if (providerOf(slot?.model) !== "opencode-go") continue
+      if (!retainEligible(slot)) continue
+      headCandidates.push({ model: slot.model, context: slot.context ?? null, retained: true })
     }
   }
+  for (const entry of headCandidates) {
+    if (head.length >= GO_MAX_SLOTS) break
+    if (headSeen.has(entry.model)) continue
+    headSeen.add(entry.model)
+    head.push({
+      model: entry.model,
+      weight: GO_SLOT_WEIGHTS[head.length] ?? GO_SLOT_WEIGHTS[GO_SLOT_WEIGHTS.length - 1],
+      context: entry.context ?? null,
+      ...(entry.retained ? { retained: true } : {}),
+    })
+  }
 
-  const toSmall = (row) => ({ model: row.model, weight: 2, context: row.context ?? null })
-  const toLarge = (row) => ({ model: row.model, weight: 1, context: row.context ?? null })
-  const middle = [...pickedSmall.map(toSmall), ...pickedLarge.map(toLarge)]
-  for (const entry of retainedMiddle) {
-    if (!middle.some((existing) => existing.model === entry.model)) middle.push(entry)
+  // Tail: fresh opencode rows first, then retained opencode rows for unfilled tail seats.
+  // The tail budget shrinks when a tiny explicit poolSize leaves no room beyond the head.
+  const tailCap = Math.max(0, Math.min(zenCap, poolSize - head.length))
+  const tail = []
+  const tailSeen = new Set()
+  const tailCandidates = []
+  for (const row of zen.slice(0, tailCap)) {
+    tailCandidates.push({ model: row.model, context: row.context ?? null, score: row.score })
   }
-  if (retainedTail && !pickedZen.some((row) => providerOf(row.model) === "opencode")) {
-    middle.push({ ...retainedTail })
-    retainedTail = { ...retainedTail, placed: true }
+  for (const slot of freeCurrentSlots) {
+    if (providerOf(slot?.model) !== "opencode") continue
+    if (!retainEligible(slot)) continue
+    tailCandidates.push({ model: slot.model, context: slot.context ?? null, retained: true })
   }
-  const head = [
-    ...retainedHead,
-    ...go.filter((row) => !retainedHead.some((entry) => entry.model === row.model)).map((row) => ({ model: row.model, weight: 4, context: row.context ?? null })),
-  ]
-  const tail = pickedZen.map((row) => ({ model: row.model, weight: 2, bucket: "opencode", context: row.context ?? null }))
+  for (const entry of tailCandidates) {
+    if (tail.length >= tailCap) break
+    if (tailSeen.has(entry.model)) continue
+    tailSeen.add(entry.model)
+    tail.push({
+      model: entry.model,
+      weight: ZEN_SLOT_WEIGHT,
+      bucket: ZEN_BUCKET,
+      context: entry.context ?? null,
+      ...(entry.retained ? { retained: true } : {}),
+    })
+  }
+
+  // Middle: fresh round-robin picks first, then retained T2 rows for any empty
+  // middle seat. Per-model providers may use two slots (w2/w1); shared providers
+  // and unknown providers use one slot at w1 or w2 max.
+  const middleBudget = Math.max(0, poolSize - head.length - tail.length)
+  const pickedT2 = pickT2(t2, middleBudget)
+  const middle = []
+  const middleSeen = new Set()
+  const countByProvider = new Map()
+  for (const row of pickedT2) {
+    if (middle.length >= middleBudget) break
+    const provider = providerOf(row.model)
+    const seen = countByProvider.get(provider) ?? 0
+    if (seen >= maxSlotsForProvider(provider)) continue
+    const weight = seen === 0 ? t2WeightFor(row) : 1
+    const bucket = bucketToWriteFor(row.model)
+    middle.push({
+      model: row.model,
+      weight,
+      ...(bucket ? { bucket } : {}),
+      context: row.context ?? null,
+      ...(Number.isFinite(Number(row.score)) ? { score: Number(row.score) } : {}),
+    })
+    middleSeen.add(row.model)
+    countByProvider.set(provider, seen + 1)
+  }
+  for (const slot of freeCurrentSlots) {
+    if (middle.length >= middleBudget) break
+    const model = String(slot?.model ?? "")
+    const provider = providerOf(model)
+    if (provider === "opencode") continue
+    if (useGoStructure && provider === "opencode-go") continue
+    if (!retainEligible(slot)) continue
+    if (middleSeen.has(model)) continue
+    const cap = maxSlotsForProvider(provider)
+    const seen = countByProvider.get(provider) ?? 0
+    if (seen >= cap) continue
+    const raw = Number(slot?.weight)
+    let weight = Number.isFinite(raw) && raw > 0 ? Math.min(2, Math.max(1, Math.round(raw))) : 1
+    if (seen >= 1) weight = 1
+    const bucket = bucketToWriteFor(model)
+    middle.push({
+      model,
+      weight,
+      ...(bucket ? { bucket } : {}),
+      context: slot?.context ?? null,
+      retained: true,
+      ...(Number.isFinite(Number(slot?.score)) ? { score: Number(slot.score) } : {}),
+    })
+    middleSeen.add(model)
+    countByProvider.set(provider, seen + 1)
+  }
+
   let selection = [...head, ...middle, ...tail]
   // The report carries each slot's ceiling as a fact: a configured ceiling from
   // the current pool survives regeneration, and a slot with none stays weight-only.
@@ -780,14 +906,14 @@ export function selectPool({
     seenUpstream.set(upstream, provider)
     return true
   })
-  // Fit the contract size without ever vacating head or tail: trim the middle
-  // from the back (lowest score first), skipping retained slots. If even that
-  // cannot fit, the head wins and a warning says so.
+  // Fit the contract size without ever vacating head or tail: trim T2 from the
+  // back (including retained T2 if necessary). If even that cannot fit, the head
+  // wins and a warning says so.
   while (selection.length > poolSize) {
     let index = -1
     for (let i = selection.length - 1; i >= 0; i--) {
       const entry = selection[i]
-      if (!entry.retained && providerOf(entry.model) !== "opencode-go" && providerOf(entry.model) !== "opencode") {
+      if (providerOf(entry.model) !== "opencode-go" && providerOf(entry.model) !== "opencode") {
         index = i
         break
       }

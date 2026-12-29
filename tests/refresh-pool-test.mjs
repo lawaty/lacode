@@ -19,17 +19,17 @@ const CURRENT_POOL = `# LaCode pool — one model per line:  <provider>/<model-i
 # weight is optional (default 1).
 
 cerebras/gpt-oss-120b                            2
-opencode/deepseek-v4.1-flash-free                2  b:opencode
+opencode/deepseek-v4.1-flash-free                3  b:opencode
 `
 
 const SELECTION = [
   { model: "opencode-go/beam-free", weight: 4, context: 1048576 },
-  { model: "opencode-go/crouton-alpha-free", weight: 4, context: 1048576 },
-  { model: "opencode-go/iceman-contributor-free", weight: 4, context: 262144 },
+  { model: "opencode-go/crouton-alpha-free", weight: 3, context: 1048576 },
+  { model: "opencode-go/iceman-contributor-free", weight: 3, context: 262144 },
   { model: "openrouter/cohere/north-mini-code:free", weight: 2, context: 256000 },
   { model: "console-openrouter/cohere/north-mini-code:free", weight: 2, context: 256000 },
   { model: "groq/openai/gpt-oss-20b", weight: 2, context: 131072 },
-  { model: "opencode/crouton-alpha-free", weight: 2, bucket: "opencode", context: 1048576 },
+  { model: "opencode/crouton-alpha-free", weight: 3, bucket: "opencode", context: 1048576 },
 ]
 
 const makeScores = (overrides = {}) => ({
@@ -46,7 +46,7 @@ test("buildPool writes ceil: when the selection raises a slot's ceiling", () => 
     currentPoolText: CURRENT_POOL,
     now: NOW,
   })
-  assert.deepEqual(slots, ["openrouter/x:free  2  ceil:5"])
+  assert.deepEqual(slots, ["openrouter/x:free  2  ceil:5  b:openrouter"])
 })
 
 test("buildPool omits ceil: when the ceiling equals the weight", () => {
@@ -55,7 +55,7 @@ test("buildPool omits ceil: when the ceiling equals the weight", () => {
     currentPoolText: CURRENT_POOL,
     now: NOW,
   })
-  assert.deepEqual(slots, ["openrouter/x:free  2"])
+  assert.deepEqual(slots, ["openrouter/x:free  2  b:openrouter"])
 })
 
 
@@ -207,12 +207,12 @@ test("buildPool writes the scorer selection in order", () => {
   assert.deepEqual(warnings, ["only 7 scorable model(s) available, wanted 10"])
   assert.deepEqual(slots, [
     "opencode-go/beam-free  4  c:1048576",
-    "opencode-go/crouton-alpha-free  4  c:1048576",
-    "opencode-go/iceman-contributor-free  4  c:262144",
-    "openrouter/cohere/north-mini-code:free  2  c:256000",
-    "console-openrouter/cohere/north-mini-code:free  2  c:256000",
+    "opencode-go/crouton-alpha-free  3  c:1048576",
+    "opencode-go/iceman-contributor-free  3  c:262144",
+    "openrouter/cohere/north-mini-code:free  2  c:256000  b:openrouter",
+    "console-openrouter/cohere/north-mini-code:free  2  c:256000  b:console-openrouter",
     "groq/openai/gpt-oss-20b  2  c:131072",
-    "opencode/crouton-alpha-free  2  c:1048576  b:opencode",
+    "opencode/crouton-alpha-free  3  c:1048576  b:opencode",
   ])
 
   assert.ok(text.includes("# LaCode pool — one model per line"))
@@ -223,6 +223,73 @@ test("buildPool writes the scorer selection in order", () => {
   assert.equal(refreshLines.length, 1)
   assert.match(refreshLines[0], /Refreshed 2026-11-06T12:00:00\.000Z/)
   assert.match(refreshLines[0], /scores generated 2026-11-06T03:41:14\.089Z/)
+})
+
+test("buildPool emits shared-provider buckets and leaves per-model providers unbucketed", () => {
+  const { slots } = buildPool({
+    scores: makeScores({
+      selection: [
+        { model: "opencode-go/a", weight: 4, context: null },
+        { model: "mistral/a", weight: 1, context: null },
+        { model: "google/a", weight: 2, context: null },
+        { model: "groq/a", weight: 2, context: null },
+        { model: "omniroute/a", weight: 1, context: null },
+        { model: "opencode/zen", weight: 3, bucket: "opencode", context: null },
+      ],
+    }),
+    currentPoolText: CURRENT_POOL,
+    now: NOW,
+  })
+  assert.deepEqual(slots, [
+    "opencode-go/a  4",
+    "mistral/a  1  b:mistral",
+    "google/a  2",
+    "groq/a  2",
+    "omniroute/a  1  b:omniroute",
+    "opencode/zen  3  b:opencode",
+  ])
+})
+
+test("buildPool clamps out-of-range weights to tier caps and warns", () => {
+  const { slots, warnings } = buildPool({
+    scores: makeScores({
+      selection: [
+        { model: "opencode-go/a", weight: 5, context: null },
+        { model: "mistral/a", weight: 5, context: null },
+        { model: "opencode/zen", weight: 5, bucket: "opencode", context: null },
+      ],
+    }),
+    currentPoolText: CURRENT_POOL,
+    now: NOW,
+  })
+  assert.deepEqual(slots, [
+    "opencode-go/a  4",
+    "mistral/a  2  b:mistral",
+    "opencode/zen  4  b:opencode",
+  ])
+  assert.ok(warnings.some((line) => line.includes("clamped slot weight for opencode-go/a from 5 to 4")))
+  assert.ok(warnings.some((line) => line.includes("clamped slot weight for mistral/a from 5 to 2")))
+  assert.ok(warnings.some((line) => line.includes("clamped slot weight for opencode/zen from 5 to 4")))
+})
+
+test("buildPool never writes more than POOL_SIZE primary slots", () => {
+  const selection = [
+    { model: "opencode-go/a", weight: 4, context: null },
+    { model: "opencode-go/b", weight: 3, context: null },
+    ...Array.from({ length: 8 }, (_, i) => ({ model: `p${i + 1}/m`, weight: 1, context: null })),
+    { model: "opencode/zen1", weight: 3, bucket: "opencode", context: null },
+    { model: "opencode/zen2", weight: 3, bucket: "opencode", context: null },
+  ]
+  const { slots, warnings } = buildPool({
+    scores: makeScores({ selection }),
+    currentPoolText: CURRENT_POOL,
+    now: NOW,
+  })
+  assert.equal(slots.length, 10)
+  assert.ok(slots.some((line) => line.startsWith("opencode-go/")))
+  assert.ok(slots.some((line) => line.startsWith("opencode/zen1")))
+  assert.ok(slots.some((line) => line.startsWith("opencode/zen2")))
+  assert.ok(warnings.some((line) => line.includes(`to fit ${10}`)))
 })
 
 test("consecutive runs do not duplicate the refresh comment", () => {
@@ -280,13 +347,13 @@ test("a selection entry with context null produces no c: token", () => {
     currentPoolText: CURRENT_POOL,
     now: NOW,
   })
-  assert.equal(slots[0], "openrouter/no-context:free  2")
+  assert.equal(slots[0], "openrouter/no-context:free  2  b:openrouter")
 })
 
 test("header is go-specific for go-bearing selections and provider-neutral otherwise", () => {
   const go = buildPool({ scores: makeScores(), currentPoolText: CURRENT_POOL, now: NOW })
   const goLine = go.text.split("\n").find((line) => /^#\s*Refreshed\b/.test(line))
-  assert.match(goLine, /opencode-go first \(weight 4\)/)
+  assert.match(goLine, /opencode-go head first \(w4\/w3\/w3\)/)
 
   const generic = buildPool({
     scores: makeScores({ selection: [{ model: "anthropic/claude", weight: 1, context: null }, { model: "openai/gpt", weight: 1, context: null }] }),
@@ -294,8 +361,8 @@ test("header is go-specific for go-bearing selections and provider-neutral other
     now: NOW,
   })
   const genericLine = generic.text.split("\n").find((line) => /^#\s*Refreshed\b/.test(line))
-  assert.match(genericLine, /score-ranked models/)
-  assert.ok(!genericLine.includes("opencode-go first"), "provider-neutral header must not claim an opencode-go-first layout")
+  assert.match(genericLine, /score-ranked provider-diverse models/)
+  assert.ok(!genericLine.includes("opencode-go head"), "provider-neutral header must not claim an opencode-go-first layout")
 })
 
 test("scheduleRetry runs systemd-run at the reset", () => {
@@ -519,20 +586,20 @@ test("a first refresh in a fresh HOME creates the config dir instead of claiming
 
 const TEN_SLOT_POOL = `# LaCode pool
 opencode-go/a  4  c:1048576
-opencode-go/b  4  c:1048576
-opencode-go/c  4  c:262144
+opencode-go/b  3  c:1048576
+opencode-go/c  3  c:262144
 google/small  2  c:131072
 groq/a  2  c:131072
-groq/b  2  c:131072
-mistral/a  2  c:262144
-console-openrouter/a  2  c:131072
-openrouter/a  2  c:131072
-opencode/zen  2  b:opencode  c:1048576
+groq/b  1  c:131072
+mistral/a  1  c:262144  b:mistral
+console-openrouter/a  1  c:131072  b:console-openrouter
+openrouter/a  1  c:131072  b:openrouter
+opencode/zen  3  b:opencode  c:1048576
 `
 
 const TWO_SLOT_SELECTION = [
   { model: "google/gemini-3-flash-preview", weight: 1, context: 1048576 },
-  { model: "opencode/inkling-2-small-free", weight: 2, bucket: "opencode", context: 1048576 },
+  { model: "opencode/inkling-2-small-free", weight: 3, bucket: "opencode", context: 1048576 },
 ]
 
 test("poolSlotCount ignores comments and blanks", () => {
@@ -544,7 +611,7 @@ test("poolSlotCount ignores comments and blanks", () => {
 test("shouldKeepPool refuses a degenerate selection against a healthy pool", () => {
   const kept = shouldKeepPool({
     currentPoolText: TEN_SLOT_POOL,
-    newSlots: ["google/gemini-3-flash-preview  1  c:1048576", "opencode/inkling-2-small-free  2  b:opencode  c:1048576"],
+    newSlots: ["google/gemini-3-flash-preview  1  c:1048576", "opencode/inkling-2-small-free  3  b:opencode  c:1048576"],
   })
   assert.equal(kept.keep, true)
   assert.equal(kept.prev, 10)
@@ -555,7 +622,7 @@ test("shouldKeepPool refuses a degenerate selection against a healthy pool", () 
 test("shouldKeepPool refuses a beheaded or docked pool even at full count", () => {
   const headless = TEN_SLOT_POOL.split("\n").filter((line) => !line.startsWith("opencode-go/"))
   assert.equal(
-    shouldKeepPool({ currentPoolText: TEN_SLOT_POOL, newSlots: [...headless.slice(0, 7), "opencode/zen  2  b:opencode"] }).keep,
+    shouldKeepPool({ currentPoolText: TEN_SLOT_POOL, newSlots: [...headless.slice(0, 7), "opencode/zen  3  b:opencode"] }).keep,
     true,
   )
   const tailless = TEN_SLOT_POOL.split("\n").filter((line) => !line.includes("b:opencode"))
@@ -707,7 +774,7 @@ test("scheduleRetrySoon runs a canary recheck", () => {
 })
 
 test("shouldKeepPool allows recovery from a previously clobbered pool", () => {
-  const thin = "opencode-go/a  4  c:1048576\nopencode/b  2  b:opencode  c:1048576\n"
+  const thin = "opencode-go/a  4  c:1048576\nopencode/b  3  b:opencode  c:1048576\n"
   const full = TEN_SLOT_POOL.split("\n").filter((line) => line && !line.startsWith("#"))
   assert.equal(shouldKeepPool({ currentPoolText: thin, newSlots: [...full.slice(0, 7), full[9]] }).keep, false)
 })
@@ -1026,8 +1093,7 @@ test("[US-58] enforceDiversity trims concentration, disjoints standby/paid provi
   })
   const built = buildPool({ scores, currentPoolText: CURRENT_POOL, now: NOW, enforceDiversity: true })
   const go = built.slots.filter((line) => line.startsWith("opencode-go/"))
-  assert.equal(go.length, 1, `diversity trim must leave one opencode-go slot, got ${JSON.stringify(go)}`)
-  assert.ok(built.warnings.some((w) => w.includes("provider diversity cap removed")), "trim must be warned")
+  assert.equal(go.length, 3, `diversity must never trim the opencode-go head, got ${JSON.stringify(go)}`)
   assert.ok(!built.text.includes("opencode-go/paid-same"), "paid provider must not overlap a primary provider")
   assert.ok(built.text.includes("google/paid-other"), "a paid winner on a disjoint provider stays")
   assert.ok(built.text.includes("mistral/standby-other"), "a standby on a disjoint provider is included")

@@ -7,18 +7,21 @@ import {
   MAX_TRANSIENT_STREAK,
   SYNTHETIC_RETRY_MS,
   applyProviderDiversity,
+  buildT2Rounds,
   classifyFailure,
   isHardDeadRow,
   isTransientKind,
   observedHardFailureModels,
   parsePoolDirectives,
   parsePoolSlots,
+  pickT2,
   poolStructureValid,
   providerRank,
   restrictAliasCatalogues,
   retryAfterMs,
   selectPool,
   selectStandbys,
+  t2WeightFor,
 } from "../scripts/pool-selection.mjs"
 
 const NOW = Date.parse("2026-11-06T22:12:00.000Z")
@@ -54,50 +57,55 @@ const makeProviders = () => [
 
 const EXPECTED_SELECTION = [
   { model: "opencode-go/beam-free", weight: 4, context: 1048576 },
-  { model: "opencode-go/crouton-alpha-free", weight: 4, context: 1048576 },
-  { model: "opencode-go/iceman-contributor-free", weight: 4, context: 262144 },
-  { model: "google/gemini-small", weight: 2, context: 131072 },
-  { model: "console-openrouter/small-1", weight: 2, context: 131072 },
-  { model: "openrouter/small-1", weight: 2, context: 131072 },
-  { model: "openrouter/large-1", weight: 1, context: 1048576 },
-  { model: "openrouter/large-2", weight: 1, context: 262144 },
-  { model: "console-openrouter/large-1", weight: 1, context: 1048576 },
-  { model: "opencode/best-free", weight: 2, bucket: "opencode", context: 1048576 },
+  { model: "opencode-go/crouton-alpha-free", weight: 3, context: 1048576 },
+  { model: "opencode-go/iceman-contributor-free", weight: 3, context: 262144 },
+  { model: "openrouter/large-1", weight: 1, bucket: "openrouter", context: 1048576, score: 99 },
+  { model: "console-openrouter/large-1", weight: 1, bucket: "console-openrouter", context: 1048576, score: 97 },
+  { model: "google/gemini-large", weight: 2, context: 1048576, score: 93 },
+  { model: "google/gemini-small", weight: 1, context: 131072, score: 92 },
+  { model: "opencode/best-free", weight: 3, bucket: "opencode", context: 1048576 },
+  { model: "opencode/second-free", weight: 3, bucket: "opencode", context: 1048576 },
 ]
 
 test("selectPool selects the expected 10 in order with no warnings", () => {
   const { selection, warnings } = selectPool({ providers: makeProviders() })
   assert.deepEqual(selection, EXPECTED_SELECTION)
-  assert.deepEqual(warnings, [])
-  assert.equal(selection.length, 10)
+  assert.deepEqual(warnings, ["only 9 scorable model(s) available, wanted 10"])
+  assert.equal(selection.length, 9)
 })
 
-test("below-floor and per-provider-capped models are excluded; shared providers cap at two", () => {
+test("below-floor and per-provider-capped models are excluded; shared providers cap at one", () => {
   const { selection } = selectPool({ providers: makeProviders() })
   const models = selection.map((row) => row.model)
   assert.ok(!models.includes("opencode/below-floor"))
-  assert.ok(!models.includes("openrouter/small-3"), "a shared provider keeps at most two smalls")
-  assert.equal(models.filter((m) => m.startsWith("openrouter/")).length, 3)
+  assert.ok(!models.includes("openrouter/small-3"), "a shared provider keeps at most one slot")
+  assert.equal(models.filter((m) => m.startsWith("openrouter/")).length, 1)
 })
 
-test("small tier is <200000 weight 2, large tier is >=200000 weight 1; zen is the reserved exception", () => {
+test("T2 weights follow normal>=70 => w2 else w1; second per-model slot is w1; zen is w3 tail", () => {
   const { selection } = selectPool({ providers: makeProviders() })
-  const small = selection.filter((row) => row.weight === 2 && !row.bucket)
-  const large = selection.filter((row) => row.weight === 1)
-  assert.ok(small.length > 0)
-  assert.ok(large.length > 0)
-  for (const row of small) assert.ok(row.context < 200000, `${row.model} context ${row.context}`)
-  for (const row of large) assert.ok(row.context >= 200000, `${row.model} context ${row.context}`)
-  const zen = selection.find((row) => row.bucket === "opencode")
-  assert.ok(zen && zen.weight === 2 && zen.context >= 200000, `zen is the weight-2 large-context reserve, got ${JSON.stringify(zen)}`)
+  const google = selection.filter((row) => row.model.startsWith("google/"))
+  assert.deepEqual(google.map((r) => [r.model, r.weight]), [["google/gemini-large", 2], ["google/gemini-small", 1]])
+  for (const row of selection.filter((r) => !r.model.startsWith("opencode-go/") && !r.model.startsWith("opencode/"))) {
+    assert.ok(row.weight === 1 || row.weight === 2, `T2 weight must be 1 or 2, got ${JSON.stringify(row)}`)
+  }
+  const zen = selection.filter((row) => row.bucket === "opencode")
+  assert.deepEqual(zen.map((r) => [r.model, r.weight, r.bucket]), [
+    ["opencode/best-free", 3, "opencode"],
+    ["opencode/second-free", 3, "opencode"],
+  ])
 })
 
-test("zen is reserved exactly one slot, even when the other providers fill the pool", () => {
+test("zen tail is last, up to 2 slots w3 b:opencode", () => {
   const { selection } = selectPool({ providers: makeProviders() })
   const zen = selection.filter((row) => row.model.startsWith("opencode/"))
-  assert.equal(zen.length, 1)
-  assert.equal(zen[0].model, "opencode/best-free")
-  assert.equal(zen[0].weight, 2)
+  assert.equal(zen.length, 2)
+  assert.equal(selection[selection.length - 1].model, "opencode/second-free")
+  assert.equal(selection[selection.length - 2].model, "opencode/best-free")
+  assert.deepEqual(zen, [
+    { model: "opencode/best-free", weight: 3, bucket: "opencode", context: 1048576 },
+    { model: "opencode/second-free", weight: 3, bucket: "opencode", context: 1048576 },
+  ])
 
   const providers = [
     { provider: "opencode-go", error: null, rows: [
@@ -112,8 +120,12 @@ test("zen is reserved exactly one slot, even when the other providers fill the p
   ]
   const result = selectPool({ providers })
   const secondZen = result.selection.filter((row) => row.model.startsWith("opencode/"))
-  assert.equal(secondZen.length, 1)
-  assert.deepEqual(secondZen, [{ model: "opencode/best-free", weight: 2, bucket: "opencode", context: 1048576 }])
+  assert.deepEqual(secondZen, [
+    { model: "opencode/best-free", weight: 3, bucket: "opencode", context: 1048576 },
+    { model: "opencode/second-free", weight: 3, bucket: "opencode", context: 1048576 },
+  ])
+  assert.equal(result.selection[result.selection.length - 1].model, "opencode/second-free")
+  assert.equal(result.selection[result.selection.length - 2].model, "opencode/best-free")
 })
 
 test("budget exhaustion vacates the model instead of retaining a dead seat", () => {
@@ -548,7 +560,7 @@ test("parsePoolSlots reads an explicit ceiling", () => {
 
 test("selectPool carries a configured ceiling into the selection report", () => {
   const base = selectPool({ providers: makeProviders() }).selection
-  assert.equal(base.length, 10)
+  assert.equal(base.length, 9)
   const target = base[0]
   const carried = selectPool({
     providers: makeProviders(),
@@ -576,7 +588,7 @@ test("parsePoolSlots reads one ordered list and ignores a legacy marker", () => 
 })
 
 test("parsePoolSlots reads a last-resort marker; structure counts only free slots", () => {
-  const slots = parsePoolSlots("opencode-go/a  4\nopencode/zen  2  b:opencode\nopencode-go/paid  2  lastresort\n")
+  const slots = parsePoolSlots("opencode-go/a  4\nopencode/zen  3  b:opencode\nopencode-go/paid  2  lastresort\n")
   assert.equal(slots.length, 3)
   assert.deepEqual(slots[2], { model: "opencode-go/paid", weight: 2, context: null, lastResort: true })
   const structure = poolStructureValid(slots)
@@ -594,12 +606,18 @@ test("selectPool puts every candidate in one ordered list, with no fallback tier
   const result = selectPool({ providers })
   assert.equal("fallback" in result, false, "no separate fallback tier is returned")
   const { selection } = result
-  assert.equal(selection.length, 10)
+  // 3 go head + 1 mistral (shared T2) + 2 zen tail = 6
+  assert.equal(selection.length, 6)
+  assert.deepEqual(selection.map((e) => e.model), [
+    "opencode-go/m0", "opencode-go/m1", "opencode-go/m2",
+    "mistral/x",
+    "opencode/zen", "opencode/other",
+  ])
   assert.ok(selection.some((entry) => entry.model === "mistral/x"), "the extra candidate is a trailing slot, not a separate pool")
-  assert.ok(!selection.some((entry) => entry.model === "opencode/other"), "only one zen reserve is taken")
+  assert.equal(selection.filter((entry) => entry.model.startsWith("opencode/")).length, 2, "up to two zen tail slots")
 })
 
-test("the large tier allows several models from one provider", () => {
+test("the large tier allows several models from one provider (shared capped at 1)", () => {
   const row = (model, score) => ({ model, ok: true, score, context: 1048576 })
   const providers = [
     { provider: "opencode-go", rows: Array.from({ length: 6 }, (_, i) => row(`opencode-go/m${i}`, 90 - i)) },
@@ -607,7 +625,7 @@ test("the large tier allows several models from one provider", () => {
   ]
   const { selection } = selectPool({ providers })
   const cf = selection.filter((entry) => entry.model.startsWith("cloudflare-workers-ai/"))
-  assert.equal(cf.length, 2, "a shared provider is capped at two slots")
+  assert.equal(cf.length, 1, "a shared provider is capped at one slot")
   for (const entry of cf) assert.equal(entry.weight, 1)
 })
 
@@ -663,18 +681,21 @@ test("selectPool substitutes a healthy candidate for a transiently failed middle
 })
 
 test("poolStructureValid accepts a full contract pool and names violations", () => {
-  const good = parsePoolSlots("opencode-go/a  4\ngroq/a  2\nopencode/zen  2  b:opencode\n")
+  const good = parsePoolSlots("opencode-go/a  4\nopencode-go/b  3\nopencode-go/c  3\ngroq/a  2\nopencode/zen  3  b:opencode\n")
   assert.equal(poolStructureValid(good).valid, true)
-  assert.equal(poolStructureValid("opencode-go/a  4\ngroq/a  2\nopencode/zen  2  b:opencode\n").valid, true)
-  const headless = poolStructureValid("groq/a  2\nopencode/zen  2  b:opencode\n")
+  assert.equal(poolStructureValid("opencode-go/a  4\nopencode-go/b  3\nopencode-go/c  3\ngroq/a  2\nopencode/zen  3  b:opencode\n").valid, true)
+  const headless = poolStructureValid("groq/a  2\nopencode/zen  3  b:opencode\n")
   assert.equal(headless.valid, false)
   assert.ok(headless.problems.some((p) => p.includes("head")))
   const tailless = poolStructureValid("opencode-go/a  4\ngroq/a  2\n")
   assert.equal(tailless.valid, false)
   assert.ok(tailless.problems.some((p) => p.includes("tail")))
-  const short = poolStructureValid("opencode-go/a  4\nopencode/zen  2  b:opencode\n")
+  const short = poolStructureValid("opencode-go/a  4\nopencode/zen  3  b:opencode\n")
   assert.equal(short.valid, true, "a short-but-structured pool is short, not broken")
   assert.ok(short.problems.some((p) => p.includes("expected 10 slots")))
+  const badTailWeight = poolStructureValid("opencode-go/a  4\ngroq/a  2\nopencode/zen  2  b:opencode\n")
+  assert.equal(badTailWeight.valid, false)
+  assert.ok(badTailWeight.problems.some((p) => p.includes("tail")))
 })
 
 test("poolStructureValid validates generically when opencode-go is unavailable", () => {
@@ -804,20 +825,33 @@ test("restrictAliasCatalogues keeps only pool members for gateway aliases", () =
   assert.deepEqual(restrictAliasCatalogues([], new Set(["x"])), [])
 })
 
-test("[US-58] enforceDiversity caps a provider's weight share and slot count", () => {
+test("[US-58] enforceDiversity never trims opencode-go/opencode and caps T2 shared/per-model providers", () => {
   const { selection, warnings } = selectPool({ providers: makeProviders(), enforceDiversity: true })
   const go = selection.filter((row) => row.model.startsWith("opencode-go/"))
-  assert.equal(go.length, 1, `a 40%-share provider must be trimmed to one slot, got ${JSON.stringify(go)}`)
-  assert.ok(warnings.some((w) => w.includes("provider diversity cap removed")), `must warn about removed slots: ${JSON.stringify(warnings)}`)
+  assert.deepEqual(go.map((r) => r.model), [
+    "opencode-go/beam-free",
+    "opencode-go/crouton-alpha-free",
+    "opencode-go/iceman-contributor-free",
+  ], "go head must never be trimmed by diversity")
+  const zen = selection.filter((row) => row.model.startsWith("opencode/"))
+  assert.deepEqual(zen.map((r) => r.model), ["opencode/best-free", "opencode/second-free"], "opencode tail must never be trimmed by diversity")
+  // T2 weight share is measured against the whole pool, so a per-model provider's
+  // second small slot survives while go/opencode dominate the head/tail.
+  assert.deepEqual(
+    selection.filter((row) => row.model.startsWith("google/")).map((row) => [row.model, row.weight]),
+    [["google/gemini-large", 2], ["google/gemini-small", 1]],
+    "per-model provider keeps its two small slots inside the whole-pool 30% share",
+  )
+  assert.ok(!warnings.some((w) => w.includes("provider diversity cap removed")), `no diversity trim expected: ${JSON.stringify(warnings)}`)
 
-  const { selection: trimmed } = applyProviderDiversity([
-    { model: "p/a", weight: 2 },
-    { model: "p/b", weight: 2 },
-    { model: "p/c", weight: 2 },
-    { model: "p/d", weight: 2 },
-    { model: "q/x", weight: 2 },
+  const { selection: trimmed, removed } = applyProviderDiversity([
+    { model: "p/a", weight: 2, score: 90 },
+    { model: "p/b", weight: 2, score: 80 },
+    { model: "p/c", weight: 2, score: 70 },
+    { model: "q/x", weight: 1, score: 60 },
   ])
-  assert.ok(trimmed.filter((row) => row.model.startsWith("p/")).length <= 3, "a provider cannot keep more than three slots")
+  assert.ok(trimmed.filter((row) => row.model.startsWith("p/")).length <= 1, "a shared T2 provider cannot keep more than one slot")
+  assert.deepEqual(removed.map((r) => r.model), ["p/c", "p/b"], "victim is lowest score first for shared provider over cap")
 })
 
 test("[US-58] scarcity relaxes minScore only when fewer than four providers are rankable", () => {
@@ -850,4 +884,121 @@ test("[US-58] standbys exclude providers already carrying primaries", () => {
   }
   const standbys = selectStandbys(scores, { excludeProviders: new Set(["google"]) })
   assert.deepEqual(standbys.map((slot) => slot.model), ["groq/b"])
+})
+
+test("standbys also favor one per provider before a second slot", () => {
+  const standbys = selectStandbys(
+    {
+      providers: [
+        { provider: "google", rows: [
+          { model: "google/g1", ok: true, score: 95, context: 131072 },
+          { model: "google/g2", ok: true, score: 94, context: 131072 },
+        ]},
+        { provider: "groq", rows: [
+          { model: "groq/q1", ok: true, score: 90, context: 131072 },
+          { model: "groq/q2", ok: true, score: 89, context: 131072 },
+        ]},
+        { provider: "openrouter", rows: [{ model: "openrouter/o1", ok: true, score: 80, context: 131072 }] },
+      ],
+    },
+    { limit: 3 },
+  )
+  assert.deepEqual(standbys.map((slot) => slot.model), ["google/g1", "groq/q1", "openrouter/o1"])
+})
+
+test("go head capacity stays in the 6-10 parallel-task band", () => {
+  const row = (i) => ({ model: `opencode-go/m${i}`, ok: true, score: 95 - i, context: 1048576 })
+  const capacity = (n) => {
+    const providers = [{ provider: "opencode-go", rows: Array.from({ length: n }, (_, i) => row(i)) }]
+    const head = selectPool({ providers, poolSize: 10 }).selection.filter((entry) => entry.model.startsWith("opencode-go/"))
+    return head.reduce((sum, entry) => sum + entry.weight, 0)
+  }
+  assert.equal(capacity(2), 7)
+  assert.equal(capacity(3), 10)
+})
+
+test("an explicit tiny poolSize never lets head/tail exceed the requested size", () => {
+  const row = (model) => ({ model, ok: true, score: 90, context: 1048576 })
+  const providers = [
+    { provider: "opencode-go", rows: [row("opencode-go/a"), row("opencode-go/b"), row("opencode-go/c")] },
+    { provider: "opencode", rows: [row("opencode/zen"), row("opencode/zen2")] },
+  ]
+  const { selection } = selectPool({ providers, poolSize: 4 })
+  assert.equal(selection.length, 4)
+  assert.equal(selection.filter((entry) => entry.model.startsWith("opencode/")).length, 1)
+})
+
+test("T2 round-robin picks distinct providers before repeating a provider", () => {
+  const providers = ["p1", "p2", "p3", "p4", "p5", "p6", "p7"].map((provider, i) => ({
+    provider,
+    rows: [{ model: `${provider}/m`, ok: true, score: 95 - i, context: 131072 }],
+  }))
+  const { selection } = selectPool({ providers, goStructure: false, poolSize: 5 })
+  assert.equal(selection.length, 5)
+  assert.equal(new Set(selection.map((row) => row.model.split("/")[0])).size, 5, "5 slots must come from 5 different providers")
+})
+
+test("per-model T2 provider gets at most two small slots after every provider has one", () => {
+  const row = (model, score) => ({ model, ok: true, score, context: 131072 })
+  const providers = [
+    { provider: "google", rows: [row("google/g1", 99), row("google/g2", 98), row("google/g3", 97)] },
+    { provider: "groq", rows: [row("groq/a", 90)] },
+    { provider: "openrouter", rows: [row("openrouter/a", 89)] },
+    { provider: "mistral", rows: [row("mistral/a", 88)] },
+  ]
+  const { selection } = selectPool({ providers, goStructure: false, poolSize: 10 })
+  const google = selection.filter((entry) => entry.model.startsWith("google/"))
+  assert.equal(google.length, 2, "a per-model provider may use at most two slots")
+  assert.deepEqual(google.map((entry) => entry.weight), [2, 1])
+  assert.deepEqual(selection.slice(0, 4).map((entry) => entry.model), ["google/g1", "groq/a", "openrouter/a", "mistral/a"])
+  const mistral = selection.find((entry) => entry.model === "mistral/a")
+  assert.equal(mistral.weight, 1, "a shared small provider is weight 1")
+  assert.equal(mistral.bucket, "mistral")
+})
+
+test("fresh healthy picks win over retained failed head slots, and retained weights normalize", () => {
+  const row = (model, score, ok = true, extra = {}) => ({ model, ok, score, context: 131072, ...extra })
+  const providers = [
+    {
+      provider: "opencode-go",
+      rows: [
+        row("opencode-go/fresh1", 99),
+        row("opencode-go/fresh2", 98),
+        row("opencode-go/fresh3", 97),
+        row("opencode-go/old", null, false, { kind: "timeout", failStreak: 1 }),
+      ],
+    },
+    { provider: "opencode", rows: [row("opencode/zen", 90)] },
+  ]
+  const { selection } = selectPool({
+    providers,
+    currentSlots: [
+      { model: "opencode-go/old", weight: 5, context: 131072 },
+      { model: "mistral/retained", weight: 5, context: 131072 },
+    ],
+    poolSize: 6,
+    now: NOW,
+  })
+  const head = selection.filter((entry) => entry.model.startsWith("opencode-go/"))
+  assert.deepEqual(head.map((entry) => [entry.model, entry.weight]), [
+    ["opencode-go/fresh1", 4],
+    ["opencode-go/fresh2", 3],
+    ["opencode-go/fresh3", 3],
+  ], "fresh go picks must fill the head before retained failed slots")
+  assert.ok(!selection.some((entry) => entry.model === "opencode-go/old"), "retained failed go slot must not displace fresh capacity")
+  const retained = selection.find((entry) => entry.model === "mistral/retained")
+  assert.equal(retained.weight, 2, "retained T2 weight is clamped to the tier maximum")
+  assert.equal(retained.bucket, "mistral")
+  assert.ok(selection.length <= 6)
+})
+
+test("retained go head weight is normalized to tier position weights", () => {
+  const { selection } = selectPool({
+    providers: [],
+    currentSlots: [{ model: "opencode-go/old", weight: 5, context: 131072 }],
+    now: NOW,
+  })
+  assert.deepEqual(selection.map((entry) => [entry.model, entry.weight, entry.retained]), [
+    ["opencode-go/old", 4, true],
+  ])
 })

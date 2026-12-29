@@ -334,13 +334,19 @@ A legacy `# --- fallback ---` (or `[fallback]`) marker in `pool.txt`, or a
 `fallbackSlots` array in JSON, is still accepted: the marker is ignored and its
 entries are folded onto the tail of the same ordered list.
 
-The refresh caps a **shared provider** (Google, Groq, Cloudflare, openrouter, …)
-at two slots, because its free models spend one quota window; `opencode-go` is
-treated as per-model and is not capped. The refresh also keeps provider diversity
-bounded (no provider dominates the free weight or slot count), keeps standbys and
-the paid reserve on providers disjoint from the primary pool, relaxes the score
-floor when rankable providers are scarce, and expires `# exclude-provider: name
-until <date>` directives automatically.
+The primary pool is **opencode-go head → provider-diverse middle → opencode
+tail**. `opencode-go` fills up to 3 head slots at weights 4/3/3 (capacity 7-10)
+first. The middle picks the best model from each provider before giving any
+provider a second slot: shared-account providers (Mistral, Cloudflare, openrouter,
+unknown providers) are capped at **1 slot at w1/w2**, while per-model providers
+(Google, Groq) may use **2 slots at w2/w1**. `opencode` fills the final up-to-2
+slots at w3 with `b:opencode`. Shared/unknown T2 providers carry
+`b:<bucket>` so a quota death benches all of their slots together.
+`opencode-go` and `opencode` are exempt from the diversity trim; every other
+provider is capped by slot count and 30% weight share. Standbys and the paid
+reserve stay on providers disjoint from the primary pool, the score floor relaxes
+when rankable providers are scarce, and `# exclude-provider: name until <date>`
+directives expire automatically.
 
 Set `paidReserve: true` in the plugin options to enable the paid opencode-go last
 resort at **5¢ per paid slot per rolling hour** (two paid slots = 10¢/h); a number

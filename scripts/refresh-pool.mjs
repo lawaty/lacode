@@ -5,16 +5,15 @@
 // rewritten ~/.config/lacode/pool.txt. It never partially writes and never
 // writes on a fail-closed condition.
 //
-// Layout (exact, per spec):
-//   1. every opencode-go model with ok:true, a numeric score at or above the
-//      score floor and a context at or above the context floor, sorted by score
-//      descending, weight 4
-//   2. the best (10 - n) models from every provider other than opencode,
-//      sorted by score descending, weight 2
-//   3. exactly one opencode model as the reserved last slot, weight 2, with
-//      b:opencode, when a rankable opencode model exists
+// Layout:
+//   1. opencode-go head, up to 3 models, weights 4/3/3, sorted by score
+//   2. provider-diverse T2 middle: best model from each provider first, then a
+//      second slot only for per-model providers (shared max 1 slot); weights
+//      w2 only for normal quota class score >= 70 else w1, second slot always w1
+//   3. opencode free tail, up to 2 models, weight 3, with b:opencode, last
 //
-// Total = n + (others up to 10 - n - zen) + zen, where n = #1.
+// Total primary slots <= POOL_SIZE (10). Shared/unknown T2 providers carry a
+// b:<provider> token so one quota death benches all sibling slots together.
 //
 // This file ships as source and must run with plain `node` (ESM, no TS).
 
@@ -28,6 +27,7 @@ import { c, createSpinner, isTTY, symbols } from "./cli-display.mjs"
 import { fetchProviderStatus, statusDeprioritizedProviders } from "./provider-status.mjs"
 import {
   POOL_SIZE,
+  bucketToWriteFor,
   isTransientFailure,
   observedHardFailureModels,
   parsePoolSlots,
@@ -163,8 +163,8 @@ function refreshComment(now, scoresGeneratedAt, goMode) {
   const when = now instanceof Date ? now.toISOString() : String(now)
   const gen = scoresGeneratedAt ? ` (scores generated ${scoresGeneratedAt})` : ""
   const layout = goMode
-    ? "opencode-go first (weight 4), small-context providers (weight 2), large-context providers (weight 1), opencode last (max 1)."
-    : "score-ranked models, small-context providers (weight 2), large-context providers (weight 1)."
+    ? "opencode-go head first (w4/w3/w3), provider-diverse middle (w1/w2), opencode tail last (up to 2, w3)."
+    : "score-ranked provider-diverse models (w1/w2), opencode tail last (up to 2, w3)."
   return `# Refreshed ${when} from model-scores.json${gen}: ${layout}`
 }
 
@@ -177,10 +177,18 @@ function withRefreshComment(headerLines, comment) {
   return [...kept, comment]
 }
 
-function formatGeneratedLine(model, weight, bucket, context, ceiling, paidInput, paidOutput) {
-  const parts = [String(model), String(weight)]
+function formatGeneratedLine(model, weight, bucket, context, ceiling, paidInput, paidOutput, warnings) {
+  const provider = providerOf(model)
+  const tierMax = provider === "opencode-go" || provider === "opencode" ? 4 : 2
+  const raw = Number(weight)
+  const rounded = Number.isFinite(raw) ? Math.round(raw) : 1
+  const safeWeight = Math.max(1, Math.min(tierMax, rounded))
+  if (Number.isFinite(raw) && safeWeight !== raw && Array.isArray(warnings)) {
+    warnings.push(`clamped slot weight for ${model} from ${weight} to ${safeWeight}`)
+  }
+  const parts = [String(model), String(safeWeight)]
   // A ceiling equal to the weight is the default (one pass), so it is not printed.
-  if (Number.isFinite(Number(ceiling)) && Number(ceiling) > Number(weight)) parts.push(`ceil:${Math.round(Number(ceiling))}`)
+  if (Number.isFinite(Number(ceiling)) && Number(ceiling) > safeWeight) parts.push(`ceil:${Math.round(Number(ceiling))}`)
   if (context != null && Number.isFinite(Number(context))) parts.push(`c:${Math.round(Number(context))}`)
   if (bucket) parts.push(`b:${bucket}`)
   // Paid-reserve price (per 1M tokens) travels with the line so the runtime can
@@ -254,6 +262,18 @@ export function buildPool(input) {
       )
     }
   }
+  if (selection.length > POOL_SIZE) {
+    const removed = []
+    for (let i = selection.length - 1; i >= 0 && selection.length > POOL_SIZE; i--) {
+      const provider = providerOf(selection[i].model)
+      if (provider === "opencode-go" || provider === "opencode") continue
+      removed.push(selection[i].model)
+      selection.splice(i, 1)
+    }
+    if (removed.length > 0) {
+      warnings.push(`trimmed ${removed.length} excess primary slot(s) to fit ${POOL_SIZE}: ${removed.join(", ")}`)
+    }
+  }
   const primaryProviders = new Set(selection.map((entry) => providerOf(entry.model)))
   const { header } = splitHeaderAndSlots(input?.currentPoolText ?? "")
   const existingStandby = extractStandbyBlock(input?.currentPoolText ?? "")
@@ -269,7 +289,18 @@ export function buildPool(input) {
     })
     return kept.some((line) => parsePoolSlots(line).length > 0) ? kept : []
   })()
-  const outSlots = selection.map((entry) => formatGeneratedLine(entry.model, entry.weight, entry.bucket, entry.context, ceilingOf(entry)))
+  const outSlots = selection.map((entry) =>
+    formatGeneratedLine(
+      entry.model,
+      entry.weight,
+      entry.bucket ?? bucketToWriteFor(entry.model),
+      entry.context,
+      ceilingOf(entry),
+      undefined,
+      undefined,
+      warnings,
+    ),
+  )
   // Paid last resort: up to two lines, after the standby block. Never part of
   // `selection`. Always written when the scan found winners so the tier stays
   // warm; `paidReserve` (the hourly cap) is a runtime gate, 0 = disabled.
@@ -292,7 +323,10 @@ export function buildPool(input) {
       warnings.push(`paid reserve shares a provider with the free pool (${droppedPaid.map((winner) => winner.model).join(", ")}); keeping it out of the regenerated reserve`)
     }
   }
-  const reserve = paidWinners.map((winner) => `${formatGeneratedLine(winner.model, 2, undefined, winner.context, undefined, winner.input, winner.output)}  lastresort`)
+  const reserve = paidWinners.map(
+    (winner) =>
+      `${formatGeneratedLine(winner.model, 2, undefined, winner.context, undefined, winner.input, winner.output, warnings)}  lastresort`,
+  )
   // Populate the standby tier from the scan, excluding the primaries and paid
   // models. A scan that yields fewer standbys than the current file keeps the
   // current block (never shrink on a degraded scan), mirroring US-41.
@@ -307,7 +341,21 @@ export function buildPool(input) {
   })
   const computedBlock =
     computedStandby.length > 0
-      ? ["# --- standby ---", ...computedStandby.map((entry) => formatGeneratedLine(entry.model, 1, undefined, entry.context, undefined))]
+      ? [
+          "# --- standby ---",
+          ...computedStandby.map((entry) =>
+            formatGeneratedLine(
+              entry.model,
+              1,
+              bucketToWriteFor(entry.model),
+              entry.context,
+              undefined,
+              undefined,
+              undefined,
+              warnings,
+            ),
+          ),
+        ]
       : []
   const standbyBlock = computedBlock.length >= existingStandbyFiltered.length ? computedBlock : existingStandbyFiltered
   const goMode = parsePoolSlots(outSlots.join("\n")).some((slot) => providerOf(slot.model) === "opencode-go")
@@ -604,6 +652,14 @@ export function shouldKeepPool({ currentPoolText, newSlots }) {
     }
   }
   const newCount = parsePoolSlots(slots.join("\n")).filter((slot) => !slot.lastResort && !slot.standby).length
+  if (newCount > POOL_SIZE) {
+    return {
+      keep: true,
+      prev,
+      threshold,
+      reason: `new selection has ${newCount} usable slot(s), exceeding the contract size ${POOL_SIZE}; keeping the previous pool`,
+    }
+  }
   // A refresh may always grow a thin pool: falling below the half-contract floor
   // is only a reason to keep the old pool when the new one is not even larger.
   if (newCount >= threshold || newCount >= prev) return { keep: false, prev, threshold, reason: "" }
