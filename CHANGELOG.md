@@ -15,8 +15,8 @@ LaCode 4 is a documented greenfield rebuild. The previous implementation remains
 - Project Knowledge with six bounded Cartographer maps, source-citation validation, provisional expiry, safe project-contained persistence, change snapshots, and a restricted single-writer subagent.
 - YKB autonomous primary agent and Review primary agent, preserving unattended decision policy and user-controlled feature-by-feature review/staging.
 - YOLO permission policy with persistent configuration-backed TUI toggle; explicit denies and decision-making prompts remain protected.
-- Voice & Vocabulary with the existing voice engine, regression tests, Groq transcription, project vocabulary guidance, a TUI dictation plugin, and a dedicated daemon CLI.
-- Remote Access with environment/marker discovery, restricted SSH command transport, remote desktop notifications, and explicitly opt-in bounded clipboard-image transfer.
+- Voice & Vocabulary with the existing voice engine, regression tests, Groq transcription, project vocabulary guidance, a TUI dictation/voice-answer plugin, and a dedicated daemon CLI.
+- Remote Access with environment/marker discovery, restricted SSH command transport, remote desktop notifications, and explicitly opt-in bounded clipboard-image transfer integrated with OpenCode's native Ctrl+V path.
 - Session Experience with parent completion notifications and explicit pause/resume controls.
 - MkDocs product, architecture, design, configuration, and incident documentation.
 - Focused domain, application, infrastructure, and adapter regression tests.
