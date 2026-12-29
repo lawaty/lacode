@@ -61,7 +61,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
   const remoteExecution = isRemoteExecution(process.env, remoteMarker)
   const desktopNotification = remoteExecution
     ? remoteEndpoint
-      ? { send: (notification: { title: string; message: string; urgency: "low" | "normal" | "critical"; requestIDs?: string[]; sessionID?: string }) =>
+      ? { send: (notification: { title: string; message: string; urgency: "low" | "normal" | "critical"; requestIDs?: string[]; sessionID?: string; sound?: "done" | "question" | "permission" | "error" | "none" }) =>
           sendRemoteNotification({ endpoint: remoteEndpoint, transport: new SshCommandTransport(), notification }) }
       : undefined
     : { send: (notification: { title: string; message: string; urgency: "low" | "normal" | "critical"; requestIDs?: string[]; sessionID?: string }) =>
