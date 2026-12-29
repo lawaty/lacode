@@ -84,3 +84,25 @@ test("rate-limit events are idempotent", () => {
   assert.equal(duplicate.recorded, false)
   assert.equal(duplicate.statistics.buckets["p-account"].rateLimitEvents, 1)
 })
+
+
+test("provider rate-limit samples do not absorb another provider alias sharing the same quota bucket", () => {
+  let statistics = emptyOperationalStatistics()
+  statistics = recordExecution(statistics, {
+    executionId: "a1", model: "alias-a/model", provider: "alias-a", quotaBucket: "shared-upstream",
+    outcome: "completed", inputTokens: 100, outputTokens: 0, occurredAt: 1,
+  }).statistics
+  statistics = recordExecution(statistics, {
+    executionId: "b1", model: "alias-b/model", provider: "alias-b", quotaBucket: "shared-upstream",
+    outcome: "completed", inputTokens: 300, outputTokens: 0, occurredAt: 2,
+  }).statistics
+  statistics = recordRateLimit(statistics, {
+    eventId: "limit-a", model: "alias-a/model", provider: "alias-a",
+    quotaBucket: "shared-upstream", occurredAt: 3,
+  }).statistics
+  assert.equal(statistics.buckets["shared-upstream"].tokensBeforeRateLimitTotal, 400)
+  assert.equal(statistics.providers["alias-a"].tokensBeforeRateLimitTotal, 100)
+  assert.equal(statistics.providers["alias-b"].tokensBeforeRateLimitTotal, 0)
+  assert.equal(statistics.models["alias-a/model"].tokensBeforeRateLimitTotal, 100)
+  assert.equal(statistics.models["alias-b/model"].tokensBeforeRateLimitTotal, 300)
+})
