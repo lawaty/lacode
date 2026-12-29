@@ -64,7 +64,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
       ? { send: (notification: { title: string; message: string; urgency: "low" | "normal" | "critical"; requestIDs?: string[]; sessionID?: string }) =>
           sendRemoteNotification({ endpoint: remoteEndpoint, transport: new SshCommandTransport(), notification }) }
       : undefined
-    : { send: (notification: { title: string; message: string; urgency: "low" | "normal" | "critical" }) =>
+    : { send: (notification: { title: string; message: string; urgency: "low" | "normal" | "critical"; requestIDs?: string[]; sessionID?: string }) =>
         deliverDesktopNotification(notification) }
   const paths = await client.path.get({ query: { directory } })
   if (paths.error) throw paths.error
