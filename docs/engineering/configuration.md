@@ -104,7 +104,7 @@ YOLO mode is opt-in. Configure it in the LaCode plugin options:
 { "permissionPolicy": { "yolo": true } }
 ```
 
-The legacy top-level `yolo` option remains accepted. When enabled, LaCode upgrades `ask` to `allow` only for the designated filesystem and shell permission kinds (`read`, `glob`, `grep`, `list`, `edit`, `write`, `apply_patch`, `external_directory`, and `bash`). Explicit `deny` rules remain denied. Decision-making permissions such as `task`, `question`, `webfetch`, and `websearch` continue to ask. YOLO is not a blanket permission bypass.
+The legacy top-level `yolo` option remains accepted. When enabled, LaCode auto-approves `ask` decisions only for the designated filesystem and shell permission kinds (`read`, `glob`, `grep`, `list`, `edit`, `write`, `apply_patch`, `external_directory`, and `bash`). Explicit `deny` rules remain denied. Decision-making permissions such as `task`, `question`, `webfetch`, and `websearch` continue to ask. The preference is read at the permission boundary, so toggling it does not leave mutated in-memory permission rules behind. YOLO is not a blanket permission bypass.
 
 ## Agent modes
 
