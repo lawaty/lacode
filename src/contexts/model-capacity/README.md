@@ -1,5 +1,7 @@
 # Model Capacity
 
+**Operational telemetry ownership:** Model Capacity owns the durable statistics and quota-window evidence used to evaluate model/provider capacity and adapt pool selection. Worker Lifecycle remains the authority for worker state and reports attributed terminal run facts through an application-facing port; it does not own Model Capacity's aggregates.
+
 Owns model candidates, provider/account quota buckets, availability evidence, weighted capacity claims, cooldowns, and paid-slot admission.
 
 Model identity is not quota identity. Preserve ordinary, standby, and paid last-resort ordering without introducing unnecessary tier abstractions. Paid admission is not a lifetime spend ceiling.

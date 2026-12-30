@@ -19,9 +19,10 @@ This is the initial vocabulary and invariant set. Prefer the smallest model that
 - **CapacityClaim:** reservation against weighted/concurrent capacity.
 - **Availability:** eligible, cooling, exhausted, quarantined, or unavailable, with evidence and reason.
 - **PaidSlotAdmission:** admission against the existing paid-slot reserve policy. This is not a promise to cap the lifetime cost of a running worker.
-- **ExecutionObservation:** deduplicated terminal task outcome attributed to actual model, provider, and quota bucket, with token usage and duration where available; user-intervention evidence is optional.
+- **ExecutionObservation:** deduplicated terminal worker-run outcome attributed to actual model, provider, and quota bucket, with token usage and duration where available; user-intervention evidence is optional.
 - **OperationalAggregate:** cumulative attempts, completions, failures, aborts, stalls, tokens, duration, optional intervention observations, and rate-limit samples for a model, provider, or bucket.
 - **BucketPendingUsage:** work processed by a shared quota bucket since its previous rate-limit event, including per-model contributions.
+- **OperationalTelemetry:** Model Capacity's application capability for recording and querying attributed worker-run and rate-limit observations.
 - **OperationalStatistics:** durable model/provider/bucket aggregates and bounded event-deduplication identities used as evidence for adaptive allocation.
 
 ## Worker Lifecycle
