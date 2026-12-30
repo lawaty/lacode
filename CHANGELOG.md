@@ -9,6 +9,13 @@ commit as the changelog entry it describes.
 
 ## [Unreleased]
 
+## [3.0.0-beta.14] — strict declaration-order routing (2026-12-30)
+
+### Changed
+
+- Routing now strictly follows the ordered pool: the earliest available slot under its ceiling (and context-adequate when needed) always wins, and a later slot is used only when earlier slots are cooling/quarantined, at capacity, or too small for the prompt. Removed the caller-provider preference from `pickSlot`, route preflight and spawn routing, so an `opencode` parent no longer skips free `opencode-go` head slots to pile onto the `opencode` tail.
+- Cross-protocol safety remains intact without routing preference: pooled targets strip reasoning/provenance before replay, cross-protocol errors are never strike-counted or cooled, and the failed parent/slot pair is excluded for that caller's next pick while staying usable for other parents. US-51 tests/docs updated, including a regression test for an `opencode` parent routing to the earlier `opencode-go` head slot.
+
 ## [3.0.0-beta.13] — stable copy loads the shipped provider manifest (2026-12-30)
 
 ### Fixed
