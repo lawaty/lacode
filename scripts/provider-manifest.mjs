@@ -7,11 +7,13 @@ const here = dirname(fileURLToPath(import.meta.url))
 
 function manifestCandidates() {
   // Repo/package layout: scripts/provider-manifest.mjs -> ../providers/manifest.json
-  // Stable layout: ~/.local/lib/lacode/provider-manifest.mjs -> ./providers/manifest.json
-  // (refresh-pool --stable copies the manifest into a providers/ subdir next to scripts)
+  // Stable layout: ~/.local/lib/lacode/provider-manifest.mjs ->
+  // ./provider-manifest.json next to the script (refresh-pool --stable copies
+  // the repo manifest there; also accept ./providers/manifest.json and ./manifest.json).
   return [
     join(here, "..", "providers", "manifest.json"),
     join(here, "providers", "manifest.json"),
+    join(here, "provider-manifest.json"),
     join(here, "manifest.json"),
   ]
 }

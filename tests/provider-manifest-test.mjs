@@ -224,11 +224,15 @@ test("stable flat layout resolves provider-manifest.json next to the script", ()
 
     const modUrl = pathToFileURL(join(dir, "provider-manifest.mjs")).href
     const code = `
-      import { RESERVE_PROVIDER, getProvider } from ${JSON.stringify(modUrl)}
+      import { PER_MODEL_PROVIDERS, RESERVE_PROVIDER, getProvider, quotaClassFor } from ${JSON.stringify(modUrl)}
       console.log(JSON.stringify({
         reserve: RESERVE_PROVIDER,
         goFreeOnly: getProvider("opencode-go")?.freeOnly ?? null,
         openrouterTitle: getProvider("openrouter")?.headers?.["X-Title"] ?? null,
+        googlePerModel: PER_MODEL_PROVIDERS.has("google"),
+        googleQuota: quotaClassFor("google"),
+        mistralBucket: getProvider("mistral")?.policy?.sharedBucket ?? null,
+        mistralQuota: quotaClassFor("mistral"),
       }))
     `
     const result = spawnSync(process.execPath, ["--input-type=module", "-e", code], {
@@ -241,6 +245,10 @@ test("stable flat layout resolves provider-manifest.json next to the script", ()
     assert.equal(data.reserve, "opencode-go")
     assert.equal(data.goFreeOnly, true)
     assert.equal(data.openrouterTitle, "LaCode score")
+    assert.equal(data.googlePerModel, true, "the stable copy must load the shipped manifest, not the old fallback")
+    assert.equal(data.googleQuota, "normal")
+    assert.equal(data.mistralBucket, "mistral")
+    assert.equal(data.mistralQuota, "small")
     assert.equal(result.stderr.includes("corrupt manifest"), false, result.stderr)
   } finally {
     rmSync(dir, { recursive: true, force: true })
