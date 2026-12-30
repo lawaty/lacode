@@ -9,6 +9,12 @@ commit as the changelog entry it describes.
 
 ## [Unreleased]
 
+## [3.0.0-beta.13] — stable copy loads the shipped provider manifest (2026-12-30)
+
+### Fixed
+
+- The stable refresh install (`~/.local/lib/lacode`) now resolves `provider-manifest.json` next to `provider-manifest.mjs`; previously it fell back to the built-in defaults, treating Google/Groq as shared and dropping their per-model policy and `quotaClass` metadata. The stable-layout test now asserts the new manifest entries so fallback defaults cannot mask the bug.
+
 ## [3.0.0-beta.12] — tiered pool composition and provider-diverse slots (2026-12-30)
 
 ### Changed
