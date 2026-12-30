@@ -634,16 +634,15 @@ export function pickTrustedSlot(
   s: State,
   snap: Snapshot,
   neededContext?: number,
-  preferProvider?: string,
   exclude?: ReadonlySet<string>,
   ttlMs = PREFLIGHT_TTL_MS,
 ): Slot | undefined {
   const fresh = (model: string) => Date.now() - (s.verifiedAt.get(model) ?? 0) < ttlMs
-  // Reuse the normal pick (capacity, fill pass, context, provider preference)
+  // Reuse the normal pick (capacity, fill pass, context, declaration order)
   // restricted to trusted candidates. Iterating pickSlots() and returning the
   // first fresh entry ignored load, so a background probe could pin every spawn
   // to one verified slot past its ceiling.
-  const picked = pickSlot(s, snap, neededContext, preferProvider, exclude, (slot) => slot.lastResort || fresh(slot.model))
+  const picked = pickSlot(s, snap, neededContext, exclude, (slot) => slot.lastResort || fresh(slot.model))
   if (!picked) return undefined
   // If the only trusted candidate is saturated while some other routable slot has
   // room, report no trusted slot: the caller can fall back to the ordinary pick
@@ -662,7 +661,6 @@ export type PreflightPickOptions = {
   directory: string
   snapshot?: Snapshot
   neededContext?: number
-  preferProvider?: string
   exclude?: ReadonlySet<string>
   timeoutMs?: number
   budgetMs?: number
@@ -696,7 +694,7 @@ export async function pickWorkingSlot(client: ProbeClient, opts: PreflightPickOp
   let snapNow = opts.snapshot ?? snapshot(s)
   let probes = 0
   let failedProbe = false
-  const pick = (snap: Snapshot) => pickSlot(s, snap, opts.neededContext, opts.preferProvider, opts.exclude)
+  const pick = (snap: Snapshot) => pickSlot(s, snap, opts.neededContext, opts.exclude)
 
   while (probes < maxProbes) {
     // Re-pick from current state every pass: a refusal benches its slot via
@@ -739,9 +737,9 @@ export async function pickWorkingSlot(client: ProbeClient, opts: PreflightPickOp
       snapNow = snapshot(s)
       const notRecentlyBenched = (candidate: Slot) => !s.strikes.has(candidate.model) && !snapNow.cooling.has(candidate.model)
       return (
-        pickTrustedSlot(s, snapNow, opts.neededContext, opts.preferProvider, opts.exclude, ttlMs) ??
-        pickSlot(s, snapNow, opts.neededContext, opts.preferProvider, opts.exclude, notRecentlyBenched) ??
-        pickSlot(s, snapNow, opts.neededContext, opts.preferProvider, opts.exclude)
+        pickTrustedSlot(s, snapNow, opts.neededContext, opts.exclude, ttlMs) ??
+        pickSlot(s, snapNow, opts.neededContext, opts.exclude, notRecentlyBenched) ??
+        pickSlot(s, snapNow, opts.neededContext, opts.exclude)
       )
     }
     failedProbe = true
@@ -757,7 +755,7 @@ export async function pickWorkingSlot(client: ProbeClient, opts: PreflightPickOp
   const fallThrough = reserveConfigured
     ? new Set([...(opts.exclude ?? []), ...slots.filter((slot) => slot.standby).map((slot) => slot.model)])
     : opts.exclude
-  const picked = pickSlot(s, snapNow, opts.neededContext, opts.preferProvider, fallThrough)
+  const picked = pickSlot(s, snapNow, opts.neededContext, fallThrough)
   if (!failedProbe) return picked
   if (picked && (picked.lastResort || fresh(picked.model))) return picked
   // Every candidate that was asked refused or timed out. Do not hand the spawn
@@ -765,5 +763,5 @@ export async function pickWorkingSlot(client: ProbeClient, opts: PreflightPickOp
   // (which is never probed), may still be used; otherwise fail closed so the
   // caller gets the actionable pool error instead of a spawn that dies a second
   // later.
-  return pickTrustedSlot(s, snapNow, opts.neededContext, opts.preferProvider, opts.exclude, ttlMs)
+  return pickTrustedSlot(s, snapNow, opts.neededContext, opts.exclude, ttlMs)
 }

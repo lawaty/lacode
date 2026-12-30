@@ -53,52 +53,36 @@ const snap = (counts = {}, cooling = {}) => ({
   dirReady: true,
 })
 
-test("[US-51] a spawn prefers a slot on the caller's provider, even when it is declared later", () => {
-  // Without a preference, declaration order is unchanged.
-  assert.equal(pool.pickSlot(state, snap()).index, 1, "without a preference the first declared slot wins")
+test("[US-51] routing follows strict declaration order regardless of provider", () => {
+  assert.equal(pool.pickSlot(state, snap()).index, 1, "the first declared slot always wins while it has room")
   assert.equal(
-    pool.pickSlot(state, snap(), undefined, undefined).index,
-    1,
-    "an undefined preference must equal no preference",
+    pool.pickSlot(state, snap({ "opencode/a": 1 })).index,
+    2,
+    "the next declared slot wins only once slot 1 is at its ceiling",
   )
-  // A preference pins to that provider even when it is not first.
-  assert.equal(pool.pickSlot(state, snap(), undefined, "opencode").index, 1, "the caller's provider must win")
-  assert.equal(pool.pickSlot(state, snap(), undefined, "opencode-go").index, 2, "a later matching provider must win")
-  assert.equal(pool.pickSlot(state, snap(), undefined, "google").index, 3, "any matching provider must win")
-})
-
-test("[US-51] routing falls back when the caller's provider is unusable, and an unknown provider is a no-op", () => {
   const cooling = {
     "opencode/a": { model: "opencode/a", until: Infinity, strikes: 1, reason: "test", last: 0 },
   }
-  const picked = pool.pickSlot(state, snap({}, cooling), undefined, "opencode")
-  assert.equal(picked?.index, 2, "a cooling preferred provider must fall back to the normal order, not refuse")
-
-  const unmatched = pool.pickSlot(state, snap(), undefined, "nope")
-  assert.equal(unmatched?.index, 1, "a preference that matches nothing must fall back to the normal order")
+  assert.equal(pool.pickSlot(state, snap({}, cooling)).index, 2, "a cooling slot is skipped for the next declared slot")
+  const coolingTwo = {
+    ...cooling,
+    "opencode-go/b": { model: "opencode-go/b", until: Infinity, strikes: 1, reason: "test", last: 0 },
+  }
+  assert.equal(pool.pickSlot(state, snap({}, coolingTwo)).index, 3, "earlier unusable slots never block later slots")
 })
 
-test("[US-51] same-provider preference yields when its slot is at ceiling and another provider has room", () => {
-  const picked = pool.pickSlot(state, snap({ "opencode/a": 1 }), undefined, "opencode")
-  assert.equal(
-    picked?.index,
-    2,
-    `a saturated preferred provider must not absorb the spawn while slot 2 has room, got ${picked?.index}`,
-  )
-})
-
-test("[US-51] same-provider preference yields when its slot lacks the needed context", () => {
+test("[US-51] routing skips an earlier slot that lacks the needed context", () => {
   const ctxSlots = [
     { index: 1, model: "opencode/small", weight: 1, context: 100_000 },
     { index: 2, model: "google/large", weight: 1, context: 1_000_000 },
   ]
   const ctxState = { slots: ctxSlots, catalog: new Map() }
   const ctxSnap = { counts: new Map(), cooling: new Map(), siblings: [], own: new Map(), dirReady: true }
-  const picked = pool.pickSlot(ctxState, ctxSnap, 500_000, "opencode")
+  const picked = pool.pickSlot(ctxState, ctxSnap, 500_000)
   assert.equal(
     picked?.index,
     2,
-    `a preferred slot that cannot hold the prompt must not beat an adequate other-provider slot, got ${picked?.index}`,
+    `an earlier slot that cannot hold the prompt must not beat an adequate later slot, got ${picked?.index}`,
   )
 })
 
@@ -132,12 +116,12 @@ test("[US-51] pickTrustedSlot does not overflow a saturated verified slot while 
   )
 })
 
-test("[US-51] an all-cooling pool hands out no slot, preference or not", () => {
+test("[US-51] an all-cooling pool hands out no slot", () => {
   const allCooling = Object.fromEntries(
     slots.map((s) => [s.model, { model: s.model, until: Infinity, strikes: 1, reason: "test", last: 0 }]),
   )
   assert.equal(
-    pool.pickSlot(state, snap({}, allCooling), undefined, "opencode"),
+    pool.pickSlot(state, snap({}, allCooling)),
     undefined,
     "an all-cooling pool must never hand out a slot",
   )
@@ -152,14 +136,53 @@ test("[US-51] a failed parent/slot pair is excluded from the next pick", () => {
   const pairSnap = { counts: new Map(), cooling: new Map(), siblings: [], own: new Map(), dirReady: true }
   assert.equal(pool.pickSlot(pairState, pairSnap).index, 1)
   assert.equal(
-    pool.pickSlot(pairState, pairSnap, undefined, undefined, new Set(["opencode/a"])).index,
+    pool.pickSlot(pairState, pairSnap, undefined, new Set(["opencode/a"])).index,
     2,
     "an excluded pair must be skipped",
   )
   assert.ok(
-    pool.pickSlot(pairState, pairSnap, undefined, undefined, new Set(["opencode/a", "opencode/b"])),
+    pool.pickSlot(pairState, pairSnap, undefined, new Set(["opencode/a", "opencode/b"])),
     "excluding everything must still return a slot rather than refuse",
   )
+})
+
+test("[US-51] an opencode parent routes to the earlier opencode-go head slot", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pool-order-"))
+  const modelsFile = join(dir, "models.txt")
+  writeFileSync(modelsFile, "opencode-go/head 4\nopencode/tail 3\n")
+  const logs = []
+  const client = {
+    app: { log: async ({ body }) => logs.push(`${body.level} ${body.message}`) },
+    provider: {
+      list: async () => ({
+        data: {
+          connected: ["opencode", "opencode-go"],
+          all: [
+            { id: "opencode", env: [], key: "test-key", options: {}, models: {} },
+            { id: "opencode-go", env: [], key: "test-key", options: {}, models: {} },
+          ],
+        },
+      }),
+    },
+    session: {
+      messages: async () => ({
+        data: [{ info: { role: "user", model: { providerID: "opencode", modelID: "deepseek-v4.1-flash-free" } } }],
+      }),
+    },
+  }
+  const hooks = await AgentPool({ client, serverUrl: new URL("http://127.0.0.1:59999") }, { id: "order-1", dir, modelsFile })
+  await hooks.config(cfg)
+  try {
+    const out = { args: { subagent_type: "explore", prompt: "x" } }
+    await hooks["tool.execute.before"]({ tool: "task", sessionID: "parent", callID: "order-call" }, out)
+    assert.ok(
+      logs.some((line) => /routed explore to slot 1 on opencode-go\/head/.test(line)),
+      `strict order must route an opencode parent to the earlier opencode-go slot, logs:\n${logs.join("\n")}`,
+    )
+  } finally {
+    await hooks.dispose?.()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test("[US-51] a cross-protocol session error releases the claim without benching the model", async () => {

@@ -428,10 +428,10 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
   const canProbe = typeof (client as unknown as { session?: { create?: unknown } })?.session?.create === "function"
   const probeDirectory = directory ?? process.cwd()
 
-  const pickWorkingSlot = async (snap: pool.Snapshot, neededContext?: number, preferProvider?: string, exclude?: ReadonlySet<string>): Promise<pool.Slot | undefined> => {
+  const pickWorkingSlot = async (snap: pool.Snapshot, neededContext?: number, exclude?: ReadonlySet<string>): Promise<pool.Slot | undefined> => {
     // Fast exits before any request: the ordinary pick is the decider when
     // preflight is disabled or cannot run.
-    if (!preflightEnabled || !canProbe) return pool.pickSlot(s, snap, neededContext, preferProvider, exclude)
+    if (!preflightEnabled || !canProbe) return pool.pickSlot(s, snap, neededContext, exclude)
     if (s.probing) {
       await log("info", "preflight skipped: background probe in flight; preferring a verified slot")
       // A background probe holds the preflight lock; don't blindly pick an
@@ -440,9 +440,9 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       // (c) the ordinary pick as last resort.
       const notRecentlyBenched = (slot: pool.Slot) => !s.strikes.has(slot.model) && !snap.cooling.has(slot.model)
       return (
-        probe.pickTrustedSlot(s, snap, neededContext, preferProvider, exclude) ??
-        pool.pickSlot(s, snap, neededContext, preferProvider, exclude, notRecentlyBenched) ??
-        pool.pickSlot(s, snap, neededContext, preferProvider, exclude)
+        probe.pickTrustedSlot(s, snap, neededContext, exclude) ??
+        pool.pickSlot(s, snap, neededContext, exclude, notRecentlyBenched) ??
+        pool.pickSlot(s, snap, neededContext, exclude)
       )
     }
     return probe.pickWorkingSlot(client as probe.ProbeClient, {
@@ -450,7 +450,6 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       directory: probeDirectory,
       snapshot: snap,
       neededContext,
-      preferProvider,
       exclude,
       timeoutMs: preflightMs,
       budgetMs: preflightBudgetMs,
@@ -1118,12 +1117,11 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
     return undefined
   }
 
-  // The provider whose protocol the CALLER session's assistant history was
-  // produced under. A subagent replays that history, and opencode refuses to
-  // carry its reasoning blocks onto a different provider's protocol, so routing
-  // prefers a slot on this same provider. Returns undefined when the model is not
-  // knowable yet (a brand-new session, or the API is unavailable), which degrades
-  // to the ordinary load-based routing rather than blocking the spawn.
+  // The model serving the CALLER session, used to exclude parent/slot protocol
+  // pairs that have already failed without benching the slot for other callers.
+  // Routing itself stays strict declaration order; provider choice is decided
+  // when the pool is built. Returns undefined when the model is not knowable yet
+  // (brand-new session, or API unavailable).
   // Claim-first: a pooled session's own claim records the exact model serving it,
   // so the nested-spawn case needs no message read. Only a root (unclaimed)
   // session falls back to reading its last user message.
@@ -2985,13 +2983,12 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           metrics.attempted++
           const neededContext = estimateContextTokens(output.args?.prompt)
           const parentModel = await parentModelOf(input.sessionID)
-          const parentProvider = parentModel ? pool.providerOf(parentModel) : undefined
           const exclude = parentModel ? s.crossPairs.get(parentModel) : undefined
           await withRouteMutex(async () => {
             // Snapshot inside the mutex so each spawn sees claims acquired by
             // the previous serialized spawn.
             const snap = pool.snapshot(s)
-            let slot = await pickWorkingSlot(snap, neededContext, parentProvider, exclude)
+            let slot = await pickWorkingSlot(snap, neededContext, exclude)
             if (!slot) throw new NoRoutableSlotError(noRoutableSlotMessage(s, pool.snapshot(s)))
 
             const slotStillValid = (candidate: pool.Slot, fresh: pool.Snapshot) =>
@@ -3005,7 +3002,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
               if (slotStillValid(candidate, fresh)) return candidate
               const blocked = new Set<string>(exclude ?? [])
               blocked.add(candidate.model)
-              const repicked = await pickWorkingSlot(fresh, neededContext, parentProvider, blocked)
+              const repicked = await pickWorkingSlot(fresh, neededContext, blocked)
               if (repicked) return repicked
               // No alternative. Don't dead-end a still-available slot that is only
               // over ceiling (overflow pick); only fail when the slot is unavailable.
@@ -3015,16 +3012,6 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
 
             slot = await revalidateOrRepick(slot)
 
-            if (parentProvider && pool.providerOf(slot.model) !== parentProvider) {
-              // No usable slot on the caller's provider. Do not refuse outright -- a
-              // history with no foreign reasoning still replays fine -- but say so, so
-              // a cross-protocol rejection is traceable to this routing decision.
-              await log(
-                "warn",
-                `no usable pool slot on the caller's provider ${parentProvider}; falling back to ${slot.model}`,
-                { parentProvider, model: slot.model, slot: slot.index },
-              )
-            }
             if (slot.lastResort) {
               // The paid tier is reached only after every free primary and standby
               // is unusable. It is auto-allowed — the gate is the rolling-hour cash

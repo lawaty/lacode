@@ -355,8 +355,9 @@ export const isProtocolErrorText = (text: string) => PROTOCOL_FAILURE_PATTERN.te
  * capability or quota -- it is evidence about the caller/target protocol pair --
  * so it must NOT be strike-counted or benched: on retry the pool would route to
  * another provider, fail the same way, and eventually bench every slot. The
- * caller instead fails over without cooling (and routing prefers the caller's
- * own provider so the replay stays inside one protocol).
+ * caller instead fails over without cooling, and the failed parent/slot pair is
+ * excluded for that caller on its next pick. Routing itself stays strict
+ * declaration order.
  */
 export const CROSS_PROTOCOL_REASON = "cross-protocol"
 const CROSS_PROTOCOL_PATTERN =
@@ -2390,7 +2391,6 @@ export function pickSlot(
   s: State,
   snap: Snapshot,
   neededContext?: number,
-  preferProvider?: string,
   exclude?: ReadonlySet<string>,
   accept?: (slot: Slot) => boolean,
 ): Slot | undefined {
@@ -2449,28 +2449,10 @@ export function pickSlot(
     }
     return pickByPass(candidates, snap.counts, smallest) ?? candidates.reduce(leastLoaded, candidates[0])
   }
-  // A subagent replays the caller session's assistant history (including its
-  // reasoning blocks), and opencode refuses to carry those across protocols. When
-  // the caller's provider is known, prefer slots on that same provider so the
-  // replay stays inside one protocol. The preference is SOFT: it only holds while
-  // that provider has a slot with room under its ceiling (and enough context when
-  // one is needed). Otherwise it is the hottest-slot pin the preference was meant
-  // to avoid: one same-provider slot at its ceiling absorbing every spawn while
-  // other providers sit idle. Fall back to the normal ordered fill in that case.
-  if (preferProvider) {
-    const preferred = pool.filter((slot) => providerOf(slot.model) === preferProvider)
-    if (preferred.length > 0) {
-      const hasRoom = (slot: Slot) => underCeiling(slot, snap.counts)
-      const fits = (slot: Slot) =>
-        neededContext === undefined || !Number.isFinite(effective(slot)) || effective(slot) >= neededContext
-      const preferredOpen = preferred.filter((slot) => hasRoom(slot) && fits(slot))
-      const elsewhereOpen = pool.filter((slot) => providerOf(slot.model) !== preferProvider && hasRoom(slot) && fits(slot))
-      if (preferredOpen.length > 0 || elsewhereOpen.length === 0) {
-        const chosen = choose(preferred)
-        if (chosen) return chosen
-      }
-    }
-  }
+  // Strict declaration-order priority: the earliest available slot under its
+  // ceiling (and context-adequate when one is needed) always wins. A later slot
+  // is considered only when earlier slots are cooling/quarantined, full, or too
+  // small for the prompt. Provider choice is a pool-builder concern, not routing.
   return choose(pool)
 }
 
