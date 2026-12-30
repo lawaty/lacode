@@ -106,6 +106,8 @@ The builder must prefer provider diversity over raw score when the pool is overs
 
 **Rationale:** A high-scoring but provider-concentrated pool can lose most of its capacity when one provider or shared quota bucket becomes unavailable. Slot count alone is not capacity; weights and concurrency ceilings express parallel capacity, while quota domains express correlated failure.
 
+**Current implementation status:** The pure selector currently supplies provisional OpenCode Go per-model and OpenCode free shared-bucket defaults, and accepts explicit provider policies. Provider-manifest ingestion and the discovery/refresh pipeline are not yet integrated; the defaults must not be mistaken for a completed live manifest-driven policy.
+
 **Constraints:**
 - Provider manifest is the source of truth for shared-provider versus per-model quota independence; unknown providers are treated as shared until evidence says otherwise.
 - First-pass selection maximizes distinct independent providers/quota domains; later passes may allocate additional eligible model-specific domains.

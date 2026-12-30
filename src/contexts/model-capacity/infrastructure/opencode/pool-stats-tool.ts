@@ -15,7 +15,7 @@ function average(value: number | undefined): string {
 function renderGroup(title: string, records: Record<string, OperationalAggregate>): string[] {
   const entries = Object.entries(records).sort((a, b) => b[1].attempted - a[1].attempted || a[0].localeCompare(b[0]))
   if (!entries.length) return [title, "(no observations yet)"]
-  const headers = ["IDENTITY", "ATTEMPTS", "DONE", "FAILED", "SUCCESS", "IN TOKENS", "OUT TOKENS", "TOKENS/LIMIT"]
+  const headers = ["IDENTITY", "ATTEMPTS", "DONE", "FAILED", "COMPLETE", "IN TOKENS", "OUT TOKENS", "TOKENS/LIMIT"]
   const rows = entries.map(([identity, stats]) => {
     const rates = operationalRates(stats)
     return [
