@@ -131,3 +131,14 @@ Consumers tolerate duplicate and out-of-order delivery. Persisted contracts are 
 - Cause attribution must survive abort, cancellation, resumed-session, and no-capacity paths.
 - A terminal worker path must emit/reconcile claim release even if the normal after-hook is skipped.
 - Tool output text is not the authoritative lifecycle protocol.
+
+
+## Operational telemetry contract
+
+The current telemetry application accepts worker-run observations with a deduplicated execution identity, actual model, provider, quota bucket, outcome (completed, failed, aborted, or stalled), token usage and duration where available, optional user-intervention evidence, and observation time. Rate-limit observations are recorded separately with their own deduplicated event identity.
+
+Aggregates are maintained independently for model, provider, and quota bucket. Each rate-limit sample measures work accumulated in the affected shared bucket since its previous recorded rate-limit event, retaining model and provider contributions within that bucket.
+
+Current runtime wiring records worker-run completion and failure/abort/stall outcomes and obtains token usage from corresponding OpenCode session messages where available. Missing usage data is recorded as zero, so these totals are observations rather than billing-grade accounting. The optional user-intervention field exists in the domain contract but is not yet populated by the runtime observer. These are worker-run metrics, not end-to-end parent-task quality or success metrics.
+
+The statistics tool reports completion rate (completed runs divided by observed runs), not a subjective task-quality score. It must not be interpreted as model intelligence or compared across materially different task categories without qualification.
