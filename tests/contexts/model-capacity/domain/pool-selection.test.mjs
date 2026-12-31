@@ -138,3 +138,14 @@ test("respects provider aggregate parallel ceilings while selecting independent 
   assert.deepEqual(slots.filter(slot => slot.model.startsWith("opencode-go/")).map(slot => slot.weight), [4]
     .concat(slots.filter(slot => slot.model.startsWith("opencode-go/")).length > 1 ? [2] : []))
 })
+
+
+test("does not allocate two aliases that share one explicit upstream bucket", () => {
+  const slots = selectPrimaryPool([
+    { ...candidate("opencode-go/a", 100), bucket: "shared-upstream" },
+    { ...candidate("alias/a", 99), bucket: "shared-upstream" },
+    { ...candidate("independent/a", 98), bucket: "independent" },
+    candidate("opencode/free", 90),
+  ], { poolSize: 8 })
+  assert.deepEqual(slots.map(slot => slot.model), ["opencode-go/a", "independent/a", "opencode/free"])
+})

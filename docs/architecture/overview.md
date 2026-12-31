@@ -7,7 +7,7 @@ Its code is organized around product capabilities rather than global technical l
 ## System shape
 
 - **Dispatch** starts delegated work and handles safe startup failover.
-- **Model Capacity** manages provider/model capacity, quota-aware pool construction, concurrency, and operational learning.
+- **Model Capacity** discovers connected provider models, ranks them using observed reliability and rate-limit throughput, builds a Go-first provider-diverse pool, manages concurrency, and retains operational learning.
 - **Worker Lifecycle** observes and controls work after handoff, including stalls, recurrence, and recovery.
 - **Project Knowledge** maintains concise, validated project context through Cartographer.
 - **Developer workflow contexts** provide YKB, permission preferences, Review Mode, remote access, voice, clipboard, notifications, and session controls.

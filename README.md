@@ -6,7 +6,7 @@ It is an OpenCode-specific reliability and control layer—not a generic autonom
 
 ## Current capabilities
 
-- Model pool routing, shared quota cooldowns, weighted parallel capacity, standby and paid last-resort slots.
+- Automatic connected-provider pool discovery and telemetry-informed selection, prioritizing OpenCode Go free capacity, diversifying other providers, and retaining OpenCode free fallback; shared quota-aware allocation, weighted capacity, standby and paid last-resort slots.
 - Live pool status through the read-only `lacode_pool_status` tool, `/pool` command, and native sidebar Pool slots monitor (2-second refresh, per-slot parallelism and cooldown countdown).
 - Reliable dispatch and worker lifecycle controls, including recurrence detection, watchdog, same-session continuation, and `/paused`, `/lacode-pause`, and `/lacode-resume` commands.
 - Cartographer project context maps and drift-aware updates through `/context-init`, `/context-update`, and `/context-review`.
@@ -32,6 +32,8 @@ The documentation is organized top-down: start with the product and architecture
 - [Technical reference: contracts](docs/reference/contracts.md)
 - [Technical reference: design decisions](docs/reference/design-decisions.md)
 - [Engineering guidance](docs/engineering/development.md)
+
+When no manual pool is configured, LaCode builds and refreshes a free-model pool automatically from connected providers. It uses observed task completion and token/rate-limit telemetry to improve operational suitability estimates; it does not send benchmark prompts or assume unobserved provider limits.
 
 ## Development direction
 

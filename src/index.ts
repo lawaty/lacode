@@ -13,6 +13,10 @@ import { watchModelSlots } from "./contexts/model-capacity/infrastructure/watch-
 import { createModelCapacity } from "./contexts/model-capacity/application/create-model-capacity.ts"
 import { createPoolStatusTool } from "./contexts/model-capacity/infrastructure/opencode/pool-status-tool.ts"
 import { createPoolStatsTool } from "./contexts/model-capacity/infrastructure/opencode/pool-stats-tool.ts"
+import { createOpenCodePoolCatalogueReader } from "./contexts/model-capacity/infrastructure/opencode/open-code-pool-catalogue.ts"
+import { createProviderQuotaManifestReader, createManifestBackedPoolPolicyReader } from "./contexts/model-capacity/infrastructure/provider-quota-manifest-reader.ts"
+import { createPrimaryPoolRefresher } from "./contexts/model-capacity/application/refresh-primary-pool.ts"
+import { createPoolRefreshScheduler } from "./contexts/model-capacity/application/create-pool-refresh-scheduler.ts"
 import { createOpenCodePermissionPolicy } from "./contexts/permission-policy/infrastructure/opencode/open-code-permission-policy.ts"
 import { loadRemoteEnvironment } from "./contexts/remote-access/infrastructure/remote-environment.ts"
 import { isRemoteExecution, resolveRemoteEndpoint } from "./contexts/remote-access/domain/remote-endpoint.ts"
@@ -57,6 +61,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     cartographer?: { enabled?: boolean }
     permissionPolicy?: { yolo?: boolean }
     sessionExperience?: { notifications?: boolean; includeWorkerOutput?: boolean; maxOutputCharacters?: number }
+    poolBuilder?: { enabled?: boolean; intervalMs?: number; poolSize?: number }
   }
   const permissionPolicy = createOpenCodePermissionPolicy(settings.permissionPolicy?.yolo ?? (settings.yolo === true), client)
   const remoteMarker = await loadRemoteEnvironment({ configHome: process.env.XDG_CONFIG_HOME })
@@ -146,13 +151,53 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     }
   } else {
     const saved = await modelCapacity.snapshot()
-    if (!saved.slots.length) await log("No model slots are configured; dispatch remains unavailable until a pool is configured.")
+    if (!saved.slots.length) await log("No manual model slots are configured.")
+  }
+
+  let autoPoolScheduler: { close: () => void } | undefined
+  const mayAutoBuildPool = settings.poolBuilder?.enabled !== false &&
+    settings.models === undefined && settings.modelsFile === undefined &&
+    modelSource.origin === "not configured" && modelSource.problems.length === 1
+  if (mayAutoBuildPool) {
+    const manifest = createProviderQuotaManifestReader({
+      onProblem: message => { void log("Provider quota manifest: " + message) },
+    })
+    const policy = createManifestBackedPoolPolicyReader({
+      base: {
+        poolSize: settings.poolBuilder?.poolSize ?? 14,
+        goProvider: "opencode-go",
+        freeProvider: "opencode",
+        goParallelTarget: 8,
+        otherParallelTarget: 8,
+        goWeight: 4,
+        otherWeight: 1,
+        freeWeight: 3,
+        minimumContext: 100_000,
+      },
+      manifest,
+    })
+    const refresher = createPrimaryPoolRefresher({
+      catalogue: createOpenCodePoolCatalogueReader(client, directory),
+      statistics: operationalTelemetry,
+      policy,
+      slots: modelCapacity,
+    })
+    autoPoolScheduler = createPoolRefreshScheduler({
+      refresh: () => refresher.refresh(),
+      intervalMs: settings.poolBuilder?.intervalMs,
+      onResult: result => { void log("Automatic model pool refresh", result as Record<string, unknown>) },
+      onError: error => { void log("Automatic model pool refresh failed; retaining the last healthy pool.", {
+        error: error instanceof Error ? error.message : String(error),
+      }) },
+    })
   }
 
   const modelWatcher = watchModelSlots({
     models: settings.models,
     modelsFile: settings.modelsFile,
     apply: async source => {
+      autoPoolScheduler?.close()
+      autoPoolScheduler = undefined
       await modelCapacity.replaceSlots(source.slots)
       await modelCapacity.updatePaidReserve(settings.paidReserve ?? source.paidReserve)
       await log("Reloaded model pool configuration", { origin: source.origin, slots: source.slots.length })
@@ -404,6 +449,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     dispose: async () => {
       clearInterval(watchdogTimer)
       modelWatcher.close()
+      autoPoolScheduler?.close()
       sessionNotificationObserver?.dispose()
     },
   }

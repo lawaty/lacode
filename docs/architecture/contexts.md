@@ -5,7 +5,7 @@ LaCode's bounded contexts represent its major product capabilities. Each context
 | Context | Responsibility |
 |---|---|
 | **Dispatch** | Accept delegation, select candidates, handle confirmed startup failures, and hand off a durable worker reference. |
-| **Model Capacity** | Build and manage the model pool, account for shared provider quotas, manage capacity, and learn from operational outcomes. |
+| **Model Capacity** | Discover connected models, build and refresh a provider-diverse pool from quota topology and operational evidence, manage capacity, and learn from worker outcomes. |
 | **Worker Lifecycle** | Observe and control workers after handoff, detect stalls and recurring behavior, and preserve resumable identity. |
 | **Project Knowledge** | Maintain concise, validated project knowledge through Cartographer. |
 | **Autonomous Agent (YKB)** | Coordinate the autonomous primary-agent workflow. |

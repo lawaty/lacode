@@ -50,6 +50,32 @@ Use one `slots` property containing all ordinary and last-resort slots; the exam
 
 Pool changes are watched and applied live. A slot cannot be changed while an active worker holds its claim; the update is deferred until claims drain.
 
+
+
+## Automatic pool discovery and refresh
+
+When no manual pool is configured, LaCode automatically builds a primary pool from the connected OpenCode provider catalogue. This is enabled by default; set:
+
+```json
+{ "poolBuilder": { "enabled": false } }
+```
+
+to disable automatic discovery. A manual `models` option, `modelsFile`, `pool.txt`, or `pool.json` always takes precedence. If a manual pool file appears while LaCode is running, the automatic builder stops and the manual pool takes over.
+
+The builder refreshes every 15 minutes by default. Override the cadence and slot count with:
+
+```json
+{ "poolBuilder": { "intervalMs": 900000, "poolSize": 14 } }
+```
+
+The initial policy prioritizes up to roughly eight concurrent Go capacity units (weight 4 per independent Go model), then up to eight units across other providers (normally weight 1–2), and keeps OpenCode free models at the end (weight 3). Provider quota topology limits allocation: unknown providers are treated as sharing one provider-wide quota domain, while additional model slots require an explicit per-model or grouped declaration. The built-in OpenCode Go and OpenCode policies can be overridden in `providers.json`.
+
+Only models whose catalogue explicitly reports zero input and output cost enter the ordinary automatic pool. Paid models remain outside this path; paid last-resort admission stays explicit. Discovery uses the OpenCode catalogue and existing telemetry; it does not send benchmark prompts or spend tokens to probe models.
+
+Model scores combine text/tool suitability metadata, context/output capacity, confidence-shrunk completion reliability, and observed tokens processed before rate limits. Unknown rate-limit capacity starts neutral rather than being guessed. As real task outcomes accumulate, confidence increases and model order within provider-diversity constraints can improve. This is an operational suitability estimate, not a coding-intelligence benchmark.
+
+A failed or incomplete catalogue scan, an empty candidate set, or a pool replacement blocked by active claims leaves the last healthy pool intact. The next scheduled refresh retries. A successful replacement is committed through the model-capacity state repository's atomic transaction.
+
 ## Paid last-resort admission
 
 `paidReserve` is an admission allowance in cents per paid slot per rolling hour. The default is 5 cents per paid slot. Set it to `0` or `false` to disable paid admission, or provide a positive numeric value.

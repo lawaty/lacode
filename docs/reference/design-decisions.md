@@ -106,7 +106,7 @@ The builder must prefer provider diversity over raw score when the pool is overs
 
 **Rationale:** A high-scoring but provider-concentrated pool can lose most of its capacity when one provider or shared quota bucket becomes unavailable. Slot count alone is not capacity; weights and concurrency ceilings express parallel capacity, while quota domains express correlated failure.
 
-**Current implementation status:** The pure selector accepts explicit provider policies and has provisional OpenCode Go per-model and OpenCode free shared-bucket defaults. A user-configurable provider quota manifest reader now supports shared, per-model, and grouped domains. It is not yet connected to an automatic catalogue scan or scheduled pool refresh, so it is not yet an active live pool-generation pipeline.
+**Current implementation status:** The selector, provider quota manifest, connected-provider catalogue reader, telemetry-informed operational scorer, and scheduled refresh pipeline are implemented. Automatic generation is enabled when no manual pool is configured; manual plugin options and pool files take precedence. Refresh is conservative: only explicitly zero-cost catalogue models enter the ordinary pool, and incomplete/empty scans or claim-blocked replacements retain the previous pool.
 
 **Constraints:**
 - Provider manifest is the source of truth for shared-provider versus per-model quota independence; unknown providers are treated as shared until evidence says otherwise.
@@ -124,13 +124,13 @@ Model Capacity maintains durable operational statistics independently for each m
 
 Record deduplicated worker-run observations with outcome (completed, failed, aborted, stalled), input/output token usage, and duration where available. The optional user-intervention field is part of the domain contract but is not yet populated by runtime instrumentation. Record rate-limit events separately. At each rate-limit event, capture the work processed since the previous event for the affected shared quota bucket, including per-model contributions, then begin a new observation window. Preserve cumulative outcome/token totals and rate-limit samples across restarts. Current measurements describe worker runs, not end-to-end parent-task quality; missing OpenCode usage data is represented as zero and is not billing-grade accounting.
 
-OpenCode Go and OpenCode free capacity are initial high-priority hypotheses based on operational experience, not fixed 20x/10x quota multipliers. Do not encode unverified quota ratios as facts. As evidence accumulates, estimate sustainable capacity and reliability with uncertainty-aware statistics. The current domain exposes confidence-shrunk reliability and separate confidence for observed rate-limit samples; a sustainable-capacity model and adaptive allocation policy remain future work.
+OpenCode Go and OpenCode free capacity are initial high-priority hypotheses based on operational experience, not fixed 20x/10x quota multipliers. Do not encode unverified quota ratios as facts. The scorer now uses confidence-shrunk completion reliability and observed tokens/tasks before rate limits to rank candidates. These signals affect candidate order within provider-diversity and quota constraints; provider weights and parallel ceilings remain explicit policy values until enough comparable evidence exists to calibrate them safely.
 
 Adaptive allocation must be bounded and reversible. It must distinguish model quality from provider quota exhaustion, respect authoritative availability/cooldown and shared-bucket identity, avoid overreacting to small samples, and retain limited exploration of alternatives. No learning-based policy may override hard provider/model limits, paid-slot admission, or explicit user exclusions. Task category/complexity should be considered before comparing success rates across materially different workloads.
 
 **Rationale:** Static provider preferences are useful starting priors, but actual throughput, exhaustion behavior, and task outcomes vary by account, model, provider, and over time. Durable evidence lets LaCode improve its pool without treating guesses as quota facts.
 
-**Implementation boundary:** Instrumentation, durable statistics, and initial confidence-aware reliability estimates precede adaptive reordering. Sustainable-capacity calibration, confidence/hysteresis rules for changing weights, and comparative evaluation are still required before the selector changes automatically.
+**Implementation boundary:** Instrumentation, durable statistics, confidence-aware reliability/capacity estimates, and adaptive candidate ranking are implemented. Dynamic weight calibration, confidence/hysteresis rules for changing provider capacity, task-class-aware comparisons, and comparative evaluation are still required before the system changes configured weights automatically.
 
 
 ## D-023 — Separate quota topology from slot availability and cooldown

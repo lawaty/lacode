@@ -1,5 +1,5 @@
 import { tool } from "@opencode-ai/plugin"
-import { operationalRates, type OperationalAggregate, type OperationalStatistics } from "../../domain/operational-statistics.ts"
+import { estimateOperationalSuitability, operationalRates, type OperationalAggregate, type OperationalStatistics } from "../../domain/operational-statistics.ts"
 
 type OperationalTelemetryReader = { snapshot(): Promise<OperationalStatistics> }
 
@@ -15,13 +15,15 @@ function average(value: number | undefined): string {
 function renderGroup(title: string, records: Record<string, OperationalAggregate>): string[] {
   const entries = Object.entries(records).sort((a, b) => b[1].attempted - a[1].attempted || a[0].localeCompare(b[0]))
   if (!entries.length) return [title, "(no observations yet)"]
-  const headers = ["IDENTITY", "ATTEMPTS", "DONE", "FAILED", "COMPLETE", "IN TOKENS", "OUT TOKENS", "TOKENS/LIMIT"]
+  const headers = ["IDENTITY", "ATTEMPTS", "DONE", "FAILED", "ABORT", "STALL", "COMPLETE", "CONF", "IN TOKENS", "OUT TOKENS", "TOKENS/LIMIT", "LIMIT CONF"]
   const rows = entries.map(([identity, stats]) => {
     const rates = operationalRates(stats)
+    const estimate = estimateOperationalSuitability(stats)
     return [
       identity, count(stats.attempted), count(stats.completed), count(stats.failed),
-      percent(rates.completionRate), count(stats.inputTokens), count(stats.outputTokens),
-      average(rates.averageTokensPerRateLimit),
+      count(stats.aborted), count(stats.stalled), percent(rates.completionRate),
+      percent(estimate.reliabilityConfidence), count(stats.inputTokens), count(stats.outputTokens),
+      average(rates.averageTokensPerRateLimit), percent(estimate.rateLimitConfidence),
     ]
   })
   const widths = headers.map((header, index) => Math.min(32, Math.max(header.length, ...rows.map(row => row[index].length))))
@@ -37,12 +39,12 @@ export function createPoolStatsTool(telemetry: OperationalTelemetryReader) {
     args: {},
     execute: async () => {
       const snapshot = await telemetry.snapshot()
-      const hasData = Object.values(snapshot.models).some(value => value.attempted > 0) ||
-        Object.values(snapshot.providers).some(value => value.attempted > 0)
+      const hasData = Object.values(snapshot.models).some(value => value.attempted > 0 || value.rateLimitEvents > 0) ||
+        Object.values(snapshot.providers).some(value => value.attempted > 0 || value.rateLimitEvents > 0)
       if (!hasData) return "No operational execution observations have been recorded yet."
       const lines = [
         "LaCode operational statistics",
-        "Success is completed worker runs divided by observed worker runs. Token totals are cumulative.",
+        "Completion is completed worker runs divided by observed runs. CONF and LIMIT CONF show evidence confidence; token totals are cumulative.",
         "",
         ...renderGroup("MODELS", snapshot.models),
         "",

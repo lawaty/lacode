@@ -40,7 +40,7 @@ function eligibleCandidates(
   const seen = new Set<string>()
   return candidates
     .filter(candidate => {
-      if (!candidate || typeof candidate.model !== "string" || !/^[^/]+\\/.+/.test(candidate.model)) return false
+      if (!candidate || typeof candidate.model !== "string" || !/^[^/]+\/.+/.test(candidate.model)) return false
       if (!Number.isFinite(candidate.score) || candidate.score < (policy.minimumScore ?? 0)) return false
       if (candidate.context !== undefined && candidate.context < (policy.minimumContext ?? 0)) return false
       if (policy.excludedModels?.has(candidate.model)) return false
@@ -82,7 +82,9 @@ export function selectPrimaryPool(
   const providerCapacities = new Map<string, number>()
 
   const add = (candidate: PoolCandidate, weight: number, domain: string, reserved = false) => {
-      if (!candidate || typeof candidate.model !== "string" || !/^[^/]+\/.+/.test(candidate.model)) return false
+    const limit = reserved ? poolSize : primaryLimit
+    if (!candidate || typeof candidate.model !== "string" || !/^[^/]+\/.+/.test(candidate.model)) return false
+    if (selected.length >= limit || selectedModels.has(candidate.model) || usedDomains.has(domain)) return false
     const provider = providerOf(candidate.model)
     const providerPolicy = providerPolicies[provider]
     const providerCapacity = providerCapacities.get(provider) ?? 0
