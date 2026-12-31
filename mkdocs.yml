@@ -9,6 +9,13 @@ site_dir: site
 
 theme:
   name: readthedocs
+  search_index_only: true
+
+extra_css:
+  - stylesheets/extra.css
+
+extra_javascript:
+  - javascript/search.js
 
 nav:
   - Home: index.md

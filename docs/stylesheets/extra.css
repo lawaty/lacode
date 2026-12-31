@@ -1,0 +1,8 @@
+/*
+ * The readthedocs theme caps the content column at 800px and pins it to the
+ * left once the viewport is wider than 1100px, leaving the right side empty.
+ * Let the content use the full space beside the 300px navigation instead.
+ */
+.wy-nav-content {
+    max-width: none;
+}
