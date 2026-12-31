@@ -83,6 +83,8 @@ test("preserves a cooling or quarantined ordinary slot until its slot evidence r
       free("opencode-go/healthy", "opencode-go"),
       free("opencode-go/new", "opencode-go"),
       free("openrouter/new", "openrouter"),
+      free("anthropic/new", "anthropic"),
+      free("google/new", "google"),
     ] }) },
     statistics: { snapshot: async () => emptyOperationalStatistics() },
     policy: { read: async () => ({ poolSize: 4 }) },
@@ -91,6 +93,8 @@ test("preserves a cooling or quarantined ordinary slot until its slot evidence r
   })
   const result = await refresher.refresh()
   assert.equal(result.applied, true)
+  assert.equal(result.selected, 4)
+  assert.equal(written.length, 6)
   assert.ok(written.some(slot => slot.model === "opencode-go/limited" && slot.index === 1))
   assert.ok(written.some(slot => slot.model === "opencode-go/healthy" && slot.index === 2))
   assert.equal(result.preservedCoolingOrQuarantined, 2)

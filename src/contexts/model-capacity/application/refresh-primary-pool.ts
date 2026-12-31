@@ -50,18 +50,14 @@ export function createPrimaryPoolRefresher(options: {
       })
       const protectedModels = new Set(protectedSlots.map(slot => slot.model))
       const protectedOrdinaryCount = protectedSlots.filter(slot => !slot.standby && !slot.lastResort).length
-      // Cooldown/quarantine slots retain their identity until recovery, and
-      // consume a pool position rather than silently resetting their evidence.
-      const effectivePolicy = {
-        ...policy,
-        poolSize: Math.max(0, policy.poolSize - protectedOrdinaryCount),
-      }
+      // Cooling/quarantined slots keep their identity but do not consume an
+      // active pool position; fill the configured pool with healthy alternatives.
       // Ordinary pool slots must be demonstrably free. Paid capacity stays in the explicit last-resort path.
       const freeModels = catalogue.models.filter(model =>
         model.costInput === 0 && model.costOutput === 0 && !protectedModels.has(model.model),
       )
       const candidates = scoreDiscoveredModels(freeModels, statistics, policy.providerPolicies)
-      const selected = selectPrimaryPool(candidates, effectivePolicy)
+      const selected = selectPrimaryPool(candidates, policy)
       if (!selected.length) {
         const excludedCurrent = current.slots.filter(slot => explicitExclusions.has(slot.model))
         if (excludedCurrent.length) {
