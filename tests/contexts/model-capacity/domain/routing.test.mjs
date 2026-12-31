@@ -87,6 +87,16 @@ test("cooldown and quarantine are isolated to the affected slot when models are 
   assert.deepEqual(result.primary.map(slot => slot.index), [2])
 })
 
+test("a replacement model does not inherit the previous model's slot cooldown", () => {
+  const oldSlot = parseSlots({ slots: [{ model: "p/old" }] }).slots[0]
+  const replacement = parseSlots({ slots: [{ model: "p/new" }] }).slots[0]
+  const cooldowns = new Map([["slot:1:p/old", {
+    model: "p/old", slotIndex: 1, until: 100000, strikes: 1, reason: "quota", lastFailureAt: 0,
+  }]])
+  const result = routingSlots([replacement], snapshot([], cooldowns), {}, 0)
+  assert.deepEqual(result.primary.map(slot => slot.model), ["p/new"])
+})
+
 test("keeps OpenCode alpha and beta preview models routable", () => {
   const configured = parseSlots({ slots: [
     { model: "p/alpha" }, { model: "p/beta" },

@@ -13,7 +13,7 @@ export type RoutingResult = { primary: ModelSlot[]; lastResort: ModelSlot[] }
 export const providerOf = (model: string) => model.split("/", 1)[0] ?? ""
 export const quotaBucket = (slot: ModelSlot) => slot.bucket ?? slot.model
 export const slotCeiling = (slot: ModelSlot) => slot.ceiling ?? slot.weight
-export const slotCooldownKey = (slot: ModelSlot) => "slot:" + slot.index
+export const slotCooldownKey = (slot: ModelSlot) => "slot:" + slot.index + ":" + slot.model
 
 function cooldownFor(slot: ModelSlot, snapshot: CapacitySnapshot): ModelCooldown | undefined {
   return snapshot.cooldowns.get(slotCooldownKey(slot)) ??

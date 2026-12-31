@@ -39,7 +39,7 @@ export const emptyQuotaState = (): QuotaState => ({
   cooldowns: {}, strikes: {}, quarantined: [], quarantinedSlots: [],
 })
 
-const slotKey = (index: number) => "slot:" + index
+const slotKey = (index: number, model: string) => "slot:" + index + ":" + model
 const modelKey = (model: string) => "model:" + model
 
 export function recordModelFailure(
@@ -50,7 +50,7 @@ export function recordModelFailure(
   const matchedSlot = input.slotIndex === undefined
     ? undefined
     : slots.find(slot => slot.index === input.slotIndex && slot.model === input.model)
-  const key = matchedSlot ? slotKey(matchedSlot.index) : modelKey(input.model)
+  const key = matchedSlot ? slotKey(matchedSlot.index, matchedSlot.model) : modelKey(input.model)
   const previous = state.strikes[key]
   const countable = input.kind !== "unavailable"
   const strikes = !countable ? previous?.count ?? 0
