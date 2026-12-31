@@ -86,7 +86,12 @@ export function selectPrimaryPool(
   const others = eligible.filter(item => providerOf(item.model) !== goProvider && providerOf(item.model) !== freeProvider)
 
   const selected: Array<{ candidate: PoolCandidate; weight: number; bucket?: string }> = []
-  const primaryLimit = Math.max(0, poolSize - (free.length ? 1 : 0))
+  const freePolicy = providerPolicies[freeProvider]
+  const freeCanUseIndependentSlots = freePolicy?.quotaScope === "per-model" || freePolicy?.quotaScope === "grouped"
+  const freeSlotLimit = free.length
+    ? Math.min(free.length, freeCanUseIndependentSlots ? (freePolicy.maxSlots ?? 2) : 1)
+    : 0
+  const primaryLimit = Math.max(0, poolSize - freeSlotLimit)
   const selectedModels = new Set<string>()
   const usedDomains = new Set<string>()
   const providerCounts = new Map<string, number>()
@@ -160,14 +165,18 @@ export function selectPrimaryPool(
   }
 
   if (selected.length < poolSize && free.length) {
-    const candidate = free[0]
-    const domain = quotaDomain(candidate, providerPolicies[freeProvider] ?? { quotaScope: "shared", bucket: "opencode" })
-    const weight = Math.min(
-      providerPolicies[freeProvider]?.weight ?? freeWeight,
-      providerPolicies[freeProvider]?.maxWeight ?? freeWeight,
-      remainingProviderCapacity(freeProvider),
-    )
-    if (weight > 0) add(candidate, weight, domain, true)
+    const maxFreeSlots = freeCanUseIndependentSlots ? (freePolicy.maxSlots ?? 2) : 1
+    for (const candidate of free.slice(0, maxFreeSlots)) {
+      if (selected.length >= poolSize) break
+      if ((providerCounts.get(freeProvider) ?? 0) >= maxFreeSlots) break
+      const domain = quotaDomain(candidate, freePolicy ?? { quotaScope: "shared", bucket: "opencode" })
+      const weight = Math.min(
+        freePolicy?.weight ?? freeWeight,
+        freePolicy?.maxWeight ?? (freePolicy?.weight ?? freeWeight),
+        remainingProviderCapacity(freeProvider),
+      )
+      if (weight > 0) add(candidate, weight, domain, true)
+    }
   }
 
   return selected.map(({ candidate, weight, bucket }, index) => ({

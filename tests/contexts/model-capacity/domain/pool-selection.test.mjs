@@ -190,3 +190,22 @@ test("uses a provider's preferred weight when no separate maximum is declared", 
   })
   assert.equal(slots[0].weight, 2)
 })
+
+
+test("allows multiple OpenCode free tail slots only when their quota domains are declared independent", () => {
+  const slots = selectPrimaryPool([
+    candidate("opencode-go/a", 100),
+    candidate("opencode/free-a", 90),
+    candidate("opencode/free-b", 89),
+  ], {
+    poolSize: 4,
+    providerPolicies: {
+      "opencode-go": { quotaScope: "per-model", maxSlots: 3, maxWeight: 4 },
+      opencode: { quotaScope: "per-model", maxSlots: 2, weight: 4 },
+    },
+  })
+  assert.deepEqual(slots.map(slot => slot.model), [
+    "opencode-go/a", "opencode/free-a", "opencode/free-b",
+  ])
+  assert.deepEqual(slots.slice(1).map(slot => slot.weight), [4, 4])
+})
