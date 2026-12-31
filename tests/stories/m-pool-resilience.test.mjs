@@ -32,7 +32,7 @@ test("[US-59] a saturated primary admits a standby and overflow prefers a divers
   assert.equal(picked?.index, 4, "a saturated primary pool must admit a standby for overflow")
 })
 
-test("[US-59] refresh diversity trims concentration, disjoints providers and expires exclusions", () => {
+test("[US-59] refresh diversity trims concentration, expires exclusions, and allows same-provider standbys", () => {
   const trimmed = selection.applyProviderDiversity([
     { model: "p/a", weight: 4 },
     { model: "p/b", weight: 4 },
@@ -53,13 +53,13 @@ test("[US-59] refresh diversity trims concentration, disjoints providers and exp
 
   const expired = selection.parsePoolDirectives("# exclude-provider: mistral until 2026-12-01\n", Date.parse("2026-12-02T00:00:00Z"))
   assert.equal(expired.has("mistral"), false, "an expired exclusion must lift automatically")
-  const standbys = selection.selectStandbys(
-    { providers: [
-      { provider: "google", rows: [{ model: "google/x", ok: true, score: 90, context: 131072 }] },
-      { provider: "groq", rows: [{ model: "groq/y", ok: true, score: 80, context: 131072 }] },
-    ] },
-    { excludeProviders: new Set(["google"]) },
-  )
+  const scoreRows = { providers: [
+    { provider: "google", rows: [{ model: "google/x", ok: true, score: 90, context: 131072 }] },
+    { provider: "groq", rows: [{ model: "groq/y", ok: true, score: 80, context: 131072 }] },
+  ] }
+  const shared = selection.selectStandbys(scoreRows)
+  assert.deepEqual(shared.map((slot) => slot.model), ["google/x", "groq/y"], "standbys may use any provider by default")
+  const standbys = selection.selectStandbys(scoreRows, { excludeProviders: new Set(["google"]) })
   assert.deepEqual(standbys.map((slot) => slot.model), ["groq/y"])
 })
 

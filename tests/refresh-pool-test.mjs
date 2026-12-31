@@ -167,6 +167,51 @@ test("carried-over standby drops models present in excludedModels (degraded scan
   assert.ok(text.includes("groq/old-ok"), `healthy standby model must be preserved:\n${text}`)
 })
 
+test("carried-over same-provider standbys survive a degraded scan under enforceDiversity", () => {
+  const current = [
+    ...CURRENT_POOL.trimEnd().split("\n"),
+    "",
+    "# --- standby ---",
+    "openrouter/standby-same:free  1  c:256000  b:openrouter",
+    "google/standby-other  1  c:131072",
+    "",
+  ].join("\n")
+  const { text } = buildPool({
+    scores: makeScores({ providers: [] }),
+    currentPoolText: current,
+    now: NOW,
+    enforceDiversity: true,
+  })
+  assert.ok(text.includes("openrouter/standby-same:free"), `same-provider standby must be preserved:\n${text}`)
+  assert.ok(text.includes("google/standby-other"), `disjoint standby must be preserved:\n${text}`)
+})
+
+test("carried-over standbys drop primary models, paid models, and paid-winner providers", () => {
+  const current = [
+    ...CURRENT_POOL.trimEnd().split("\n"),
+    "",
+    "# --- standby ---",
+    "openrouter/cohere/north-mini-code:free  1  c:256000  b:openrouter",
+    "google/paid-other  1  c:131072",
+    "google/standby-paid-provider  1  c:131072",
+    "mistral/healthy-standby  1  c:131072  b:mistral",
+    "",
+  ].join("\n")
+  const scores = makeScores({
+    providers: [],
+    paidReserve: { winners: [{ ...RESERVE_WINNER, model: "google/paid-other" }] },
+  })
+  const { text } = buildPool({ scores, currentPoolText: current, now: NOW, enforceDiversity: true })
+  assert.equal(
+    (text.match(/^openrouter\/cohere\/north-mini-code:free\b/gm) || []).length,
+    1,
+    `a standby duplicating a primary model must be dropped:\n${text}`,
+  )
+  assert.ok(!text.includes("google/paid-other  1"), `a standby duplicating a paid model must be dropped:\n${text}`)
+  assert.ok(!text.includes("google/standby-paid-provider"), `a standby on a paid-winner provider must be dropped:\n${text}`)
+  assert.ok(text.includes("mistral/healthy-standby"), `a healthy disjoint standby must be preserved:\n${text}`)
+})
+
 test("healthy scan replaces the standby block wholesale", () => {
   const current = [
     ...CURRENT_POOL.trimEnd().split("\n"),
@@ -1089,6 +1134,7 @@ test("[US-58] enforceDiversity trims concentration, allows same-provider standby
     providers: [
       { provider: "mistral", rows: [{ model: "mistral/standby-other", ok: true, score: 90, context: 131072 }] },
       { provider: "openrouter", rows: [{ model: "openrouter/standby-same", ok: true, score: 95, context: 131072 }] },
+      { provider: "google", rows: [{ model: "google/standby-paid", ok: true, score: 99, context: 131072 }] },
     ],
   })
   const built = buildPool({ scores, currentPoolText: CURRENT_POOL, now: NOW, enforceDiversity: true })
@@ -1098,6 +1144,8 @@ test("[US-58] enforceDiversity trims concentration, allows same-provider standby
   assert.ok(built.text.includes("google/paid-other"), "a paid winner on a disjoint provider stays")
   assert.ok(built.text.includes("mistral/standby-other"), "a standby on a disjoint provider is included")
   assert.ok(built.text.includes("openrouter/standby-same"), "a standby may share a provider with a primary slot")
+  assert.ok(built.text.includes("openrouter/standby-same  1  c:131072  b:openrouter"), "a computed standby carries its shared bucket")
+  assert.ok(!built.text.includes("google/standby-paid"), "a computed standby on a paid-winner provider must be excluded")
 })
 
 test("a degenerate scan never replaces a healthy pool file", () => {

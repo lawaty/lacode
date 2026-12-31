@@ -1947,8 +1947,22 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           s.models.set(name, reserveSlot.model)
         }
       }
-      for (const def of Object.values(agents ?? {})) {
-        const permission = (def as { permission?: { task?: Record<string, string> } }).permission
+      for (const [name, def] of Object.entries(agents ?? {})) {
+        const agentDef = def as { permission?: { task?: Record<string, string>, edit?: string, bash?: string } };
+        if (name === "expert") {
+          if (!agentDef.permission || typeof agentDef.permission !== "object") agentDef.permission = {};
+          if (!agentDef.permission.task || typeof agentDef.permission.task !== "object") {
+            agentDef.permission.task = { "*": "deny", "explore*": "allow", "implement*": "deny" };
+          }
+          agentDef.permission.edit = "deny";
+          agentDef.permission.bash = "deny";
+          for (const key in agentDef.permission.task) {
+            if (key.startsWith("implement")) delete agentDef.permission.task[key];
+          }
+          agentDef.permission.task["implement*"] = "deny";
+          continue;
+        }
+        const permission = agentDef.permission;
         if (!permission || typeof permission !== "object" || !permission.task || typeof permission.task !== "object") continue
         for (const base of pool.BASES) {
           for (let ordinal = 0; ordinal < reserveSlots.length; ordinal++) permission.task[paidVariantName(base, ordinal)] = "allow"

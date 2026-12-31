@@ -9,6 +9,17 @@ commit as the changelog entry it describes.
 
 ## [Unreleased]
 
+## [3.0.0-beta.19] — preserve same-provider standbys and lock down expert delegation (2026-12-31)
+
+### Fixed
+
+- Preserved/carried-over standby entries now follow the same rule as freshly selected standbys under provider diversity: they may share a provider with a primary slot, while primary/paid duplicate models and paid-winner providers are still excluded. This fixes standby collapse on degraded scans after the beta.18 change.
+
+### Changed
+
+- Expert agent permissions now force `edit`/`bash` to deny and deny `implement*` task delegation while keeping `explore*` allowed.
+- Added regression coverage for preserved same-provider standbys, duplicate/paid exclusion, standby bucket tokens, story coverage, and expert permission enforcement.
+
 ## [3.0.0-beta.18] — standbys may share providers with primaries (2026-12-31)
 
 ### Changed

@@ -275,16 +275,43 @@ export function buildPool(input) {
     }
   }
   const primaryProviders = new Set(selection.map((entry) => providerOf(entry.model)))
+  const primaryModels = new Set(selection.map((entry) => entry.model))
+  // Paid last resort: up to two lines, after the standby block. Never part of
+  // `selection`. Always written when the scan found winners so the tier stays
+  // warm; `paidReserve` (the hourly cap) is a runtime gate, 0 = disabled.
+  const paidWinners = (Array.isArray(scores?.paidReserve?.winners)
+    ? scores.paidReserve.winners
+    : scores?.paidReserve?.winner
+      ? [scores.paidReserve.winner]
+      : [])
+    .filter((winner) => winner && typeof winner.model === "string" && winner.model.includes("/"))
+    .filter((winner) => !enforceDiversity || !primaryProviders.has(providerOf(winner.model)))
+    .slice(0, 2)
+  const paidWinnerModels = new Set(paidWinners.map((winner) => winner.model))
+  const paidWinnerProviders = new Set(enforceDiversity ? paidWinners.map((winner) => providerOf(winner.model)) : [])
+  if (enforceDiversity) {
+    const droppedPaid = (Array.isArray(scores?.paidReserve?.winners)
+      ? scores.paidReserve.winners
+      : scores?.paidReserve?.winner
+        ? [scores.paidReserve.winner]
+        : [])
+      .filter((winner) => winner && typeof winner.model === "string" && winner.model.includes("/") && primaryProviders.has(providerOf(winner.model)))
+    if (droppedPaid.length > 0) {
+      warnings.push(`paid reserve shares a provider with the free pool (${droppedPaid.map((winner) => winner.model).join(", ")}); keeping it out of the regenerated reserve`)
+    }
+  }
   const { header } = splitHeaderAndSlots(input?.currentPoolText ?? "")
   const existingStandby = extractStandbyBlock(input?.currentPoolText ?? "")
-  // Drop provably-dead standby entries before the never-shrink comparison so a
-  // model with a recorded hard failure cannot survive across refreshes.
+  // Drop dead, duplicate, or reserved-provider standby entries before the
+  // never-shrink comparison. Same-provider standbys are allowed; primary/paid
+  // models and paid-winner providers are not.
   const existingStandbyFiltered = (() => {
     const kept = existingStandby.filter((line) => {
       const parsed = parsePoolSlots(line)
       if (parsed.length === 0) return true
       if (parsed.some((entry) => excluded.has(entry.model))) return false
-      if (enforceDiversity && parsed.some((entry) => primaryProviders.has(providerOf(entry.model)))) return false
+      if (parsed.some((entry) => primaryModels.has(entry.model) || paidWinnerModels.has(entry.model))) return false
+      if (enforceDiversity && parsed.some((entry) => paidWinnerProviders.has(providerOf(entry.model)))) return false
       return true
     })
     return kept.some((line) => parsePoolSlots(line).length > 0) ? kept : []
@@ -301,28 +328,6 @@ export function buildPool(input) {
       warnings,
     ),
   )
-  // Paid last resort: up to two lines, after the standby block. Never part of
-  // `selection`. Always written when the scan found winners so the tier stays
-  // warm; `paidReserve` (the hourly cap) is a runtime gate, 0 = disabled.
-  const paidWinners = (Array.isArray(scores?.paidReserve?.winners)
-    ? scores.paidReserve.winners
-    : scores?.paidReserve?.winner
-      ? [scores.paidReserve.winner]
-      : [])
-    .filter((winner) => winner && typeof winner.model === "string" && winner.model.includes("/"))
-    .filter((winner) => !enforceDiversity || !primaryProviders.has(providerOf(winner.model)))
-    .slice(0, 2)
-  if (enforceDiversity) {
-    const droppedPaid = (Array.isArray(scores?.paidReserve?.winners)
-      ? scores.paidReserve.winners
-      : scores?.paidReserve?.winner
-        ? [scores.paidReserve.winner]
-        : [])
-      .filter((winner) => winner && typeof winner.model === "string" && winner.model.includes("/") && primaryProviders.has(providerOf(winner.model)))
-    if (droppedPaid.length > 0) {
-      warnings.push(`paid reserve shares a provider with the free pool (${droppedPaid.map((winner) => winner.model).join(", ")}); keeping it out of the regenerated reserve`)
-    }
-  }
   const reserve = paidWinners.map(
     (winner) =>
       `${formatGeneratedLine(winner.model, 2, undefined, winner.context, undefined, winner.input, winner.output, warnings)}  lastresort`,
