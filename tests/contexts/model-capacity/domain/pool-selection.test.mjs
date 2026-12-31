@@ -169,3 +169,32 @@ test("uses a bounded exploration bonus for models without their own execution hi
   assert.equal(exploring[0].model, "provider/unseen")
   assert.equal(conservative[0].model, "provider/known")
 })
+
+
+test("uses a bounded exploration bonus for models without their own execution history", () => {
+  const candidates = [
+    { ...candidate("provider/known", 80), explorationConfidence: 1 },
+    { ...candidate("provider/unseen", 78), explorationConfidence: 0 },
+  ]
+  const exploring = selectPrimaryPool(candidates, {
+    poolSize: 1,
+    explorationBonus: 3,
+    providerPolicies: { provider: { quotaScope: "shared" } },
+  })
+  const conservative = selectPrimaryPool(candidates, {
+    poolSize: 1,
+    explorationBonus: 1,
+    providerPolicies: { provider: { quotaScope: "shared" } },
+  })
+  assert.equal(exploring[0].model, "provider/unseen")
+  assert.equal(conservative[0].model, "provider/known")
+})
+
+test("requires known context metadata when the pool policy sets a minimum", () => {
+  const slots = selectPrimaryPool([
+    { model: "provider/unknown-context", score: 100 },
+    candidate("provider/known-context", 80, 128_000),
+    candidate("opencode/free", 70, 128_000),
+  ], { poolSize: 4, minimumContext: 100_000 })
+  assert.deepEqual(slots.map(slot => slot.model), ["provider/known-context", "opencode/free"])
+})

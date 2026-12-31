@@ -51,7 +51,7 @@ function eligibleCandidates(
     .filter(candidate => {
       if (!candidate || typeof candidate.model !== "string" || !/^[^/]+\/.+/.test(candidate.model)) return false
       if (!Number.isFinite(candidate.score) || candidate.score < (policy.minimumScore ?? 0)) return false
-      if (candidate.context !== undefined && candidate.context < (policy.minimumContext ?? 0)) return false
+      if ((policy.minimumContext ?? 0) > 0 && (candidate.context === undefined || candidate.context < policy.minimumContext!)) return false
       if (policy.excludedModels?.has(candidate.model)) return false
       if (seen.has(candidate.model)) return false
       seen.add(candidate.model)
