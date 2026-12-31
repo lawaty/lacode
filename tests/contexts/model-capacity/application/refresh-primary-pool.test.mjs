@@ -147,3 +147,33 @@ test("applies explicit exclusions even when they leave no eligible candidates", 
   assert.equal(result.removedExcluded, 1)
   assert.deepEqual(written, [])
 })
+
+
+test("a quarantined shared-bucket slot does not cool its sibling, while allocation still selects only one active sibling", async () => {
+  let written
+  const current = {
+    slots: [{ index: 1, model: "provider/limited", bucket: "bucket:shared", weight: 1 }],
+    quota: {
+      cooldowns: {},
+      quarantinedSlots: ["slot:1:provider/limited"],
+    },
+  }
+  const refresher = createPrimaryPoolRefresher({
+    catalogue: { discover: async () => ({ authoritative: true, models: [
+      free("provider/limited", "provider"),
+      free("provider/healthy-a", "provider"),
+      free("provider/healthy-b", "provider"),
+    ] }) },
+    statistics: { snapshot: async () => emptyOperationalStatistics() },
+    policy: { read: async () => ({
+      poolSize: 1,
+      providerPolicies: { provider: { quotaScope: "shared", bucket: "shared", maxSlots: 1 } },
+    }) },
+    slots: { snapshot: async () => current, replaceSlots: async slots => { written = slots } },
+  })
+  const result = await refresher.refresh()
+  assert.equal(result.selected, 1)
+  assert.equal(written.length, 2)
+  assert.ok(written.some(slot => slot.model === "provider/limited" && slot.index === 1))
+  assert.ok(written.some(slot => slot.model !== "provider/limited"))
+})
