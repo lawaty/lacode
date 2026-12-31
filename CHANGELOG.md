@@ -9,6 +9,14 @@ commit as the changelog entry it describes.
 
 ## [Unreleased]
 
+## [3.0.0-beta.17] — shared buckets no longer spread timeouts (2026-12-31)
+
+### Changed
+
+- Shared `b:<provider>` buckets now expand only for confirmed account-wide quota/rate-limit or auth failures. Timeouts, hangs (`hang`), unresponsive/no-answer, empty responses, context overflow, model-missing, invalid-request and unclassified provider errors cool only the affected slot (`isBucketWideReason` allowlist; unknown reasons default to per-slot).
+- Per-slot failures keep their normal strike/backoff behavior; genuine shared quota/auth limits still bench the whole bucket.
+- Docs updated for shared-bucket semantics; tests added proving a single-slot timeout/hang/model failure leaves sibling models routable while quota/auth still benches siblings.
+
 ## [3.0.0-beta.16] — preflight timeouts are soft, not shared cooldowns (2026-12-31)
 
 ### Fixed
