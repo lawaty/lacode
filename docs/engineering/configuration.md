@@ -260,6 +260,6 @@ Example:
 }
 ```
 
-Unknown providers are treated as provider-wide shared quota for pool diversity. In grouped mode, models without an explicit mapping also fall back to one provider-wide domain. A shared bucket identifier can be reused across provider aliases when they consume the same upstream quota.
+OpenCode free is conservatively configured as one shared quota domain, so it contributes one fallback slot by default. If reliable account/provider evidence establishes independent per-model windows, change its `quotaScope` to `per-model` and set `maxSlots`; the builder will then allocate multiple independent free tail slots. Unknown providers are treated as provider-wide shared quota for pool diversity. In grouped mode, models without an explicit mapping also fall back to one provider-wide domain. A shared bucket identifier can be reused across provider aliases when they consume the same upstream quota.
 
 The provider manifest, connected catalogue reader, operational scorer, and scheduled refresh are wired into plugin startup. Automatic generation is used only when no manual pool source is configured.
