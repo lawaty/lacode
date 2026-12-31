@@ -9,6 +9,13 @@ commit as the changelog entry it describes.
 
 ## [Unreleased]
 
+## [3.0.0-beta.15] — context fit no longer reorders the pool (2026-12-31)
+
+### Fixed
+
+- Context-aware routing now uses `c:<context>` only to skip slots too small for the prompt. Among slots that are adequate, strict declaration order wins; previously the smallest adequate context was preferred, so a later 262k slot (Cartyssey slot 5/6) could outrank the earlier 1M `opencode-go` head slots even while they were available.
+- Updated routing docs/tests and added a regression test where an earlier 1M slot must beat a later 262k slot for a small prompt.
+
 ## [3.0.0-beta.14] — strict declaration-order routing (2026-12-30)
 
 ### Changed
