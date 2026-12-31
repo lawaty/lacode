@@ -3,8 +3,8 @@
 LaCode is organized feature-first. Each bounded context owns its domain model, application use cases, ports, and infrastructure/delivery adapters.
 
 - **Dispatch** — request, ordered startup attempts, retry boundary, worker receipt.
-- **Model Capacity** — model candidates, shared quota buckets, claims, cooldowns, paid admission, live pool status.
-- **Worker Lifecycle** — worker identity, progress, action/failure recurrence, stop/resume.
+- **Model Capacity** — model candidates, shared quota buckets, claims, cooldowns, paid admission, operational telemetry and adaptive pool evidence, live pool status.
+- **Worker Lifecycle** — worker identity, progress, action/failure recurrence, stop/resume, and authoritative worker-run outcome observation.
 - **Project Knowledge** — portable knowledge artifacts, validation, drift and health; Cartographer behavior is the compatibility reference.
 - **Autonomous Agent** — YKB primary-agent policy and delegation behavior.
 - **Permission Policy** — YOLO preference, scoped permission decisions, and persistent mode configuration.

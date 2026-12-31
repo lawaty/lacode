@@ -1,41 +1,34 @@
 # LaCode
 
-**A reliability and control layer for agent-assisted software development.**
+**A reliability and control layer for agent-assisted software development in OpenCode.**
 
-LaCode improves the reliability, economy, continuity, and observability of delegated coding work inside OpenCode. It handles the operational mechanics that should not consume the primary agent's attention: model capacity, dispatch, worker lifecycle, project knowledge, and session experience.
+LaCode makes delegated coding work more dependable, economical, continuous, and observable. It manages model capacity, dispatch, worker lifecycle, project knowledge, and the developer experience around long-running agent work.
 
-LaCode is OpenCode-specific at the runtime boundary. Its project knowledge and engineering principles remain portable.
+## Read the project top-down
 
-## Start here
+1. [Product overview](product/overview.md) — what LaCode is and what it aims to improve.
+2. [Problems and requirements](product/problems.md) — why the product exists.
+3. [Architecture overview](architecture/overview.md) — the system's overall shape and principles.
+4. [Bounded contexts](architecture/contexts.md) — the major capabilities and how they collaborate.
+5. [Capability scope](capabilities/retained-capabilities.md) — what is required, deferred, and its implementation status.
 
-- [Product overview](product/overview.md) — purpose, audience, goals, non-goals.
-- [Problems and requirements](product/problems.md) — the problems the system must solve.
-- [Architecture](architecture/overview.md) — structure and dependency rules.
-- [Bounded contexts](architecture/contexts.md) — ownership and boundaries.
-- [Domain model](architecture/domain-model.md) — concepts, states, invariants.
-- [Use cases](architecture/use-cases.md) — application behavior.
-- [Contracts](architecture/contracts.md) — runtime-independent boundaries.
-- [Design decisions](architecture/design-decisions.md) — accepted choices and rationale.
-- [Development method](engineering/development.md) — model-first and TDD workflow.
-- [Testing strategy](engineering/testing.md) — test layers and critical scenarios.
-- [Retained capabilities](capabilities/retained-capabilities.md) — useful behavior learned from the previous implementation.
+These pages provide the holistic view. They intentionally avoid detailed entity specifications and implementation contracts.
 
-## Design at a glance
+## Technical reference
 
-LaCode is a modular monolith, not a distributed platform. Its core is organized around bounded contexts and use cases. OpenCode, filesystem, provider, process, and operating-system APIs are infrastructure adapters. CLI/TUI, tools, hooks, and notifications are delivery mechanisms—not a separate presentation layer requirement.
+Consult these when changing a particular part of the system:
 
-```text
-OpenCode plugin entry
-        |
-  delivery adapters
-        |
-  application use cases
-        |
-  bounded contexts / domain policies
-        |
-  contracts (ports and DTOs)
-        |
-  infrastructure adapters
-```
+- [Domain model](reference/domain-model.md) — detailed concepts, states, and invariants.
+- [Application workflows](reference/use-cases.md) — use-case steps and failure handling.
+- [Contracts](reference/contracts.md) — ports, DTOs, and integration boundaries.
+- [Design decisions](reference/design-decisions.md) — accepted decisions, constraints, and rationale.
 
-The implementation should be small enough to understand, with abstractions introduced only to protect meaningful boundaries or invariants.
+## Engineering
+
+- [Development method](engineering/development.md)
+- [Testing strategy](engineering/testing.md)
+- [Configuration](engineering/configuration.md)
+
+## Architectural summary
+
+LaCode is a feature-first modular monolith. Each bounded context owns the domain, application, and infrastructure needed for its capability. OpenCode-specific behavior stays in feature-owned adapters. Entry points compose features; they do not own business policy.
