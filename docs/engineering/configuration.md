@@ -190,3 +190,43 @@ LaCode registers these OpenCode commands only when the project has not already d
 - `/context-init`, `/context-update`, and `/context-review` — ask Cartographer to initialize, update, or audit project context maps.
 
 The command templates delegate to the same feature-owned tools used by agents; they do not implement separate orchestration paths.
+
+
+## Provider quota topology
+
+Pool construction can read optional provider quota metadata from `$XDG_CONFIG_HOME/lacode/providers.json` (default: `~/.config/lacode/providers.json`). This file describes how model IDs share upstream quota; it does not set runtime cooldowns or quarantine sibling slots.
+
+Example:
+
+```json
+{
+  "version": 1,
+  "providers": {
+    "opencode-go": {
+      "quotaScope": "per-model",
+      "maxSlots": 3,
+      "maxWeight": 4
+    },
+    "opencode": {
+      "quotaScope": "shared",
+      "bucket": "opencode-account",
+      "maxSlots": 1,
+      "maxWeight": 4
+    },
+    "example-provider": {
+      "quotaScope": "grouped",
+      "modelBuckets": {
+        "example-provider/model-a": "example-account/group-1",
+        "example-provider/model-b": "example-account/group-1",
+        "example-provider/model-c": "example-account/group-2"
+      },
+      "maxSlots": 3,
+      "maxWeight": 2
+    }
+  }
+}
+```
+
+Unknown providers are treated as provider-wide shared quota for pool diversity. In grouped mode, models without an explicit mapping also fall back to one provider-wide domain. A shared bucket identifier can be reused across provider aliases when they consume the same upstream quota.
+
+The manifest reader and pure policy integration are present, but automatic provider discovery and scheduled pool generation are not yet wired into plugin startup. Until that pipeline is complete, configured slots continue to come from the existing pool configuration.

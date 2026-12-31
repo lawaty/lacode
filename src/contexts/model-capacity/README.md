@@ -23,6 +23,6 @@ These statistics are durable evidence for a later adaptive selector. OpenCode Go
 
 ## Quota topology versus cooldown
 
-Quota topology is a pool-builder input, not a runtime cooldown scope. The provider manifest/policy declares which models share provider quota domains; unknown topology is treated as shared when allocating slots. This prevents a pool from concentrating on multiple model IDs that all consume one upstream limit.
+Quota topology is a pool-builder input, not a runtime cooldown scope. The provider quota manifest at `~/.config/lacode/providers.json` (or `$XDG_CONFIG_HOME/lacode/providers.json`) declares shared, per-model, or grouped quota domains. Unknown topology is treated as shared when allocating slots. The reader is implemented, but automatic catalogue discovery and pool refresh do not yet consume it at plugin startup. This prevents a pool from concentrating on multiple model IDs that all consume one upstream limit.
 
 At runtime, each slot retains its own availability and cooldown evidence. Rate limits are attributed to the actual model/slot that encountered them. Sibling slots are not automatically benched, quarantined, or cooled because of shared quota membership. If later authoritative provider evidence proves a broader outage, that requires a separate explicit availability policy—not an implicit side effect of quota topology.
