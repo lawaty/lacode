@@ -78,7 +78,7 @@ A slot may also declare a shared quota bucket with `b:<name>` on the line (or a
 the sibling would spend the same exhausted window; without one, the model is its
 own bucket. The internal pool status view shows each shared bucket's effective capacity.
 
-`c:<context>` is the model's context window in tokens; the router uses it to prefer the smallest model that fits the task, and it is optional for hand-written lines.
+`c:<context>` is the model's context window in tokens; the router skips slots too small for the prompt and otherwise keeps declaration order, and it is optional for hand-written lines.
 
 Each slot gets a `notify` flag that controls the desktop "rate-limit reset"
 notice raised when a slot that was cooling for a quota/rate-limit reason becomes

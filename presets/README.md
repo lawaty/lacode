@@ -52,7 +52,7 @@ opencode/glm-5.3-flash-free               1       c:200000
 `#` starts a comment (whole-line or trailing), blank lines are ignored, and the
 weight is optional (default 1). `ceil:<max-parallel>` is optional and is the
 slot's hard concurrency cap (max parallel sessions); it must be at least the
-weight, and absent means the ceiling is the weight. `c:<context>` is the model's context window in tokens; the router uses it to prefer the smallest model that fits the task, and it is optional for hand-written lines. The rules are exactly the same as the JSON form
+weight, and absent means the ceiling is the weight. `c:<context>` is the model's context window in tokens; the router skips slots too small for the prompt and otherwise keeps declaration order, and it is optional for hand-written lines. The rules are exactly the same as the JSON form
 below: any number of slots, a model may repeat on another line, split on the
 first slash only. The loader accepts either shape in the same file, so a leading
 `{` means JSON and anything else means the flat form.

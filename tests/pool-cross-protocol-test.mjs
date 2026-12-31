@@ -86,6 +86,17 @@ test("[US-51] routing skips an earlier slot that lacks the needed context", () =
   )
 })
 
+test("[US-51] context fit never reorders slots that are both adequate", () => {
+  const ctxSlots = [
+    { index: 1, model: "opencode/large", weight: 1, context: 1_048_576 },
+    { index: 2, model: "mistral/small", weight: 1, context: 262_144 },
+  ]
+  const ctxState = { slots: ctxSlots, catalog: new Map() }
+  const ctxSnap = { counts: new Map(), cooling: new Map(), siblings: [], own: new Map(), dirReady: true }
+  const picked = pool.pickSlot(ctxState, ctxSnap, 50_000)
+  assert.equal(picked?.index, 1, "the earlier adequate slot must win even when a later slot has a smaller context")
+})
+
 test("[US-51] pickTrustedSlot does not overflow a saturated verified slot while another routable slot has room", async () => {
   const probe = await import(join(HERE, "..", "src", "lib", "probe.ts"))
   const trustedState = {

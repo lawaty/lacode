@@ -315,7 +315,7 @@ slot with its own weight and ceiling — so to give a model more capacity, raise
 its ceiling or list it again.
 
 A pool line can carry more than a model and a weight. `c:<context>` is the
-model's context window in tokens, so the router can prefer the smallest model
+model's context window in tokens, so the router can skip slots that are too small
 that fits. `b:<name>` puts the slot in a shared quota bucket: a limit on any
 member benches the whole group, because a sibling would spend the same exhausted
 window. `tpm:<tokens/min>` is a token-rate budget — effective capacity is the

@@ -2429,25 +2429,26 @@ export function pickSlot(
       // is full" -- a cooling slot frees the others.
       return pickByPass(pickFrom, snap.counts) ?? pickFrom.reduce(leastLoaded, pickFrom[0])
     }
-    const adequate = pickFrom.filter((slot) => effective(slot) >= neededContext)
-    const adequateKnown = adequate.filter((slot) => Number.isFinite(effective(slot)))
-    const candidates = adequate.length > 0 ? adequate : pickFrom
-    const smallest = (best: Slot, slot: Slot) =>
-      Number.isFinite(effective(slot)) && effective(slot) < effective(best) ? slot : best
-    if (adequateKnown.length === 0) {
-      // No known adequate slot: prefer the largest known effective capacity among the
-      // candidates (best chance of fitting), then normal pass/load rules. Unknown
-      // slots are not preferred over known ones, so an adequate pool of only
-      // unknown slots still lands here.
-      const known = pickFrom.filter((slot) => Number.isFinite(effective(slot)))
-      if (known.length > 0) {
-        const largest = Math.max(...known.map((slot) => effective(slot)))
-        const largestSlots = known.filter((slot) => effective(slot) === largest)
-        return pickByPass(largestSlots, snap.counts) ?? largestSlots.reduce(leastLoaded, largestSlots[0])
-      }
-      return pickByPass(candidates, snap.counts) ?? candidates.reduce(leastLoaded, candidates[0])
+    const adequateKnown = pickFrom.filter(
+      (slot) => Number.isFinite(effective(slot)) && effective(slot) >= neededContext,
+    )
+    if (adequateKnown.length > 0) {
+      // Context only filters out slots too small for the prompt. Among known slots
+      // that fit, declaration order wins — do not reorder toward a smaller context.
+      return pickByPass(adequateKnown, snap.counts) ?? adequateKnown.reduce(leastLoaded, adequateKnown[0])
     }
-    return pickByPass(candidates, snap.counts, smallest) ?? candidates.reduce(leastLoaded, candidates[0])
+    // No known slot is large enough: prefer the largest known effective capacity
+    // (best chance of fitting), then normal pass/load rules. Unknown-context slots
+    // are not preferred over known ones (fail-open only when nothing is known).
+    const known = pickFrom.filter((slot) => Number.isFinite(effective(slot)))
+    if (known.length > 0) {
+      const largest = Math.max(...known.map((slot) => effective(slot)))
+      const largestSlots = known.filter((slot) => effective(slot) === largest)
+      return pickByPass(largestSlots, snap.counts) ?? largestSlots.reduce(leastLoaded, largestSlots[0])
+    }
+    const adequateUnknown = pickFrom.filter((slot) => effective(slot) >= neededContext)
+    const candidates = adequateUnknown.length > 0 ? adequateUnknown : pickFrom
+    return pickByPass(candidates, snap.counts) ?? candidates.reduce(leastLoaded, candidates[0])
   }
   // Strict declaration-order priority: the earliest available slot under its
   // ceiling (and context-adequate when one is needed) always wins. A later slot
