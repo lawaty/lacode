@@ -119,7 +119,7 @@ export function selectPrimaryPool(
     const providerPolicy = providerPolicies[goProvider]
     if ((providerCounts.get(goProvider) ?? 0) >= (providerPolicy?.maxSlots ?? 3)) break
     const domain = quotaDomain(candidate, providerPolicy)
-    const weight = Math.min(goWeight, providerPolicy?.maxWeight ?? goWeight, remainingProviderCapacity(goProvider))
+    const weight = Math.min(providerPolicy?.weight ?? goWeight, providerPolicy?.maxWeight ?? goWeight, remainingProviderCapacity(goProvider))
     if (weight > 0 && add(candidate, weight, domain)) goCapacity += weight
   }
 
@@ -141,7 +141,7 @@ export function selectPrimaryPool(
     const providerPolicy = providerPolicies[provider]
     const first = byProvider.get(provider)![0]
     const domain = quotaDomain(first, providerPolicy)
-    const weight = Math.min(otherWeight, providerPolicy?.maxWeight ?? otherWeight, remainingProviderCapacity(provider))
+    const weight = Math.min(providerPolicy?.weight ?? otherWeight, providerPolicy?.maxWeight ?? otherWeight, remainingProviderCapacity(provider))
     if (weight > 0 && add(first, weight, domain)) otherCapacity += weight
   }
 
@@ -154,7 +154,7 @@ export function selectPrimaryPool(
       if (selected.length >= primaryLimit || otherCapacity >= otherParallelTarget) break
       if ((providerCounts.get(provider) ?? 0) >= maxSlots) break
       const domain = quotaDomain(candidate, providerPolicy)
-      const weight = Math.min(otherWeight, providerPolicy.maxWeight ?? otherWeight, remainingProviderCapacity(provider))
+      const weight = Math.min(providerPolicy.weight ?? otherWeight, providerPolicy.maxWeight ?? otherWeight, remainingProviderCapacity(provider))
       if (weight > 0 && add(candidate, weight, domain)) otherCapacity += weight
     }
   }
@@ -163,7 +163,7 @@ export function selectPrimaryPool(
     const candidate = free[0]
     const domain = quotaDomain(candidate, providerPolicies[freeProvider] ?? { quotaScope: "shared", bucket: "opencode" })
     const weight = Math.min(
-      freeWeight,
+      providerPolicies[freeProvider]?.weight ?? freeWeight,
       providerPolicies[freeProvider]?.maxWeight ?? freeWeight,
       remainingProviderCapacity(freeProvider),
     )

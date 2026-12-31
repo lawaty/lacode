@@ -93,13 +93,13 @@ test("allows multiple models only when provider manifest declares per-model quot
     poolSize: 6,
     providerPolicies: {
       "opencode-go": { quotaScope: "per-model", maxSlots: 3, maxWeight: 4 },
-      "model-limited": { quotaScope: "per-model", maxSlots: 2, maxWeight: 2 },
+      "model-limited": { quotaScope: "per-model", maxSlots: 2, weight: 2, maxWeight: 2 },
       opencode: { quotaScope: "shared", maxSlots: 1, maxWeight: 4 },
     },
   })
 
   assert.equal(slots.filter(slot => slot.model.startsWith("model-limited/")).length, 2)
-  assert.deepEqual(slots.filter(slot => slot.model.startsWith("model-limited/")).map(slot => slot.weight), [1, 1])
+  assert.deepEqual(slots.filter(slot => slot.model.startsWith("model-limited/")).map(slot => slot.weight), [2, 2])
 })
 
 test("excludes invalid, low-score, low-context, and explicitly excluded candidates", () => {

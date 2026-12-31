@@ -12,10 +12,10 @@ This is the initial vocabulary and invariant set. Prefer the smallest model that
 ## Model Capacity
 
 - **ModelCandidate:** model plus provider, score, capability/limit and routing metadata.
-- **ProviderPoolPolicy:** provider quota scope (shared or per-model), slot/weight limits, and optional parallel ceiling.
-- **PrimaryPoolPolicy:** deterministic Go-first capacity targets, provider-diversity rules, pool size, and exclusions.
+- **ProviderPoolPolicy:** provider quota scope (shared or per-model), preferred slot weight, slot/weight ceilings, and optional parallel ceiling.
+- **PrimaryPoolPolicy:** deterministic Go-first capacity targets, provider-diversity rules, pool size, exclusions, and bounded exploration.
 - **DiscoveredPoolModel:** connected catalogue metadata describing model capabilities, context/output limits, and published price.
-- **ScoredPoolCandidate:** candidate suitability score with reliability and rate-limit evidence confidence.
+- **ScoredPoolCandidate:** candidate suitability score with model/provider reliability, quota-domain capacity evidence, confidence, and exploration estimates.
 - **PoolRefresh:** application workflow that combines catalogue discovery, telemetry, provider policy, and atomic slot replacement.
 - **PoolSelection:** ordered primary slots with independent quota domains and explicit concurrency weights.
 - **QuotaDomain:** provider quota-sharing topology used only for pool construction and aggregate capacity estimation; may be provider-wide, per-model, grouped, or unknown.

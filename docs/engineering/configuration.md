@@ -247,6 +247,13 @@ Example:
         "example-provider/model-c": "example-account/group-2"
       },
       "maxSlots": 3,
+      "weight": 2,
+      "maxWeight": 2
+    },
+    "mistral": {
+      "quotaScope": "shared",
+      "maxSlots": 1,
+      "weight": 1,
       "maxWeight": 2
     }
   }

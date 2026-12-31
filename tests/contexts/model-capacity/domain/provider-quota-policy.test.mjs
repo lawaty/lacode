@@ -33,6 +33,7 @@ test("manifest parsing preserves built-in Go and OpenCode defaults and validates
         quotaScope: "grouped",
         modelBuckets: { "provider/a": "shared-a", "not-a-model": "ignored" },
         maxSlots: 3,
+        weight: 2,
         maxWeight: 2,
       },
       broken: { quotaScope: "invalid" },
@@ -41,6 +42,8 @@ test("manifest parsing preserves built-in Go and OpenCode defaults and validates
   assert.equal(result.manifest.providers["opencode-go"].quotaScope, "per-model")
   assert.equal(result.manifest.providers.opencode.quotaScope, "shared")
   assert.equal(result.manifest.providers.provider.quotaScope, "grouped")
+  assert.equal(result.manifest.providers.provider.weight, 2)
+  assert.equal(result.manifest.providers.provider.maxWeight, 2)
   assert.equal(result.manifest.providers.provider.modelBuckets["provider/a"], "shared-a")
   assert.equal(result.manifest.providers.broken, undefined)
   assert.equal(result.problems.length, 2)

@@ -7,6 +7,8 @@ export type ProviderQuotaPolicy = {
   /** Exact provider/model IDs mapped to independent named quota groups. */
   modelBuckets?: Readonly<Record<string, string>>
   maxSlots?: number
+  /** Preferred concurrency weight for each selected slot. */
+  weight?: number
   maxWeight?: number
   maxParallel?: number
 }
@@ -76,9 +78,11 @@ export function parseProviderQuotaManifest(
       continue
     }
     const maxSlots = raw.maxSlots === undefined ? undefined : positiveInteger(raw.maxSlots)
+    const weight = raw.weight === undefined ? undefined : positiveInteger(raw.weight)
     const maxWeight = raw.maxWeight === undefined ? undefined : positiveInteger(raw.maxWeight)
     const maxParallel = raw.maxParallel === undefined ? undefined : positiveInteger(raw.maxParallel)
     if (raw.maxSlots !== undefined && maxSlots === undefined) problems.push(provider + ": invalid maxSlots; ignored.")
+    if (raw.weight !== undefined && weight === undefined) problems.push(provider + ": invalid weight; ignored.")
     if (raw.maxWeight !== undefined && maxWeight === undefined) problems.push(provider + ": invalid maxWeight; ignored.")
     if (raw.maxParallel !== undefined && maxParallel === undefined) problems.push(provider + ": invalid maxParallel; ignored.")
     const modelBuckets: Record<string, string> = {}
@@ -100,6 +104,7 @@ export function parseProviderQuotaManifest(
       ...(bucket ? { bucket } : {}),
       ...(Object.keys(modelBuckets).length ? { modelBuckets } : {}),
       ...(maxSlots ? { maxSlots } : {}),
+      ...(weight ? { weight } : {}),
       ...(maxWeight ? { maxWeight } : {}),
       ...(maxParallel ? { maxParallel } : {}),
     }
