@@ -21,7 +21,7 @@ test("prioritizes multiple independent OpenCode Go models and preserves OpenCode
   assert.equal(slots[0].weight, 4)
   assert.equal(slots[1].weight, 4)
   assert.equal(slots.at(-1).weight, 3)
-  assert.equal(slots.at(-1).bucket, "provider:opencode")
+  assert.equal(slots.at(-1).bucket, "bucket:opencode")
   assert.equal(slots[0].bucket, "model:opencode-go/a")
 })
 
