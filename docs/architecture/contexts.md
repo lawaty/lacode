@@ -18,6 +18,8 @@ LaCode's bounded contexts represent its major product capabilities. Each context
 
 Timeline/history UI is deferred and has no active bounded context or runtime feature in the current delivery scope.
 
+Telemetry is intentionally a capability inside **Model Capacity**, not a separate bounded context. Worker Lifecycle reports attributed execution outcomes; Model Capacity owns their durable aggregation, quota-domain capacity evidence, confidence estimates, and use in future pool selection.
+
 ## How the main workflow fits together
 
 1. Dispatch asks Model Capacity for an eligible model and capacity claim.
