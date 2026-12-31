@@ -60,7 +60,7 @@ export function createPrimaryPoolRefresher(options: {
       const freeModels = catalogue.models.filter(model =>
         model.costInput === 0 && model.costOutput === 0 && !protectedModels.has(model.model),
       )
-      const candidates = scoreDiscoveredModels(freeModels, statistics)
+      const candidates = scoreDiscoveredModels(freeModels, statistics, policy.providerPolicies)
       const selected = selectPrimaryPool(candidates, effectivePolicy)
       if (!selected.length) {
         return { applied: false, reason: "No eligible unprotected provider models were found; retaining the previous pool.", selected: 0 }

@@ -61,8 +61,8 @@ test("provider history informs an unseen model without double-counting its own r
   const learned = scoreDiscoveredModel(model(), emptyOperationalAggregate(), providerHistory)!
   assert.ok(learned.reliability > unseen.reliability)
   assert.ok(learned.reliabilityConfidence > 0.9)
-  assert.ok(learned.capacityConfidence > 0.7)
-  assert.ok(learned.scoreBreakdown.sustainableCapacity > unseen.scoreBreakdown.sustainableCapacity)
+  assert.equal(learned.capacityConfidence, 0)
+  assert.equal(learned.scoreBreakdown.sustainableCapacity, unseen.scoreBreakdown.sustainableCapacity)
 })
 
 test("model-specific history is not counted again as provider-only evidence", () => {
@@ -71,4 +71,34 @@ test("model-specific history is not counted again as provider-only evidence", ()
   const sameProviderHistory = scoreDiscoveredModel(model(), history, history)!
   assert.equal(sameProviderHistory.reliabilityConfidence, modelOnly.reliabilityConfidence)
   assert.equal(sameProviderHistory.reliability, modelOnly.reliability)
+})
+
+
+test("rate-limit capacity evidence follows quota domains rather than provider identity", () => {
+  const candidates = [
+    model({ model: "provider/model-a", provider: "provider" }),
+    model({ model: "provider/model-b", provider: "provider" }),
+  ]
+  const bucketA = {
+    ...emptyOperationalAggregate(),
+    rateLimitSamples: 5,
+    tokensBeforeRateLimitTotal: 2_000_000,
+  }
+  const bucketB = {
+    ...emptyOperationalAggregate(),
+    rateLimitSamples: 5,
+    tokensBeforeRateLimitTotal: 100_000,
+  }
+  const perModel = scoreDiscoveredModels(candidates, {
+    models: {},
+    buckets: { "model:provider/model-a": bucketA, "model:provider/model-b": bucketB },
+  }, { provider: { quotaScope: "per-model" } })
+  assert.ok(perModel[0].scoreBreakdown.sustainableCapacity > perModel[1].scoreBreakdown.sustainableCapacity)
+
+  const shared = scoreDiscoveredModels(candidates, {
+    models: {},
+    buckets: { "provider:provider": bucketA },
+  }, { provider: { quotaScope: "shared" } })
+  assert.equal(shared[0].capacityConfidence, shared[1].capacityConfidence)
+  assert.equal(shared[0].scoreBreakdown.sustainableCapacity, shared[1].scoreBreakdown.sustainableCapacity)
 })

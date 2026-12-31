@@ -4,6 +4,7 @@ import {
   type OperationalAggregate,
 } from "./operational-statistics.ts"
 import type { PoolCandidate } from "./pool-selection.ts"
+import { providerQuotaDomain, type ProviderQuotaPolicy } from "./provider-quota-policy.ts"
 
 export type DiscoveredPoolModel = {
   model: string
@@ -44,13 +45,14 @@ const logScale = (value: number, reference: number) =>
 
 /**
  * Scores operational suitability for delegated mechanical work. This is not
- * a reasoning or code-quality benchmark. Model-specific evidence is combined
- * with the provider's other observed runs; unknown capacity remains neutral.
+ * a reasoning or code-quality benchmark. Model-specific outcomes are combined
+ * with provider-only outcomes; quota capacity evidence follows quota domains.
  */
 export function scoreDiscoveredModel(
   model: DiscoveredPoolModel,
   observed?: OperationalAggregate,
   providerObserved?: OperationalAggregate,
+  bucketObserved?: OperationalAggregate,
 ): ScoredPoolCandidate | undefined {
   if (!model.model.includes("/") || model.status && model.status !== "active") return
   if (model.inputText === false || model.outputText === false) return
@@ -62,8 +64,8 @@ export function scoreDiscoveredModel(
   const modelStats = observed ?? emptyOperationalAggregate()
   const providerStats = providerObserved ?? emptyOperationalAggregate()
   const modelEstimate = estimateOperationalSuitability(modelStats)
-  // Subtract this model's observations before using provider history as a prior
-  // for the provider's other models; otherwise its outcomes are counted twice.
+  // Subtract this model's observations before using provider history for its
+  // siblings; otherwise the same worker runs would influence the score twice.
   const providerOnlyStats: OperationalAggregate = {
     ...emptyOperationalAggregate(),
     attempted: Math.max(0, providerStats.attempted - modelStats.attempted),
@@ -76,9 +78,8 @@ export function scoreDiscoveredModel(
     durationMs: Math.max(0, providerStats.durationMs - modelStats.durationMs),
     userInterventions: Math.max(0, providerStats.userInterventions - modelStats.userInterventions),
   }
-  const providerEstimate = estimateOperationalSuitability(providerOnlyStats)
+  const providerEstimate = estimateOperationalSuitability(providerOnlyStats, { priorAttempts: 0 })
   const prior = estimateOperationalSuitability(emptyOperationalAggregate()).conservativeReliability
-
   const modelAttempts = Math.max(0, modelStats.attempted)
   const providerOnlyAttempts = providerOnlyStats.attempted
   const priorAttempts = 8
@@ -90,13 +91,15 @@ export function scoreDiscoveredModel(
     : prior
   const reliabilityConfidence = (modelAttempts + providerOnlyAttempts) / reliabilityDenominator
 
-  const modelLimitSamples = Math.max(0, modelStats.rateLimitSamples)
-  const providerOnlyLimitSamples = Math.max(0, providerStats.rateLimitSamples - modelLimitSamples)
-  const capacitySamples = modelLimitSamples + providerOnlyLimitSamples
-  const modelTokens = Math.max(0, modelStats.tokensBeforeRateLimitTotal)
-  const providerOnlyTokens = Math.max(0, providerStats.tokensBeforeRateLimitTotal - modelTokens)
+  // Capacity evidence follows the declared quota domain, not provider identity:
+  // per-model windows must never borrow a sibling model's independent limit.
+  const capacityStats = modelStats.rateLimitSamples > 0
+    ? modelStats
+    : bucketObserved ?? emptyOperationalAggregate()
+  const capacitySamples = Math.max(0, capacityStats.rateLimitSamples)
+  const tokensBeforeRateLimit = Math.max(0, capacityStats.tokensBeforeRateLimitTotal)
   const averageTokensBeforeRateLimit = capacitySamples > 0
-    ? (modelTokens + providerOnlyTokens) / capacitySamples
+    ? tokensBeforeRateLimit / capacitySamples
     : undefined
   const observedCapacity = averageTokensBeforeRateLimit === undefined
     ? 0.5
@@ -138,14 +141,20 @@ export function scoreDiscoveredModels(
   statistics: {
     models: Record<string, OperationalAggregate>
     providers?: Record<string, OperationalAggregate>
+    buckets?: Record<string, OperationalAggregate>
   },
+  providerPolicies: Readonly<Record<string, ProviderQuotaPolicy>> = {},
 ): ScoredPoolCandidate[] {
   return models
-    .map(model => scoreDiscoveredModel(
-      model,
-      statistics.models[model.model],
-      statistics.providers?.[model.provider],
-    ))
+    .map(model => {
+      const domain = providerQuotaDomain(model.provider, model.model, providerPolicies[model.provider])
+      return scoreDiscoveredModel(
+        model,
+        statistics.models[model.model],
+        statistics.providers?.[model.provider],
+        statistics.buckets?.[domain],
+      )
+    })
     .filter((candidate): candidate is ScoredPoolCandidate => candidate !== undefined)
     .sort((a, b) => b.score - a.score || a.model.localeCompare(b.model))
 }
