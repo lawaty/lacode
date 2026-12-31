@@ -171,3 +171,67 @@ export function operationalRates(value: OperationalAggregate) {
     averageDurationMs: value.attempted ? value.durationMs / value.attempted : undefined,
   }
 }
+
+
+export type OperationalSuitabilityEstimate = {
+  /** Shrunk completion estimate; small samples remain close to the prior. */
+  reliability: number
+  /** Conservative lower estimate used to avoid over-ranking small samples. */
+  conservativeReliability: number
+  /** How much the observed completion rate outweighs the prior. */
+  reliabilityConfidence: number
+  observedCompletionRate?: number
+  averageTokensPerTask?: number
+  averageDurationMs?: number
+  averageTokensBeforeRateLimit?: number
+  averageTasksBeforeRateLimit?: number
+  rateLimitConfidence: number
+}
+
+/**
+ * Produce confidence-aware operational evidence, not an intelligence score.
+ * Priors are explicit and configurable; capacity is left unscored until real
+ * rate-limit samples exist. The caller can compare these estimates across
+ * similar task classes and combine them with independent quota topology.
+ */
+export function estimateOperationalSuitability(
+  value: OperationalAggregate,
+  options: {
+    priorCompletionRate?: number
+    priorAttempts?: number
+    priorRateLimitSamples?: number
+    conservativeZ?: number
+  } = {},
+): OperationalSuitabilityEstimate {
+  const priorCompletionRate = Math.max(0, Math.min(1, options.priorCompletionRate ?? 0.75))
+  const priorAttempts = Math.max(0, options.priorAttempts ?? 8)
+  const priorRateLimitSamples = Math.max(0, options.priorRateLimitSamples ?? 3)
+  const conservativeZ = Math.max(0, options.conservativeZ ?? 1.28)
+  const attempts = Math.max(0, value.attempted)
+  const completed = Math.max(0, Math.min(attempts, value.completed))
+  const denominator = attempts + priorAttempts
+  const reliability = denominator > 0
+    ? (completed + priorCompletionRate * priorAttempts) / denominator
+    : priorCompletionRate
+  const reliabilityConfidence = denominator > 0 ? attempts / denominator : 0
+  const variance = denominator > 0 ? reliability * (1 - reliability) / (denominator + 1) : 0
+  const conservativeReliability = Math.max(0, reliability - conservativeZ * Math.sqrt(variance))
+  const rateLimitSamples = Math.max(0, value.rateLimitSamples)
+  const rateLimitDenominator = rateLimitSamples + priorRateLimitSamples
+  const result: OperationalSuitabilityEstimate = {
+    reliability,
+    conservativeReliability,
+    reliabilityConfidence,
+    rateLimitConfidence: rateLimitDenominator > 0 ? rateLimitSamples / rateLimitDenominator : 0,
+  }
+  if (attempts > 0) {
+    result.observedCompletionRate = completed / attempts
+    result.averageTokensPerTask = (value.inputTokens + value.outputTokens) / attempts
+    result.averageDurationMs = value.durationMs / attempts
+  }
+  if (rateLimitSamples > 0) {
+    result.averageTokensBeforeRateLimit = value.tokensBeforeRateLimitTotal / rateLimitSamples
+    result.averageTasksBeforeRateLimit = value.tasksBeforeRateLimitTotal / rateLimitSamples
+  }
+  return result
+}

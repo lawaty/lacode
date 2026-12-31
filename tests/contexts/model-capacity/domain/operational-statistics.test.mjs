@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import {
-  emptyOperationalStatistics, operationalRates, recordExecution, recordRateLimit,
+  emptyOperationalAggregate, emptyOperationalStatistics, estimateOperationalSuitability, operationalRates, recordExecution, recordRateLimit,
 } from "../../../../src/contexts/model-capacity/domain/operational-statistics.ts"
 
 test("aggregates execution outcomes and token usage at model, provider, and bucket levels", () => {
