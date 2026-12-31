@@ -107,10 +107,11 @@ export const SCAN_KEPT_REASON = "scan-kept"
  * Preflight asks a candidate one word under a deadline measured in seconds, far
  * shorter than a slow free model needs to answer and shorter than a rate-limited
  * provider hangs inside opencode's upstream retries before surfacing the error.
- * A timeout there is therefore not evidence the model is dead, so like an outage
- * it cools the model for one flat window and never enters the strike memory: a
- * single preflight must not stampede a slow slot toward quarantine. A genuine
- * limit that arrives inside the deadline is still classified as quota.
+ * A timeout is not evidence the model is dead or rate-limited: it is skipped for
+ * the current routing attempt only and never persisted into shared cooling state
+ * or strike memory. The next spawn tries the earlier slot again in declaration
+ * order. A genuine limit that arrives inside the deadline is still classified and
+ * recorded as quota.
  */
 export const PREFLIGHT_TIMEOUT_REASON = "preflight-timeout"
 const PROVIDER_DEGRADED_WINDOW_MS = 10 * 60 * 1000

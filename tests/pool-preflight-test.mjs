@@ -6,7 +6,7 @@
 // refuses, the error leads with the nearest cooldown and its remaining seconds.
 //
 // Run with: node tests/pool-preflight-test.mjs
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -164,8 +164,8 @@ const spawn = async (hooks, callID, sessionID = "parent") => {
   assert(calls.prompts.length === 0, `disabled preflight must send no probe, got ${calls.prompts.length}`)
 }
 
-// 4. A preflight timeout is not a strike: a slow or rate-limited provider that
-//    hangs past the short deadline gets one flat window and never escalates.
+// 4. A preflight timeout is soft: a slow provider that hangs past the short
+//    deadline is skipped for this attempt only, with no persisted cooldown.
 {
   const dir = scratch()
   const { hooks } = await make({
@@ -182,12 +182,14 @@ const spawn = async (hooks, callID, sessionID = "parent") => {
     error = caught
   }
   assert(error instanceof Error, "an all-timing-out pool must fail the spawn")
-  const record = JSON.parse(readFileSync(join(dir, "limit.opencode__alpha.json"), "utf8"))
   assert(
-    record.reason === "preflight-timeout",
-    `a preflight timeout must be a flat preflight-timeout window, got ${record.reason}`,
+    !existsSync(join(dir, "limit.opencode__alpha.json")),
+    "a preflight timeout must not persist a shared cooldown file",
   )
-  assert(record.strikes === 1, `a preflight timeout must not escalate a strike, got ${record.strikes}`)
+  assert(
+    pool.readLimits(pool.state({ id: "preflight-soft", dir })).size === 0,
+    "a preflight timeout must not enter shared cooling state",
+  )
 }
 
 // 5. Budget exhausted with no verified candidate: fail closed instead of
@@ -376,7 +378,7 @@ const spawn = async (hooks, callID, sessionID = "parent") => {
   )
 }
 
-// 12. Repeated preflight timeouts stay flat: never a strike escalation.
+// 12. Repeated preflight timeouts stay soft and never create cooldown state.
 {
   const dir = scratch()
   const { state, client } = await make({
@@ -388,7 +390,7 @@ const spawn = async (hooks, callID, sessionID = "parent") => {
   })
 
   for (let i = 1; i <= 2; i++) {
-    await probe.probeFirst(client, {
+    const outcomes = await probe.probeFirst(client, {
       state,
       directory: dir,
       models: ["opencode/alpha"],
@@ -396,10 +398,13 @@ const spawn = async (hooks, callID, sessionID = "parent") => {
       graceMs: 0,
       benchFailures: true,
     })
-    const record = JSON.parse(readFileSync(join(dir, "limit.opencode__alpha.json"), "utf8"))
     assert(
-      record.reason === "preflight-timeout" && record.strikes === 1,
-      `timeout #${i} must stay flat preflight-timeout strike 1, got ${record.reason}/${record.strikes}`,
+      outcomes[0]?.reason === "preflight-timeout",
+      `timeout #${i} must report preflight-timeout, got ${outcomes[0]?.reason}`,
+    )
+    assert(
+      !existsSync(join(dir, "limit.opencode__alpha.json")),
+      `timeout #${i} must not persist a cooldown file`,
     )
   }
 }

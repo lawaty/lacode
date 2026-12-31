@@ -3,7 +3,6 @@ import {
   AUTH_FAILURE_REASON,
   clearCooldowns,
   clearQuarantine,
-  coolUnavailable,
   FALLBACK_SLOTS,
   isAbortText,
   isAuthFailureText,
@@ -26,7 +25,6 @@ import {
   statedCooldown,
   underCeiling,
   unmarkProbe,
-  UNAVAILABLE_COOLDOWN_MS,
   type Slot,
   type Snapshot,
   type State,
@@ -389,12 +387,10 @@ const probeOne = async (client: ProbeClient, opts: ProbeOptions, model: string, 
           // Route preflight runs under a seconds-long deadline, not the cooling
           // probe's 45s: a slow free model may still be answering, and a
           // rate-limited provider hangs inside opencode's upstream retries
-          // instead of refusing. That timeout says nothing about the model's
-          // health, so cool it flat and leave the strike memory alone — one
-          // preflight must not push a slow slot toward quarantine.
-          const recorded = coolUnavailable(s, model, UNAVAILABLE_COOLDOWN_MS, PREFLIGHT_TIMEOUT_REASON)
-          strikes = recorded?.strikes
-          kind = "benched"
+          // instead of refusing. A timeout is not a provider failure: do NOT
+          // persist a shared cooldown. pickWorkingSlot skips this model only for
+          // the current attempt; the next spawn retries the earlier slot in order.
+          kind = "cooling"
         } else {
           const recorded = recordStrike(s, model, REASON_UNRESPONSIVE, 0, undefined, undefined, text)
           strikes = recorded?.strikes
@@ -428,7 +424,13 @@ const probeOne = async (client: ProbeClient, opts: ProbeOptions, model: string, 
     const still = readLimits(s).get(model)
     return settle(
       false,
-      text.trim() !== "" ? shortReason(text) : timedOut ? `no answer in ${Math.round(timeoutMs / 1000)}s` : shortReason(text),
+      text.trim() !== ""
+        ? shortReason(text)
+        : timedOut && opts.benchFailures
+          ? PREFLIGHT_TIMEOUT_REASON
+          : timedOut
+            ? `no answer in ${Math.round(timeoutMs / 1000)}s`
+            : shortReason(text),
       still && still.until > clock() ? Math.ceil((still.until - clock()) / 1000) : 0,
       kind,
       strikes,
@@ -691,10 +693,13 @@ export async function pickWorkingSlot(client: ProbeClient, opts: PreflightPickOp
   const maxProbes = opts.maxProbes ?? PREFLIGHT_MAX_PROBES
   const timeoutMs = opts.timeoutMs ?? PREFLIGHT_TIMEOUT_MS
   const probed = new Set<string>()
+  // A preflight timeout is soft: skip the timed-out model for this attempt only,
+  // not a persisted cooldown shared with real provider failures.
+  const localExclude = new Set<string>(opts.exclude ?? [])
   let snapNow = opts.snapshot ?? snapshot(s)
   let probes = 0
   let failedProbe = false
-  const pick = (snap: Snapshot) => pickSlot(s, snap, opts.neededContext, opts.exclude)
+  const pick = (snap: Snapshot) => pickSlot(s, snap, opts.neededContext, localExclude)
 
   while (probes < maxProbes) {
     // Re-pick from current state every pass: a refusal benches its slot via
@@ -737,12 +742,13 @@ export async function pickWorkingSlot(client: ProbeClient, opts: PreflightPickOp
       snapNow = snapshot(s)
       const notRecentlyBenched = (candidate: Slot) => !s.strikes.has(candidate.model) && !snapNow.cooling.has(candidate.model)
       return (
-        pickTrustedSlot(s, snapNow, opts.neededContext, opts.exclude, ttlMs) ??
-        pickSlot(s, snapNow, opts.neededContext, opts.exclude, notRecentlyBenched) ??
-        pickSlot(s, snapNow, opts.neededContext, opts.exclude)
+        pickTrustedSlot(s, snapNow, opts.neededContext, localExclude, ttlMs) ??
+        pickSlot(s, snapNow, opts.neededContext, localExclude, notRecentlyBenched) ??
+        pickSlot(s, snapNow, opts.neededContext, localExclude)
       )
     }
     failedProbe = true
+    localExclude.add(slot.model)
     await opts.onSkip?.(outcome)
     snapNow = snapshot(s)
   }
@@ -753,8 +759,8 @@ export async function pickWorkingSlot(client: ProbeClient, opts: PreflightPickOp
   const slots = s.slots.length > 0 ? s.slots : FALLBACK_SLOTS
   const reserveConfigured = opts.paidReserveEnabled === true && slots.some((slot) => slot.lastResort)
   const fallThrough = reserveConfigured
-    ? new Set([...(opts.exclude ?? []), ...slots.filter((slot) => slot.standby).map((slot) => slot.model)])
-    : opts.exclude
+    ? new Set([...localExclude, ...slots.filter((slot) => slot.standby).map((slot) => slot.model)])
+    : localExclude
   const picked = pickSlot(s, snapNow, opts.neededContext, fallThrough)
   if (!failedProbe) return picked
   if (picked && (picked.lastResort || fresh(picked.model))) return picked
@@ -763,5 +769,5 @@ export async function pickWorkingSlot(client: ProbeClient, opts: PreflightPickOp
   // (which is never probed), may still be used; otherwise fail closed so the
   // caller gets the actionable pool error instead of a spawn that dies a second
   // later.
-  return pickTrustedSlot(s, snapNow, opts.neededContext, opts.exclude, ttlMs)
+  return pickTrustedSlot(s, snapNow, opts.neededContext, localExclude, ttlMs)
 }
