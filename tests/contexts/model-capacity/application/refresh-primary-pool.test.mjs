@@ -122,3 +122,24 @@ test("does not replace a healthy pool if atomic slot replacement is blocked by a
   })
   await assert.rejects(() => refresher.refresh(), /capacity claim is active/)
 })
+
+
+test("applies explicit exclusions even when they leave no eligible candidates", async () => {
+  let written
+  const current = {
+    slots: [{ index: 1, model: "opencode-go/old", weight: 4 }],
+    quota: { cooldowns: {}, quarantinedSlots: [] },
+  }
+  const refresher = createPrimaryPoolRefresher({
+    catalogue: { discover: async () => ({ authoritative: true, models: [
+      free("opencode-go/old", "opencode-go"),
+    ] }) },
+    statistics: { snapshot: async () => emptyOperationalStatistics() },
+    policy: { read: async () => ({ poolSize: 8, excludedModels: new Set(["opencode-go/old"]) }) },
+    slots: { snapshot: async () => current, replaceSlots: async slots => { written = slots } },
+  })
+  const result = await refresher.refresh()
+  assert.equal(result.applied, true)
+  assert.equal(result.removedExcluded, 1)
+  assert.deepEqual(written, [])
+})

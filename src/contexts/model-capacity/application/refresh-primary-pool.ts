@@ -63,6 +63,17 @@ export function createPrimaryPoolRefresher(options: {
       const candidates = scoreDiscoveredModels(freeModels, statistics, policy.providerPolicies)
       const selected = selectPrimaryPool(candidates, effectivePolicy)
       if (!selected.length) {
+        const excludedCurrent = current.slots.filter(slot => explicitExclusions.has(slot.model))
+        if (excludedCurrent.length) {
+          const retained = current.slots.filter(slot => !explicitExclusions.has(slot.model))
+          await options.slots.replaceSlots(retained)
+          return {
+            applied: true,
+            selected: 0,
+            removedExcluded: excludedCurrent.length,
+            models: retained.map(slot => slot.model),
+          }
+        }
         return { applied: false, reason: "No eligible unprotected provider models were found; retaining the previous pool.", selected: 0 }
       }
 
