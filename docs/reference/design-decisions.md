@@ -124,13 +124,13 @@ Model Capacity maintains durable operational statistics independently for each m
 
 Record deduplicated worker-run observations with outcome (completed, failed, aborted, stalled), input/output token usage, and duration where available. The optional user-intervention field is part of the domain contract but is not yet populated by runtime instrumentation. Record rate-limit events separately. At each rate-limit event, capture the work processed since the previous event for the affected shared quota bucket, including per-model contributions, then begin a new observation window. Preserve cumulative outcome/token totals and rate-limit samples across restarts. Current measurements describe worker runs, not end-to-end parent-task quality; missing OpenCode usage data is represented as zero and is not billing-grade accounting.
 
-OpenCode Go and OpenCode free capacity are initial high-priority hypotheses based on operational experience, not fixed 20x/10x quota multipliers. Do not encode unverified quota ratios as facts. As evidence accumulates, estimate sustainable capacity and reliability with uncertainty-aware statistics.
+OpenCode Go and OpenCode free capacity are initial high-priority hypotheses based on operational experience, not fixed 20x/10x quota multipliers. Do not encode unverified quota ratios as facts. As evidence accumulates, estimate sustainable capacity and reliability with uncertainty-aware statistics. The current domain exposes confidence-shrunk reliability and separate confidence for observed rate-limit samples; a sustainable-capacity model and adaptive allocation policy remain future work.
 
 Adaptive allocation must be bounded and reversible. It must distinguish model quality from provider quota exhaustion, respect authoritative availability/cooldown and shared-bucket identity, avoid overreacting to small samples, and retain limited exploration of alternatives. No learning-based policy may override hard provider/model limits, paid-slot admission, or explicit user exclusions. Task category/complexity should be considered before comparing success rates across materially different workloads.
 
 **Rationale:** Static provider preferences are useful starting priors, but actual throughput, exhaustion behavior, and task outcomes vary by account, model, provider, and over time. Durable evidence lets LaCode improve its pool without treating guesses as quota facts.
 
-**Implementation boundary:** Instrumentation and durable statistics precede adaptive reordering. Selection policy changes only after sufficient evidence, explicit confidence/hysteresis rules, and comparative evaluation exist.
+**Implementation boundary:** Instrumentation, durable statistics, and initial confidence-aware reliability estimates precede adaptive reordering. Sustainable-capacity calibration, confidence/hysteresis rules for changing weights, and comparative evaluation are still required before the selector changes automatically.
 
 
 ## D-023 — Separate quota topology from slot availability and cooldown
