@@ -181,3 +181,12 @@ test("requires known context metadata when the pool policy sets a minimum", () =
   ], { poolSize: 4, minimumContext: 100_000 })
   assert.deepEqual(slots.map(slot => slot.model), ["provider/known-context", "opencode/free"])
 })
+
+
+test("uses a provider's preferred weight when no separate maximum is declared", () => {
+  const slots = selectPrimaryPool([candidate("mistral/model", 80)], {
+    poolSize: 2,
+    providerPolicies: { mistral: { quotaScope: "shared", maxSlots: 1, weight: 2 } },
+  })
+  assert.equal(slots[0].weight, 2)
+})

@@ -141,7 +141,7 @@ export function selectPrimaryPool(
     const providerPolicy = providerPolicies[provider]
     const first = byProvider.get(provider)![0]
     const domain = quotaDomain(first, providerPolicy)
-    const weight = Math.min(providerPolicy?.weight ?? otherWeight, providerPolicy?.maxWeight ?? otherWeight, remainingProviderCapacity(provider))
+    const weight = Math.min(providerPolicy?.weight ?? otherWeight, providerPolicy?.maxWeight ?? (providerPolicy?.weight ?? otherWeight), remainingProviderCapacity(provider))
     if (weight > 0 && add(first, weight, domain)) otherCapacity += weight
   }
 
@@ -154,7 +154,7 @@ export function selectPrimaryPool(
       if (selected.length >= primaryLimit || otherCapacity >= otherParallelTarget) break
       if ((providerCounts.get(provider) ?? 0) >= maxSlots) break
       const domain = quotaDomain(candidate, providerPolicy)
-      const weight = Math.min(providerPolicy.weight ?? otherWeight, providerPolicy.maxWeight ?? otherWeight, remainingProviderCapacity(provider))
+      const weight = Math.min(providerPolicy.weight ?? otherWeight, providerPolicy.maxWeight ?? (providerPolicy.weight ?? otherWeight), remainingProviderCapacity(provider))
       if (weight > 0 && add(candidate, weight, domain)) otherCapacity += weight
     }
   }
