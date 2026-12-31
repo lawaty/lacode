@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { createPrimaryPoolRefresher } from "../../../../src/contexts/model-capacity/application/refresh-primary-pool.ts"
-import { emptyOperationalStatistics } from "../../../../src/contexts/model-capacity/domain/operational-statistics.ts"
+import { emptyOperationalAggregate, emptyOperationalStatistics } from "../../../../src/contexts/model-capacity/domain/operational-statistics.ts"
 
 const free = (model, provider) => ({
   model, provider, status: "active", context: 200_000, output: 8_000, costInput: 0, costOutput: 0,
