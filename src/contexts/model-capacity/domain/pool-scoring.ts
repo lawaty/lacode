@@ -44,12 +44,13 @@ const logScale = (value: number, reference: number) =>
 
 /**
  * Scores operational suitability for delegated mechanical work. This is not
- * a reasoning or code-quality benchmark. Unknown capacity remains neutral;
- * confidence grows only when actual rate-limit observations accumulate.
+ * a reasoning or code-quality benchmark. Model-specific evidence is combined
+ * with the provider's other observed runs; unknown capacity remains neutral.
  */
 export function scoreDiscoveredModel(
   model: DiscoveredPoolModel,
   observed?: OperationalAggregate,
+  providerObserved?: OperationalAggregate,
 ): ScoredPoolCandidate | undefined {
   if (!model.model.includes("/") || model.status && model.status !== "active") return
   if (model.inputText === false || model.outputText === false) return
@@ -58,16 +59,42 @@ export function scoreDiscoveredModel(
   if (model.context !== undefined && (!Number.isFinite(model.context) || model.context < 100_000)) return
   if (model.output !== undefined && (!Number.isFinite(model.output) || model.output <= 0)) return
 
-  const stats = observed ?? emptyOperationalAggregate()
-  const estimate = estimateOperationalSuitability(stats)
+  const modelStats = observed ?? emptyOperationalAggregate()
+  const providerStats = providerObserved ?? emptyOperationalAggregate()
+  const modelEstimate = estimateOperationalSuitability(modelStats)
+  const providerEstimate = estimateOperationalSuitability(providerStats)
+  const prior = estimateOperationalSuitability(emptyOperationalAggregate()).conservativeReliability
+
+  // Provider history contributes only its runs beyond this model's own runs,
+  // preventing model observations from being counted twice.
+  const modelAttempts = Math.max(0, modelStats.attempted)
+  const providerOnlyAttempts = Math.max(0, providerStats.attempted - modelAttempts)
+  const priorAttempts = 8
+  const reliabilityDenominator = modelAttempts + providerOnlyAttempts + priorAttempts
+  const reliability = reliabilityDenominator > 0
+    ? (modelEstimate.conservativeReliability * modelAttempts +
+      providerEstimate.conservativeReliability * providerOnlyAttempts +
+      prior * priorAttempts) / reliabilityDenominator
+    : prior
+  const reliabilityConfidence = (modelAttempts + providerOnlyAttempts) / reliabilityDenominator
+
+  const modelLimitSamples = Math.max(0, modelStats.rateLimitSamples)
+  const providerOnlyLimitSamples = Math.max(0, providerStats.rateLimitSamples - modelLimitSamples)
+  const capacitySamples = modelLimitSamples + providerOnlyLimitSamples
+  const modelTokens = Math.max(0, modelStats.tokensBeforeRateLimitTotal)
+  const providerOnlyTokens = Math.max(0, providerStats.tokensBeforeRateLimitTotal - modelTokens)
+  const averageTokensBeforeRateLimit = capacitySamples > 0
+    ? (modelTokens + providerOnlyTokens) / capacitySamples
+    : undefined
+  const observedCapacity = averageTokensBeforeRateLimit === undefined
+    ? 0.5
+    : logScale(averageTokensBeforeRateLimit, 100_000)
+  const rateLimitConfidence = capacitySamples / (capacitySamples + 3)
+  const sustainableCapacity = 0.5 * (1 - rateLimitConfidence) +
+    observedCapacity * rateLimitConfidence
+
   const contextScore = model.context === undefined ? 0.5 : logScale(model.context, 100_000)
   const outputScore = model.output === undefined ? 0.5 : logScale(model.output, 4_000)
-  const observedCapacity = estimate.averageTokensBeforeRateLimit === undefined
-    ? 0.5
-    : logScale(estimate.averageTokensBeforeRateLimit, 100_000)
-  const sustainableCapacity = 0.5 * (1 - estimate.rateLimitConfidence) +
-    observedCapacity * estimate.rateLimitConfidence
-  const reliability = estimate.conservativeReliability
   const scoreBreakdown = {
     reliability,
     context: contextScore,
@@ -88,18 +115,25 @@ export function scoreDiscoveredModel(
     ...(model.output === undefined ? {} : { output: model.output }),
     ...(model.tpm === undefined ? {} : { tpm: model.tpm }),
     reliability,
-    reliabilityConfidence: estimate.reliabilityConfidence,
-    capacityConfidence: estimate.rateLimitConfidence,
+    reliabilityConfidence,
+    capacityConfidence: rateLimitConfidence,
     scoreBreakdown,
   }
 }
 
 export function scoreDiscoveredModels(
   models: readonly DiscoveredPoolModel[],
-  statistics: { models: Record<string, OperationalAggregate> },
+  statistics: {
+    models: Record<string, OperationalAggregate>
+    providers?: Record<string, OperationalAggregate>
+  },
 ): ScoredPoolCandidate[] {
   return models
-    .map(model => scoreDiscoveredModel(model, statistics.models[model.model]))
+    .map(model => scoreDiscoveredModel(
+      model,
+      statistics.models[model.model],
+      statistics.providers?.[model.provider],
+    ))
     .filter((candidate): candidate is ScoredPoolCandidate => candidate !== undefined)
     .sort((a, b) => b.score - a.score || a.model.localeCompare(b.model))
 }

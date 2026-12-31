@@ -4,7 +4,10 @@ export function createPoolRefreshScheduler(options: {
   onResult?: (result: unknown) => void
   onError?: (error: unknown) => void
 }) {
-  const intervalMs = Math.max(60_000, options.intervalMs ?? 15 * 60_000)
+  const requestedInterval = options.intervalMs
+  const intervalMs = Number.isFinite(requestedInterval)
+    ? Math.max(60_000, Math.min(24 * 60 * 60_000, Math.floor(requestedInterval!)))
+    : 15 * 60_000
   let closed = false
   let running = false
   const refresh = async () => {

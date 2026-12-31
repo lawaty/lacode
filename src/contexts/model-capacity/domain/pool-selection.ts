@@ -27,6 +27,8 @@ export type PrimaryPoolPolicy = {
 }
 
 const providerOf = (model: string) => model.split("/", 1)[0] ?? ""
+const boundedInteger = (value: number | undefined, fallback: number, min: number, max: number) =>
+  Number.isFinite(value) ? Math.max(min, Math.min(max, Math.floor(value!))) : fallback
 
 function quotaDomain(candidate: PoolCandidate, policy: ProviderQuotaPolicy | undefined): string {
   if (candidate.bucket) return "bucket:" + candidate.bucket
@@ -56,14 +58,16 @@ export function selectPrimaryPool(
   candidates: readonly PoolCandidate[],
   options: PrimaryPoolPolicy,
 ): ModelSlot[] {
-  const poolSize = Math.max(0, Math.floor(options.poolSize))
+  const poolSize = boundedInteger(options.poolSize, 0, 0, 100)
   if (!poolSize) return []
 
   const goProvider = options.goProvider ?? "opencode-go"
   const freeProvider = options.freeProvider ?? "opencode"
-  const goWeight = Math.max(1, Math.min(4, Math.floor(options.goWeight ?? 4)))
-  const otherWeight = Math.max(1, Math.min(2, Math.floor(options.otherWeight ?? 1)))
-  const freeWeight = Math.max(1, Math.min(4, Math.floor(options.freeWeight ?? 3)))
+  const goParallelTarget = boundedInteger(options.goParallelTarget, 8, 0, 10_000)
+  const otherParallelTarget = boundedInteger(options.otherParallelTarget, 8, 0, 10_000)
+  const goWeight = boundedInteger(options.goWeight, 4, 1, 4)
+  const otherWeight = boundedInteger(options.otherWeight, 1, 1, 2)
+  const freeWeight = boundedInteger(options.freeWeight, 3, 1, 4)
   const providerPolicies: Readonly<Record<string, ProviderQuotaPolicy>> = {
     [goProvider]: { quotaScope: "per-model", maxSlots: 3, maxWeight: 4 },
     [freeProvider]: { quotaScope: "shared", bucket: "opencode", maxSlots: 1, maxWeight: 4 },
@@ -99,7 +103,7 @@ export function selectPrimaryPool(
 
   let goCapacity = 0
   for (const candidate of go) {
-    if (goCapacity >= (options.goParallelTarget ?? 8) || selected.length >= primaryLimit) break
+    if (goCapacity >= goParallelTarget || selected.length >= primaryLimit) break
     const providerPolicy = providerPolicies[goProvider]
     if ((providerCounts.get(goProvider) ?? 0) >= (providerPolicy?.maxSlots ?? 3)) break
     const domain = quotaDomain(candidate, providerPolicy)
@@ -121,7 +125,7 @@ export function selectPrimaryPool(
   })
   let otherCapacity = 0
   for (const provider of providerOrder) {
-    if (selected.length >= primaryLimit || otherCapacity >= (options.otherParallelTarget ?? 8)) break
+    if (selected.length >= primaryLimit || otherCapacity >= otherParallelTarget) break
     const providerPolicy = providerPolicies[provider]
     const first = byProvider.get(provider)![0]
     const domain = quotaDomain(first, providerPolicy)
@@ -130,12 +134,12 @@ export function selectPrimaryPool(
   }
 
   for (const provider of providerOrder) {
-    if (selected.length >= primaryLimit || otherCapacity >= (options.otherParallelTarget ?? 8)) break
+    if (selected.length >= primaryLimit || otherCapacity >= otherParallelTarget) break
     const providerPolicy = providerPolicies[provider]
     if (providerPolicy?.quotaScope !== "per-model" && providerPolicy?.quotaScope !== "grouped") continue
     const maxSlots = Math.max(1, providerPolicy.maxSlots ?? 2)
     for (const candidate of byProvider.get(provider)!.slice(1)) {
-      if (selected.length >= primaryLimit || otherCapacity >= (options.otherParallelTarget ?? 8)) break
+      if (selected.length >= primaryLimit || otherCapacity >= otherParallelTarget) break
       if ((providerCounts.get(provider) ?? 0) >= maxSlots) break
       const domain = quotaDomain(candidate, providerPolicy)
       const weight = Math.min(otherWeight, providerPolicy.maxWeight ?? otherWeight)

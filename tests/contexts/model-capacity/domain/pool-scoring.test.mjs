@@ -48,3 +48,27 @@ test("candidate ranking is deterministic", () => {
   const ranked = scoreDiscoveredModels([model({ model: "provider/z" }), model({ model: "provider/a" })], { models: {} })
   assert.deepEqual(ranked.map(item => item.model), ["provider/a", "provider/z"])
 })
+
+
+test("provider history informs an unseen model without double-counting its own runs", () => {
+  const unseen = scoreDiscoveredModel(model(), emptyOperationalAggregate())!
+  const providerHistory = {
+    ...emptyOperationalAggregate(),
+    attempted: 100, completed: 95, failed: 5,
+    rateLimitSamples: 10, tokensBeforeRateLimitTotal: 5_000_000,
+    tasksBeforeRateLimitTotal: 50,
+  }
+  const learned = scoreDiscoveredModel(model(), emptyOperationalAggregate(), providerHistory)!
+  assert.ok(learned.reliability > unseen.reliability)
+  assert.ok(learned.reliabilityConfidence > 0.9)
+  assert.ok(learned.capacityConfidence > 0.7)
+  assert.ok(learned.scoreBreakdown.sustainableCapacity > unseen.scoreBreakdown.sustainableCapacity)
+})
+
+test("model-specific history is not counted again as provider-only evidence", () => {
+  const history = { ...emptyOperationalAggregate(), attempted: 20, completed: 18, failed: 2 }
+  const modelOnly = scoreDiscoveredModel(model(), history)!
+  const sameProviderHistory = scoreDiscoveredModel(model(), history, history)!
+  assert.equal(sameProviderHistory.reliabilityConfidence, modelOnly.reliabilityConfidence)
+  assert.equal(sameProviderHistory.reliability, modelOnly.reliability)
+})
