@@ -316,9 +316,10 @@ its ceiling or list it again.
 
 A pool line can carry more than a model and a weight. `c:<context>` is the
 model's context window in tokens, so the router can skip slots that are too small
-that fits. `b:<name>` puts the slot in a shared quota bucket: a limit on any
-member benches the whole group, because a sibling would spend the same exhausted
-window. `tpm:<tokens/min>` is a token-rate budget — effective capacity is the
+that fits. `b:<name>` puts the slot in a shared quota bucket: a confirmed quota
+or auth failure on any member benches the whole group, because a sibling would
+spend the same exhausted window; timeouts, hangs and model-specific failures
+cool only the affected slot. `tpm:<tokens/min>` is a token-rate budget — effective capacity is the
 smaller of `c:` and `tpm:`, and a slot below the 20,000-token/minute minimum is
 dropped with a warning. `notify:on` / `notify:off` gates only the "slot
 re-admitted" desktop notice, not routing or status. In `pool.txt`, a header line

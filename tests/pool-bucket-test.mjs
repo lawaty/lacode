@@ -13,7 +13,17 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { EMPTY_RESPONSE_COOLDOWN_BASE_MS, parseTextSlots, recordStrike, slotBucket, state } from "../src/lib/pool.ts"
+import {
+  AUTH_FAILURE_REASON,
+  EMPTY_RESPONSE_COOLDOWN_BASE_MS,
+  INVALID_REQUEST_REASON,
+  MODEL_MISSING_REASON,
+  isBucketWideReason,
+  parseTextSlots,
+  recordStrike,
+  slotBucket,
+  state,
+} from "../src/lib/pool.ts"
 import { buildPool } from "../scripts/refresh-pool.mjs"
 
 const scratchState = (slots) => {
@@ -70,6 +80,49 @@ test("a limit on an unbucketed model benches only that model", () => {
     assert.equal(s.cooling.has("opencode/b"), false)
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("timeout/hang/model-specific failures cool only the struck slot in a shared bucket", () => {
+  for (const reason of [
+    "hang",
+    "no answer",
+    "empty response",
+    "context overflow",
+    MODEL_MISSING_REASON,
+    INVALID_REQUEST_REASON,
+    "provider error",
+  ]) {
+    const parsed = parseTextSlots("mistral/a 1 b:mistral\nmistral/b 1 b:mistral\n", "test")
+    const { s, dir } = scratchState(parsed.slots)
+    try {
+      recordStrike(s, "mistral/a", reason)
+      assert.deepEqual([...s.cooling.keys()].sort(), ["mistral/a"], `${reason} must stay per-slot`)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+})
+
+test("quota, rate-limit and auth failures still bench shared bucket siblings", () => {
+  for (const reason of ["rate-limit", "quota", "daily-quota", AUTH_FAILURE_REASON]) {
+    const parsed = parseTextSlots("mistral/a 1 b:mistral\nmistral/b 1 b:mistral\n", "test")
+    const { s, dir } = scratchState(parsed.slots)
+    try {
+      recordStrike(s, "mistral/a", reason)
+      assert.deepEqual([...s.cooling.keys()].sort(), ["mistral/a", "mistral/b"], `${reason} must bench the shared bucket`)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+})
+
+test("bucket-wide reason allowlist is quota/auth-only", () => {
+  for (const reason of ["rate-limit", "quota", "daily-quota", AUTH_FAILURE_REASON]) {
+    assert.equal(isBucketWideReason(reason), true, `${reason} must be bucket-wide`)
+  }
+  for (const reason of ["hang", "no answer", "empty response", "context overflow", MODEL_MISSING_REASON, INVALID_REQUEST_REASON]) {
+    assert.equal(isBucketWideReason(reason), false, `${reason} must remain per-slot`)
   }
 })
 

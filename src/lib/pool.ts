@@ -298,6 +298,23 @@ export const MODEL_MISSING_REASON = "model-missing"
 export const MODEL_MISSING_COOLDOWN_MS = QUOTA_COOLDOWN_MAX_MS
 export const AUTH_FAILURE_REASON = "auth-failed"
 export const AUTH_FAILURE_COOLDOWN_MS = QUOTA_COOLDOWN_MAX_MS
+/**
+ * Shared `b:` buckets only represent account-wide quota/credential windows.
+ * Timeouts, hangs, empty responses, model-specific failures, context overflow,
+ * invalid requests and unclassified errors stay per-slot; an unconfirmed
+ * single-slot fault must never bench healthy siblings. New/unknown reasons
+ * default to per-slot (allowlist, not denylist).
+ */
+export const BUCKET_WIDE_REASONS = new Set([AUTH_FAILURE_REASON])
+export function isBucketWideReason(reason: string, cause?: StrikeCause): boolean {
+  const resolved = cause ?? strikeCause(reason)
+  return (
+    resolved === "quota" ||
+    resolved === "daily-quota" ||
+    BUCKET_WIDE_REASONS.has(reason) ||
+    isQuotaReason(reason)
+  )
+}
 // The wording opencode uses when a provider does not know a model id:
 // "Model not found: provider/model. Did you mean: ...". Deliberately textual --
 // a bare 404 can be a gateway route, and benching a healthy model for it would
@@ -620,8 +637,9 @@ export function parseSlots(parsed: unknown, origin: string, policy: NotifyPolicy
  * Parse the flat, hand-edited pool file: one
  * `<provider>/<model-id> [weight] [ceil:<max-parallel>] [b:<bucket>] [notify:on|off]` per line. `#` starts a comment
  * (whole-line or trailing); blank lines are ignored; a missing weight is 1. A
- * `b:<bucket>` token declares a shared quota group: a limit on any line in the
- * bucket benches every line in it. Without one, the model id is its own bucket.
+ * `b:<bucket>` token declares a shared quota group: a confirmed quota/auth
+ * failure on any line in the bucket benches every line in it; timeout/hang/model
+ * failures remain per-slot. Without one, the model id is its own bucket.
  * The list is ONE ordered table: a later slot is the implicit fallback for the
  * ones before it, used only when every earlier usable slot is at its weight.
  * A legacy `# --- fallback ---` (or `[fallback]`) marker is a no-op comment that
@@ -2038,18 +2056,21 @@ export function recordStrike(s: State, model: string, reason: string, stated?: n
     : (reason !== "daily-quota" && isDailyQuotaText(reason))
   const effectiveCause = (!daily && cause === "daily-quota" && typeof rawText !== "string") ? "quota" : cause
   const now = Date.now()
-  // A bucket is a shared quota: a limit on one line is evidence about every
-  // line in it, so the whole group is benched with the same window. Without a
-  // bucket the target list is just this model, which is the old behaviour.
+  // A shared bucket only expands confirmed account-wide quota/auth failures.
+  // Timeouts, hangs, model-specific and unconfirmed errors stay on the struck
+  // slot so a single slow/empty line never benches healthy provider siblings.
+  const bucketWide = isBucketWideReason(reason, daily ? "daily-quota" : effectiveCause)
   const slotsForModel = s.slots.filter((candidate) => candidate.model === model)
   const buckets = [...new Set(slotsForModel.map((slot) => slotBucket(slot)))]
-  const targets = buckets.length === 0
+  const targets = !bucketWide
     ? [model]
-    : [...new Set(
-        s.slots
-          .filter((candidate) => buckets.includes(slotBucket(candidate)))
-          .map((candidate) => candidate.model),
-      )]
+    : buckets.length === 0
+      ? [model]
+      : [...new Set(
+          s.slots
+            .filter((candidate) => buckets.includes(slotBucket(candidate)))
+            .map((candidate) => candidate.model),
+        )]
   if (targets.length === 0) targets.push(model)
   // The strike streak belongs to the quota group, so take the worst prior.
   const prior = targets

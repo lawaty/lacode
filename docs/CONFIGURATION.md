@@ -74,9 +74,12 @@ them before the recorded cooldown ends; at `0` the automatic probe skips them, s
 a disabled tier spends nothing.
 
 A slot may also declare a shared quota bucket with `b:<name>` on the line (or a
-`bucket` field in JSON). A limit on any member benches the whole bucket, because
-the sibling would spend the same exhausted window; without one, the model is its
-own bucket. The internal pool status view shows each shared bucket's effective capacity.
+`bucket` field in JSON). A confirmed quota/rate-limit or auth failure on any
+member benches the whole bucket, because the sibling would spend the same
+exhausted window; timeouts, hangs, empty responses, context overflow and
+model-specific errors cool only the affected slot. Without a bucket, the model
+is its own bucket. The internal pool status view shows each shared bucket's
+effective capacity.
 
 `c:<context>` is the model's context window in tokens; the router skips slots too small for the prompt and otherwise keeps declaration order, and it is optional for hand-written lines.
 
