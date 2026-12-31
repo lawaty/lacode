@@ -15,7 +15,8 @@ This is the initial vocabulary and invariant set. Prefer the smallest model that
 - **ProviderPoolPolicy:** provider quota scope (shared or per-model), slot/weight limits, and optional parallel ceiling.
 - **PrimaryPoolPolicy:** deterministic Go-first capacity targets, provider-diversity rules, pool size, and exclusions.
 - **PoolSelection:** ordered primary slots with independent quota domains and explicit concurrency weights.
-- **QuotaBucket:** shared provider/account quota identity; multiple model IDs may consume one bucket.
+- **QuotaDomain:** provider quota-sharing topology used only for pool construction and aggregate capacity estimation; may be provider-wide, per-model, grouped, or unknown.
+- **QuotaBucket:** concrete shared provider/account quota identity; multiple model IDs may consume one bucket. Quota-domain membership is not runtime cooldown state.
 - **CapacityClaim:** reservation against weighted/concurrent capacity.
 - **Availability:** eligible, cooling, exhausted, quarantined, or unavailable, with evidence and reason.
 - **PaidSlotAdmission:** admission against the existing paid-slot reserve policy. This is not a promise to cap the lifetime cost of a running worker.
@@ -60,7 +61,8 @@ This is the initial vocabulary and invariant set. Prefer the smallest model that
 6. After handoff, later failure/stall/recurrence belongs to Worker Lifecycle, not dispatch retry.
 7. Ambiguous start must be reconciled before another candidate is launched.
 8. WorkerReference retains enough identity to stop and resume the same execution context.
-9. Quota accounting is by QuotaBucket, not model ID.
+9. Pool construction and capacity estimation account for QuotaDomain/QuotaBucket sharing, not model count alone.
+9a. Runtime availability, benching, and cooldown remain attributed to the affected slot/model. Shared quota membership does not automatically propagate cooldown to sibling models.
 10. Existing paid-slot admission policy remains; it is not a mid-run spend cap and must not be represented as one.
 11. Recurrence protection applies to root, pooled, pinned, free, and paid sessions.
 12. A distinct failure is not blocked merely because an earlier failure occurred.

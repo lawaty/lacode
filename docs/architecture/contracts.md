@@ -68,6 +68,8 @@ The shapes are semantic examples. Runtime identifiers remain opaque strings.
 ### ModelCapacityPort
 
 - Return ordered eligible candidates and exclusion reasons.
+- Resolve provider quota topology (provider-wide shared, per-model, grouped, or unknown) for pool construction and aggregate capacity estimation only.
+- Keep quota-domain metadata separate from per-slot/model availability, benching, quarantine, and cooldown state; never propagate a slot cooldown to sibling models solely because they share quota.
 - Acquire/release claims idempotently.
 - Attribute terminal execution outcomes, token usage, duration, and user interventions to the actual model, provider, and shared quota bucket.
 - Record rate-limit events separately and snapshot work processed since the previous event, including per-model contributions within a shared bucket.
@@ -142,3 +144,24 @@ Aggregates are maintained independently for model, provider, and quota bucket. E
 Current runtime wiring records worker-run completion and failure/abort/stall outcomes and obtains token usage from corresponding OpenCode session messages where available. Missing usage data is recorded as zero, so these totals are observations rather than billing-grade accounting. The optional user-intervention field exists in the domain contract but is not yet populated by the runtime observer. These are worker-run metrics, not end-to-end parent-task quality or success metrics.
 
 The statistics tool reports completion rate (completed runs divided by observed runs), not a subjective task-quality score. It must not be interpreted as model intelligence or compared across materially different task categories without qualification.
+
+
+## Quota topology and runtime availability
+
+```ts
+type ProviderQuotaTopology =
+  | { scope: "provider-shared"; domainId: string }
+  | { scope: "per-model"; domainIdFor(model: string): string }
+  | { scope: "grouped"; domains: ReadonlyArray<{ domainId: string; models: readonly string[] }> }
+  | { scope: "unknown" };
+
+type SlotAvailability = {
+  slotId: string;
+  model: string;
+  state: "eligible" | "cooling" | "exhausted" | "quarantined" | "unavailable";
+  cause?: FailureCause;
+  cooldownUntil?: string;
+};
+```
+
+ProviderQuotaTopology is consumed by pool construction and capacity estimation. It is not a cooldown key. SlotAvailability is updated from evidence attributed to that slot/model. A provider-wide topology declaration does not authorize automatic cooldown propagation.

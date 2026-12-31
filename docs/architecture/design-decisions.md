@@ -131,3 +131,30 @@ Adaptive allocation must be bounded and reversible. It must distinguish model qu
 **Rationale:** Static provider preferences are useful starting priors, but actual throughput, exhaustion behavior, and task outcomes vary by account, model, provider, and over time. Durable evidence lets LaCode improve its pool without treating guesses as quota facts.
 
 **Implementation boundary:** Instrumentation and durable statistics precede adaptive reordering. Selection policy changes only after sufficient evidence, explicit confidence/hysteresis rules, and comparative evaluation exist.
+
+
+## D-023 — Separate quota topology from slot availability and cooldown
+
+Provider quota topology describes how a provider's limits are shared across models. It is an input to pool construction and capacity estimation only. It must not be used as a runtime availability or cooldown propagation rule.
+
+Represent quota topology explicitly as one or more quota domains per provider:
+- provider-wide shared: all covered models consume the same quota domain;
+- per-model: each model has an independent quota domain;
+- grouped: explicit model groups share distinct domains within one provider;
+- unknown: conservatively assume a shared domain for pool-diversity and capacity planning until reliable metadata establishes otherwise.
+
+The provider manifest/policy is authoritative for declared topology; runtime observations may inform confidence but must not silently turn correlated models into independent capacity. Aliases known to consume the same upstream bucket resolve to the same domain.
+
+Pool construction uses quota domains to avoid oversubscribing correlated capacity, diversify providers, and estimate how much independent capacity a proposed pool represents. It may limit the number or weight of slots selected from a shared domain. It does not create separate capacity merely because multiple model IDs exist.
+
+Runtime availability, benching, quarantine, and cooldown remain slot/model-specific and evidence-driven. A rate limit or cooldown observed for one model must not automatically place every model in the same provider or quota domain on cooldown. The affected slot is investigated and updated according to its actual execution model, failure attribution, and authoritative recovery evidence. Shared quota topology may be retained as diagnostic context and pool-planning evidence, but it is not a command to propagate cooldown state.
+
+**Rationale:** Shared limits create correlated capacity risk, so pool construction must account for them. But provider-level cooldown propagation can falsely disable healthy models, especially when provider error semantics or model-specific limits are ambiguous. Planning correlation and runtime failure attribution are different responsibilities.
+
+**Constraints:**
+- Quota-domain identity is not a slot identity.
+- A shared quota domain may contain many model slots, but each slot retains independent runtime availability evidence.
+- Never infer that all models in a shared domain are cooling merely because one model was rate-limited.
+- Never infer independent quota capacity from model count alone.
+- Keep provider topology metadata and per-slot cooldown state in separate domain types, persistence fields, and policies.
+- Unknown topology is treated as shared for pool allocation only; it does not imply shared cooldown.
