@@ -118,7 +118,9 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
   })
   const quotaBucketForWorker = async (worker: import("./contexts/worker-lifecycle/domain/worker.ts").Worker) => {
     const state = await capacityRepository.load()
-    const slot = state.slots.find(item => item.index === worker.capacitySlotIndex && item.model === worker.capacityModel) ??
+    // Attribute quota-window telemetry to the model that actually executed,
+    // not merely the slot's originally routed model after a session resume.
+    const slot = state.slots.find(item => item.index === worker.capacitySlotIndex && item.model === worker.actualModel) ??
       state.slots.find(item => item.model === worker.actualModel)
     const provider = providerOf(worker.actualModel)
     if (slot) return quotaBucket(slot)

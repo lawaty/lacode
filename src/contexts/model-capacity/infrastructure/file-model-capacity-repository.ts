@@ -55,6 +55,7 @@ export class FileModelCapacityRepository implements ModelCapacityRepository {
       state.quota.cooldowns ??= {}
       state.quota.strikes ??= {}
       state.quota.quarantined ??= []
+      state.quota.quarantinedSlots ??= []
       return state
     } catch (error) {
       if ((error as { code?: string }).code === "ENOENT") return emptyModelCapacityState()

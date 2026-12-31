@@ -32,7 +32,7 @@ export const emptyModelCapacityState = (): ModelCapacityState => ({
   version: 3,
   slots: [],
   claims: [],
-  quota: { cooldowns: {}, strikes: {}, quarantined: [] },
+  quota: { cooldowns: {}, strikes: {}, quarantined: [], quarantinedSlots: [] },
   paidSpend: { windowStart: 0, cents: 0 },
   paidSpendEvents: [],
   paidUsage: {},

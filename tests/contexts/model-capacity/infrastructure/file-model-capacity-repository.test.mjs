@@ -57,5 +57,6 @@ test("migrates version-one spend windows into rolling usage events and initializ
     assert.equal(state.version, 3)
     assert.deepEqual(state.paidSpendEvents, [{ at: 100, cents: 25 }])
     assert.deepEqual(state.operational.models, {})
+    assert.deepEqual(state.quota.quarantinedSlots, [])
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
