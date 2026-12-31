@@ -80,8 +80,8 @@ test("cooldown and quarantine are isolated to the affected slot when models are 
   ] }).slots
   const result = routingSlots(
     configured,
-    snapshot([], new Map([["slot:1", { model: "p/model", slotIndex: 1, until: 100000, strikes: 1, reason: "quota", lastFailureAt: 0 }]])),
-    { quarantinedSlots: new Set(["slot:1"]) },
+    snapshot([], new Map([["slot:1:p/model", { model: "p/model", slotIndex: 1, until: 100000, strikes: 1, reason: "quota", lastFailureAt: 0 }]])),
+    { quarantinedSlots: new Set(["slot:1:p/model"]) },
     0,
   )
   assert.deepEqual(result.primary.map(slot => slot.index), [2])

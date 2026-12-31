@@ -80,7 +80,7 @@ export function recordModelFailure(
     until, strikes, reason: input.reason, lastFailureAt: input.now,
   }
   if (quarantined) {
-    if (matchedSlot) next.quarantinedSlots!.push(slotKey(matchedSlot.index))
+    if (matchedSlot) next.quarantinedSlots!.push(slotKey(matchedSlot.index, matchedSlot.model))
     else next.quarantined.push(input.model)
   }
   next.quarantined = [...new Set(next.quarantined)]
@@ -104,7 +104,7 @@ export function clearCooldownAfterAuthoritativeSuccess(
   const matchedSlot = slotIndex === undefined
     ? undefined
     : slots.find(slot => slot.index === slotIndex && slot.model === model)
-  const key = matchedSlot ? slotKey(matchedSlot.index) : modelKey(model)
+  const key = matchedSlot ? slotKey(matchedSlot.index, matchedSlot.model) : modelKey(model)
   const cooldowns = { ...state.cooldowns }
   delete cooldowns[key]
   delete cooldowns[model] // Remove legacy model-keyed cooldown state for this model only.
@@ -116,7 +116,7 @@ export function clearCooldownAfterAuthoritativeSuccess(
     strikes,
     quarantined: (state.quarantined ?? []).filter(item => item !== model),
     quarantinedSlots: matchedSlot
-      ? (state.quarantinedSlots ?? []).filter(item => item !== slotKey(matchedSlot.index))
+      ? (state.quarantinedSlots ?? []).filter(item => item !== slotKey(matchedSlot.index, matchedSlot.model))
       : [...(state.quarantinedSlots ?? [])],
   }
 }
