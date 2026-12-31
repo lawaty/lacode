@@ -32,7 +32,7 @@ export function createOpenCodePoolCatalogueReader(client: Client, directory: str
         const connected = new Set(data.connected.filter((value): value is string => typeof value === "string"))
         const discovered: DiscoveredPoolModel[] = []
         for (const provider of data.all as RawProvider[]) {
-          if (typeof provider?.id !== "string" || !connected.has(provider.id) || !provider.models) continue
+          if (typeof provider?.id !== "string" || (provider.id !== "opencode" && !connected.has(provider.id)) || !provider.models) continue
           for (const [modelId, raw] of Object.entries(provider.models)) {
             if (!modelId || !raw || typeof raw !== "object") continue
             const model = provider.id + "/" + modelId

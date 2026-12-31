@@ -30,6 +30,7 @@ export type ScoredPoolCandidate = PoolCandidate & {
   output?: number
   reliability: number
   reliabilityConfidence: number
+  explorationConfidence: number
   capacityConfidence: number
   scoreBreakdown: {
     reliability: number
@@ -54,7 +55,7 @@ export function scoreDiscoveredModel(
   providerObserved?: OperationalAggregate,
   bucketObserved?: OperationalAggregate,
 ): ScoredPoolCandidate | undefined {
-  if (!model.model.includes("/") || model.status && model.status !== "active") return
+  if (!model.model.includes("/") || ["missing", "deprecated", "disabled", "unavailable"].includes(model.status?.toLowerCase() ?? "")) return
   if (model.inputText === false || model.outputText === false) return
   if (model.inputAudio || model.outputAudio || model.outputImage || model.outputVideo) return
   if (model.toolCall === false) return
@@ -90,6 +91,7 @@ export function scoreDiscoveredModel(
       prior * priorAttempts) / reliabilityDenominator
     : prior
   const reliabilityConfidence = (modelAttempts + providerOnlyAttempts) / reliabilityDenominator
+  const explorationConfidence = modelAttempts / (modelAttempts + priorAttempts)
 
   // Capacity evidence follows the declared quota domain, not provider identity:
   // per-model windows must never borrow a sibling model's independent limit.
@@ -98,12 +100,17 @@ export function scoreDiscoveredModel(
     : bucketObserved ?? emptyOperationalAggregate()
   const capacitySamples = Math.max(0, capacityStats.rateLimitSamples)
   const tokensBeforeRateLimit = Math.max(0, capacityStats.tokensBeforeRateLimitTotal)
+  const tasksBeforeRateLimit = Math.max(0, capacityStats.tasksBeforeRateLimitTotal)
   const averageTokensBeforeRateLimit = capacitySamples > 0
     ? tokensBeforeRateLimit / capacitySamples
     : undefined
-  const observedCapacity = averageTokensBeforeRateLimit === undefined
+  const averageTasksBeforeRateLimit = capacitySamples > 0
+    ? tasksBeforeRateLimit / capacitySamples
+    : undefined
+  const observedCapacity = averageTokensBeforeRateLimit === undefined || averageTasksBeforeRateLimit === undefined
     ? 0.5
-    : logScale(averageTokensBeforeRateLimit, 100_000)
+    : 0.7 * logScale(averageTokensBeforeRateLimit, 100_000) +
+      0.3 * logScale(averageTasksBeforeRateLimit, 2)
   const rateLimitConfidence = capacitySamples / (capacitySamples + 3)
   const sustainableCapacity = 0.5 * (1 - rateLimitConfidence) +
     observedCapacity * rateLimitConfidence
@@ -131,6 +138,7 @@ export function scoreDiscoveredModel(
     ...(model.tpm === undefined ? {} : { tpm: model.tpm }),
     reliability,
     reliabilityConfidence,
+    explorationConfidence,
     capacityConfidence: rateLimitConfidence,
     scoreBreakdown,
   }

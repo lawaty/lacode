@@ -149,3 +149,23 @@ test("does not allocate two aliases that share one explicit upstream bucket", ()
   ], { poolSize: 8 })
   assert.deepEqual(slots.map(slot => slot.model), ["opencode-go/a", "independent/a", "opencode/free"])
 })
+
+
+test("uses a bounded exploration bonus for models without their own execution history", () => {
+  const candidates = [
+    { ...candidate("provider/known", 80), explorationConfidence: 1 },
+    { ...candidate("provider/unseen", 78), explorationConfidence: 0 },
+  ]
+  const exploring = selectPrimaryPool(candidates, {
+    poolSize: 1,
+    explorationBonus: 3,
+    providerPolicies: { provider: { quotaScope: "shared" } },
+  })
+  const conservative = selectPrimaryPool(candidates, {
+    poolSize: 1,
+    explorationBonus: 1,
+    providerPolicies: { provider: { quotaScope: "shared" } },
+  })
+  assert.equal(exploring[0].model, "provider/unseen")
+  assert.equal(conservative[0].model, "provider/known")
+})

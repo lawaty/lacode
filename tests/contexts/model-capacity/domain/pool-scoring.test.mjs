@@ -14,6 +14,7 @@ test("scores supported chat models using metadata and conservative priors", () =
   assert.ok(scored)
   assert.ok(scored.score > 0 && scored.score <= 100)
   assert.equal(scored.reliabilityConfidence, 0)
+  assert.equal(scored.explorationConfidence, 0)
   assert.equal(scored.capacityConfidence, 0)
 })
 
@@ -25,15 +26,21 @@ test("rejects inactive, non-text, media-output, undersized and non-tool models",
   assert.equal(scoreDiscoveredModel(model({ toolCall: false })), undefined)
 })
 
+test("keeps alpha and beta preview models eligible when their other capabilities fit", () => {
+  assert.ok(scoreDiscoveredModel(model({ status: "alpha" })))
+  assert.ok(scoreDiscoveredModel(model({ status: "beta" })))
+})
+
 test("successful operational history improves conservative reliability with confidence", () => {
   const stats = { ...emptyOperationalAggregate(), attempted: 80, completed: 76, failed: 4 }
   const scored = scoreDiscoveredModel(model(), stats)
   assert.ok(scored)
   assert.ok(scored.reliabilityConfidence > 0.9)
+  assert.ok(scored.explorationConfidence > 0.9)
   assert.ok(scored.scoreBreakdown.reliability > 0.7)
 })
 
-test("sustainable capacity is learned only as rate-limit samples accumulate", () => {
+test("sustainable capacity uses both tokens and tasks observed before rate limits", () => {
   const unseen = scoreDiscoveredModel(model(), emptyOperationalAggregate())!
   const observed = scoreDiscoveredModel(model(), {
     ...emptyOperationalAggregate(),
@@ -49,7 +56,6 @@ test("candidate ranking is deterministic", () => {
   assert.deepEqual(ranked.map(item => item.model), ["provider/a", "provider/z"])
 })
 
-
 test("provider history informs an unseen model without double-counting its own runs", () => {
   const unseen = scoreDiscoveredModel(model(), emptyOperationalAggregate())!
   const providerHistory = {
@@ -61,6 +67,7 @@ test("provider history informs an unseen model without double-counting its own r
   const learned = scoreDiscoveredModel(model(), emptyOperationalAggregate(), providerHistory)!
   assert.ok(learned.reliability > unseen.reliability)
   assert.ok(learned.reliabilityConfidence > 0.9)
+  assert.equal(learned.explorationConfidence, 0)
   assert.equal(learned.capacityConfidence, 0)
   assert.equal(learned.scoreBreakdown.sustainableCapacity, unseen.scoreBreakdown.sustainableCapacity)
 })
@@ -73,7 +80,6 @@ test("model-specific history is not counted again as provider-only evidence", ()
   assert.equal(sameProviderHistory.reliability, modelOnly.reliability)
 })
 
-
 test("rate-limit capacity evidence follows quota domains rather than provider identity", () => {
   const candidates = [
     model({ model: "provider/model-a", provider: "provider" }),
@@ -83,11 +89,13 @@ test("rate-limit capacity evidence follows quota domains rather than provider id
     ...emptyOperationalAggregate(),
     rateLimitSamples: 5,
     tokensBeforeRateLimitTotal: 2_000_000,
+    tasksBeforeRateLimitTotal: 30,
   }
   const bucketB = {
     ...emptyOperationalAggregate(),
     rateLimitSamples: 5,
     tokensBeforeRateLimitTotal: 100_000,
+    tasksBeforeRateLimitTotal: 5,
   }
   const perModel = scoreDiscoveredModels(candidates, {
     models: {},

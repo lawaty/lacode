@@ -4,6 +4,7 @@ import { providerQuotaDomain, type ProviderQuotaPolicy } from "./provider-quota-
 export type PoolCandidate = {
   model: string
   score: number
+  explorationConfidence?: number
   context?: number
   tpm?: number
   bucket?: string
@@ -24,6 +25,7 @@ export type PrimaryPoolPolicy = {
   minimumContext?: number
   providerPolicies?: Readonly<Record<string, ProviderQuotaPolicy>>
   excludedModels?: ReadonlySet<string>
+  explorationBonus?: number
 }
 
 const providerOf = (model: string) => model.split("/", 1)[0] ?? ""
@@ -40,6 +42,11 @@ function eligibleCandidates(
   policy: PrimaryPoolPolicy,
 ): PoolCandidate[] {
   const seen = new Set<string>()
+  const explorationBonus = Number.isFinite(policy.explorationBonus)
+    ? Math.max(0, Math.min(10, policy.explorationBonus!))
+    : 3
+  const selectionScore = (candidate: PoolCandidate) => candidate.score +
+    explorationBonus * (1 - Math.max(0, Math.min(1, candidate.explorationConfidence ?? 1)))
   return candidates
     .filter(candidate => {
       if (!candidate || typeof candidate.model !== "string" || !/^[^/]+\/.+/.test(candidate.model)) return false
@@ -50,7 +57,7 @@ function eligibleCandidates(
       seen.add(candidate.model)
       return true
     })
-    .sort((a, b) => b.score - a.score || a.model.localeCompare(b.model))
+    .sort((a, b) => selectionScore(b) - selectionScore(a) || b.score - a.score || a.model.localeCompare(b.model))
 }
 
 /** Select a deterministic Go-first pool, maximizing independent quota domains. */
@@ -84,6 +91,11 @@ export function selectPrimaryPool(
   const usedDomains = new Set<string>()
   const providerCounts = new Map<string, number>()
   const providerCapacities = new Map<string, number>()
+  const remainingProviderCapacity = (provider: string) => {
+    const maximum = providerPolicies[provider]?.maxParallel
+    return maximum === undefined ? Number.POSITIVE_INFINITY :
+      Math.max(0, maximum - (providerCapacities.get(provider) ?? 0))
+  }
 
   const add = (candidate: PoolCandidate, weight: number, domain: string, reserved = false) => {
     const limit = reserved ? poolSize : primaryLimit
@@ -107,8 +119,8 @@ export function selectPrimaryPool(
     const providerPolicy = providerPolicies[goProvider]
     if ((providerCounts.get(goProvider) ?? 0) >= (providerPolicy?.maxSlots ?? 3)) break
     const domain = quotaDomain(candidate, providerPolicy)
-    const weight = Math.min(goWeight, providerPolicy?.maxWeight ?? goWeight)
-    if (add(candidate, weight, domain)) goCapacity += weight
+    const weight = Math.min(goWeight, providerPolicy?.maxWeight ?? goWeight, remainingProviderCapacity(goProvider))
+    if (weight > 0 && add(candidate, weight, domain)) goCapacity += weight
   }
 
   const byProvider = new Map<string, PoolCandidate[]>()
@@ -129,8 +141,8 @@ export function selectPrimaryPool(
     const providerPolicy = providerPolicies[provider]
     const first = byProvider.get(provider)![0]
     const domain = quotaDomain(first, providerPolicy)
-    const weight = Math.min(otherWeight, providerPolicy?.maxWeight ?? otherWeight)
-    if (add(first, weight, domain)) otherCapacity += weight
+    const weight = Math.min(otherWeight, providerPolicy?.maxWeight ?? otherWeight, remainingProviderCapacity(provider))
+    if (weight > 0 && add(first, weight, domain)) otherCapacity += weight
   }
 
   for (const provider of providerOrder) {
@@ -142,15 +154,20 @@ export function selectPrimaryPool(
       if (selected.length >= primaryLimit || otherCapacity >= otherParallelTarget) break
       if ((providerCounts.get(provider) ?? 0) >= maxSlots) break
       const domain = quotaDomain(candidate, providerPolicy)
-      const weight = Math.min(otherWeight, providerPolicy.maxWeight ?? otherWeight)
-      if (add(candidate, weight, domain)) otherCapacity += weight
+      const weight = Math.min(otherWeight, providerPolicy.maxWeight ?? otherWeight, remainingProviderCapacity(provider))
+      if (weight > 0 && add(candidate, weight, domain)) otherCapacity += weight
     }
   }
 
   if (selected.length < poolSize && free.length) {
     const candidate = free[0]
     const domain = quotaDomain(candidate, providerPolicies[freeProvider] ?? { quotaScope: "shared", bucket: "opencode" })
-    add(candidate, Math.min(freeWeight, providerPolicies[freeProvider]?.maxWeight ?? freeWeight), domain, true)
+    const weight = Math.min(
+      freeWeight,
+      providerPolicies[freeProvider]?.maxWeight ?? freeWeight,
+      remainingProviderCapacity(freeProvider),
+    )
+    if (weight > 0) add(candidate, weight, domain, true)
   }
 
   return selected.map(({ candidate, weight, bucket }, index) => ({

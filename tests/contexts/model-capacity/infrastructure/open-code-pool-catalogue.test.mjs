@@ -4,7 +4,7 @@ import { createOpenCodePoolCatalogueReader } from "../../../../src/contexts/mode
 
 test("discovers only connected providers and keeps catalogue metadata", async () => {
   const client = { provider: { list: async () => ({ data: {
-    connected: ["opencode-go", "opencode", "other"],
+    connected: ["opencode-go", "other"],
     all: [
       { id: "opencode-go", models: {
         free: { status: "active", limit: { context: 200_000, output: 8_000 }, cost: { input: 0, output: 0 }, capabilities: { input: { text: true }, output: { text: true }, toolcall: true } },

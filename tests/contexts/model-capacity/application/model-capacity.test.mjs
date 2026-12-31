@@ -34,7 +34,7 @@ test("claim revalidates cooldown after candidate selection", async () => {
   const repository = memoryRepository(state)
   const capacity = await createModelCapacity({ repository, now: () => 100 })
   const candidate = (await capacity.candidates()).candidates[0]
-  await capacity.recordFailure({ model: "provider/a", kind: "quota", reason: "quota", retryAfterMs: 60_000 })
+  await capacity.recordFailure({ model: "provider/a", slotIndex: 1, kind: "quota", reason: "quota", retryAfterMs: 60_000 })
   const result = await capacity.claim({ id: "claim-1", slotIndex: candidate.index, ownerSession: "parent" })
   assert.equal(result.acquired, false)
   assert.match(result.reason, /no longer routable/)
@@ -49,7 +49,7 @@ test("paid reserve is admitted only after ordinary capacity is exhausted", async
   const repository = memoryRepository(state)
   const capacity = await createModelCapacity({ repository, paidReserve: 5, now: () => 100 })
   assert.equal((await capacity.candidates()).candidates[0].model, "provider/free")
-  await capacity.recordFailure({ model: "provider/free", kind: "quota", reason: "quota", retryAfterMs: 60_000 })
+  await capacity.recordFailure({ model: "provider/free", slotIndex: 1, kind: "quota", reason: "quota", retryAfterMs: 60_000 })
   const reserve = await capacity.candidates()
   assert.equal(reserve.candidates[0].model, "paid/model")
   assert.equal(reserve.paidReserve.allowed, true)
@@ -76,7 +76,7 @@ test("restores an already-running worker claim even after its model enters coold
   state.slots = parseSlots({ slots: [{ model: "provider/a" }] }).slots
   const repository = memoryRepository(state)
   const capacity = await createModelCapacity({ repository, now: () => 100 })
-  await capacity.recordFailure({ model: "provider/a", kind: "quota", reason: "quota", retryAfterMs: 60_000 })
+  await capacity.recordFailure({ model: "provider/a", slotIndex: 1, kind: "quota", reason: "quota", retryAfterMs: 60_000 })
   const restored = await capacity.restoreClaim({
     id: "existing-worker-claim", slotIndex: 1, ownerSession: "parent", workerSession: "child",
   })
