@@ -1,4 +1,5 @@
 import type { ModelSlot } from "./slot.ts"
+import { providerQuotaDomain, type ProviderQuotaPolicy } from "./provider-quota-policy.ts"
 
 export type PoolCandidate = {
   model: string
@@ -8,12 +9,7 @@ export type PoolCandidate = {
   bucket?: string
 }
 
-export type ProviderPoolPolicy = {
-  quotaScope: "shared" | "per-model"
-  maxSlots?: number
-  maxWeight?: number
-  maxParallel?: number
-}
+export type { ProviderQuotaPolicy }
 
 export type PrimaryPoolPolicy = {
   poolSize: number
@@ -26,18 +22,15 @@ export type PrimaryPoolPolicy = {
   freeWeight?: number
   minimumScore?: number
   minimumContext?: number
-  providerPolicies?: Readonly<Record<string, ProviderPoolPolicy>>
+  providerPolicies?: Readonly<Record<string, ProviderQuotaPolicy>>
   excludedModels?: ReadonlySet<string>
 }
 
 const providerOf = (model: string) => model.split("/", 1)[0] ?? ""
 
-function quotaDomain(candidate: PoolCandidate, policy: ProviderPoolPolicy | undefined): string {
+function quotaDomain(candidate: PoolCandidate, policy: ProviderQuotaPolicy | undefined): string {
   if (candidate.bucket) return "bucket:" + candidate.bucket
-  const provider = providerOf(candidate.model)
-  return policy?.quotaScope === "per-model"
-    ? "model:" + candidate.model
-    : "provider:" + provider
+  return providerQuotaDomain(providerOf(candidate.model), candidate.model, policy)
 }
 
 function eligibleCandidates(
@@ -47,7 +40,7 @@ function eligibleCandidates(
   const seen = new Set<string>()
   return candidates
     .filter(candidate => {
-      if (!candidate || typeof candidate.model !== "string" || !/^[^/]+\/.+/.test(candidate.model)) return false
+      if (!candidate || typeof candidate.model !== "string" || !/^[^/]+\\/.+/.test(candidate.model)) return false
       if (!Number.isFinite(candidate.score) || candidate.score < (policy.minimumScore ?? 0)) return false
       if (candidate.context !== undefined && candidate.context < (policy.minimumContext ?? 0)) return false
       if (policy.excludedModels?.has(candidate.model)) return false
@@ -58,15 +51,7 @@ function eligibleCandidates(
     .sort((a, b) => b.score - a.score || a.model.localeCompare(b.model))
 }
 
-/**
- * Selects a deterministic Go-first primary pool while maximizing independent
- * provider/quota-domain diversity before assigning additional model capacity.
- *
- * OpenCode Go models are selected first up to their aggregate parallel target.
- * Other providers are selected in two passes: one model per independent
- * provider/quota domain, then additional per-model quota domains. Shared quota
- * providers are never multiplied merely because they expose several model IDs.
- */
+/** Select a deterministic Go-first pool, maximizing independent quota domains. */
 export function selectPrimaryPool(
   candidates: readonly PoolCandidate[],
   options: PrimaryPoolPolicy,
@@ -79,9 +64,9 @@ export function selectPrimaryPool(
   const goWeight = Math.max(1, Math.min(4, Math.floor(options.goWeight ?? 4)))
   const otherWeight = Math.max(1, Math.min(2, Math.floor(options.otherWeight ?? 1)))
   const freeWeight = Math.max(1, Math.min(4, Math.floor(options.freeWeight ?? 3)))
-  const providerPolicies: Readonly<Record<string, ProviderPoolPolicy>> = {
+  const providerPolicies: Readonly<Record<string, ProviderQuotaPolicy>> = {
     [goProvider]: { quotaScope: "per-model", maxSlots: 3, maxWeight: 4 },
-    [freeProvider]: { quotaScope: "shared", maxSlots: 1, maxWeight: 4 },
+    [freeProvider]: { quotaScope: "shared", bucket: "opencode", maxSlots: 1, maxWeight: 4 },
     ...(options.providerPolicies ?? {}),
   }
   const eligible = eligibleCandidates(candidates, options)
@@ -110,21 +95,16 @@ export function selectPrimaryPool(
     return true
   }
 
-  // Go is the preferred head. Its per-model quota declaration makes distinct
-  // Go models independent capacity domains; never infer that from the provider
-  // name alone.
   let goCapacity = 0
   for (const candidate of go) {
     if (goCapacity >= (options.goParallelTarget ?? 8) || selected.length >= primaryLimit) break
-    if ((providerCounts.get(goProvider) ?? 0) >= (providerPolicies[goProvider]?.maxSlots ?? 3)) break
     const providerPolicy = providerPolicies[goProvider]
+    if ((providerCounts.get(goProvider) ?? 0) >= (providerPolicy?.maxSlots ?? 3)) break
     const domain = quotaDomain(candidate, providerPolicy)
     const weight = Math.min(goWeight, providerPolicy?.maxWeight ?? goWeight)
     if (add(candidate, weight, domain)) goCapacity += weight
   }
 
-  // First pass: maximize independent providers/quota domains. Candidate order
-  // is score-ranked within each provider, while provider order is deterministic.
   const byProvider = new Map<string, PoolCandidate[]>()
   for (const candidate of others) {
     const provider = providerOf(candidate.model)
@@ -143,17 +123,14 @@ export function selectPrimaryPool(
     const providerPolicy = providerPolicies[provider]
     const first = byProvider.get(provider)![0]
     const domain = quotaDomain(first, providerPolicy)
-    if (add(first, Math.min(otherWeight, providerPolicy?.maxWeight ?? otherWeight), domain)) {
-      otherCapacity += Math.min(otherWeight, providerPolicy?.maxWeight ?? otherWeight)
-    }
+    const weight = Math.min(otherWeight, providerPolicy?.maxWeight ?? otherWeight)
+    if (add(first, weight, domain)) otherCapacity += weight
   }
 
-  // Second pass: only explicitly per-model quota providers may add another
-  // model. Shared-bucket providers stay at one slot regardless of catalog size.
   for (const provider of providerOrder) {
     if (selected.length >= primaryLimit || otherCapacity >= (options.otherParallelTarget ?? 8)) break
     const providerPolicy = providerPolicies[provider]
-    if (providerPolicy?.quotaScope !== "per-model") continue
+    if (providerPolicy?.quotaScope !== "per-model" && providerPolicy?.quotaScope !== "grouped") continue
     const maxSlots = Math.max(1, providerPolicy.maxSlots ?? 2)
     for (const candidate of byProvider.get(provider)!.slice(1)) {
       if (selected.length >= primaryLimit || otherCapacity >= (options.otherParallelTarget ?? 8)) break
@@ -164,11 +141,9 @@ export function selectPrimaryPool(
     }
   }
 
-  // OpenCode free is deliberately last. Its shared account bucket is one
-  // independent quota domain, so at most one model can be selected.
   if (selected.length < poolSize && free.length) {
     const candidate = free[0]
-    const domain = quotaDomain(candidate, providerPolicies[freeProvider] ?? { quotaScope: "shared" })
+    const domain = quotaDomain(candidate, providerPolicies[freeProvider] ?? { quotaScope: "shared", bucket: "opencode" })
     add(candidate, Math.min(freeWeight, providerPolicies[freeProvider]?.maxWeight ?? freeWeight), domain, true)
   }
 
