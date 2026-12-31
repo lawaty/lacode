@@ -16,7 +16,7 @@ test("a quota failure cools only the actual slot, not siblings in its shared buc
   assert.deepEqual(result.decision.affectedModels, ["provider/a"])
   assert.deepEqual(result.decision.affectedSlotIndices, [1])
   assert.equal(result.state.cooldowns["slot:1:provider/a"].until, 1000 + 15 * 60_000)
-  assert.equal(result.state.cooldowns["slot:2:provider/b"], undefined)
+  assert.equal(result.state.cooldowns["slot:2:provider/a"], undefined)
   assert.equal(result.state.cooldowns["slot:3:other/c"], undefined)
 })
 
@@ -33,7 +33,7 @@ test("strike escalation and quarantine are isolated to the affected slot", () =>
     }
   }
   assert.ok(state.quarantinedSlots?.includes("slot:1:provider/a"))
-  assert.ok(!state.quarantinedSlots?.includes("slot:2:provider/b"))
+  assert.ok(!state.quarantinedSlots?.includes("slot:2:provider/a"))
   assert.deepEqual(state.quarantined, [])
 })
 
@@ -44,7 +44,7 @@ test("unavailable endpoints cool briefly without increasing slot strike memory",
   assert.equal(first.decision.strikes, 0)
   assert.equal(first.state.strikes["slot:1:provider/a"], undefined)
   assert.equal(first.decision.until, 61000)
-  assert.equal(first.state.cooldowns["slot:2:provider/b"], undefined)
+  assert.equal(first.state.cooldowns["slot:2:provider/a"], undefined)
 })
 
 test("daily quota honors a stated reset and otherwise expires at UTC midnight", () => {
@@ -73,9 +73,9 @@ test("authoritative success clears only the exact slot's cooldown and strike sta
   }).state
   const cleared = clearCooldownAfterAuthoritativeSuccess(duplicateSlots, state, "provider/a", 2)
   assert.ok(cleared.cooldowns["slot:1:provider/a"])
-  assert.equal(cleared.cooldowns["slot:2:provider/b"], undefined)
+  assert.equal(cleared.cooldowns["slot:2:provider/a"], undefined)
   assert.ok(cleared.strikes["slot:1:provider/a"])
-  assert.equal(cleared.strikes["slot:2:provider/b"], undefined)
+  assert.equal(cleared.strikes["slot:2:provider/a"], undefined)
   assert.deepEqual(cleared.quarantinedSlots, [])
 })
 

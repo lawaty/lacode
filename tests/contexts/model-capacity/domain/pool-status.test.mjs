@@ -28,13 +28,13 @@ test("projects active sessions, parallel ceilings, and role from authoritative c
 test("reports cooldown expiry and remaining time for shared quota state", () => {
   const state = emptyModelCapacityState()
   state.slots = parseSlots({ slots: [{ model: "p/a", bucket: "shared" }, { model: "p/b", bucket: "shared" }] }).slots
-  state.quota.cooldowns["p/a"] = { model: "p/a", until: 9000, strikes: 2, reason: "rate limit", lastFailureAt: 1000 }
-  state.quota.cooldowns["p/b"] = { model: "p/b", until: 9000, strikes: 2, reason: "rate limit", lastFailureAt: 1000 }
+  state.quota.cooldowns["slot:1:p/a"] = { model: "p/a", slotIndex: 1, until: 9000, strikes: 2, reason: "rate limit", lastFailureAt: 1000 }
   const result = projectModelPoolStatus({ state, now: 4000 })
   assert.equal(result.slots[0].state, "cooling-down")
   assert.equal(result.slots[0].cooldownUntil, 9000)
   assert.equal(result.slots[0].cooldownRemainingMs, 5000)
   assert.equal(result.slots[0].reason, "rate limit")
+  assert.equal(result.slots[1].state, "available")
 })
 
 test("does not label a provider unavailable when no authoritative provider snapshot exists", () => {

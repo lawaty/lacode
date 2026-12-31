@@ -6,7 +6,7 @@ LaCode is a personal OpenCode plugin. The greenfield redesign changes ownership,
 
 | Capability | Greenfield direction | Status |
 |---|---|---|
-| Model pool and shared quota handling | Model Capacity owns routing, quota buckets, weighted claims, cooldowns, and reload | Core implementation |
+| Model pool and shared quota handling | Model Capacity owns routing, quota topology, weighted claims, slot-scoped cooldowns, and reload | Implemented; automatic generation, standby/paid preservation, and slot-isolated failure state |
 | Pool live status | Read-only slot snapshot plus native sidebar polling | Implemented; 2-second sidebar refresh, per-slot capacity and cooldown countdown; separate CLI view undecided |
 | Pool discovery, scoring, and generation | Discover connected provider catalogues, rank operational suitability, and generate a provider-diverse pool | Implemented: connected catalogue reader, confidence-aware telemetry scorer, Go-first provider-diverse selection, 15-minute refresh, atomic state replacement, and manual-pool precedence |
 | Operational learning | Persist model/provider/quota-bucket outcomes, token throughput, and rate-limit capacity evidence for future adaptive allocation | Implemented: durable model/provider/bucket telemetry, confidence-aware reliability and rate-limit capacity estimates, adaptive candidate ranking, and `lacode_pool_stats`; dynamic weight calibration and task-class-aware learning remain future work |
@@ -33,9 +33,9 @@ The model pool exposes a presentation-independent status query; presentation ada
 - remaining capacity;
 - cooldown expiry and time remaining;
 - whether the slot is ordinary, standby, or paid last-resort;
-- concise reason for unavailability and last authoritative observation time.
+- concise reason for unavailability.
 
-It should also report aggregate active sessions, aggregate capacity, and the current dispatchable slot count. Do not expose credentials or raw provider responses. Operational statistics include worker-run outcomes, available token totals, and observed work between rate-limit events; the optional intervention field is not yet populated by runtime instrumentation. These are not end-to-end task-quality metrics.
+The snapshot includes a shared observation timestamp and also reports aggregate active sessions, aggregate capacity, and the current dispatchable slot count. Do not expose credentials or raw provider responses. Operational statistics include worker-run outcomes, available token totals, and observed work between rate-limit events; the optional intervention field is not yet populated by runtime instrumentation. These are not end-to-end task-quality metrics.
 
 The native OpenCode sidebar is the first presentation and polls the shared read model every two seconds. A separate CLI/TUI table similar to htop remains an optional future presentation. Both must consume the same read model; UI code must not reach into Model Capacity internals.
 
