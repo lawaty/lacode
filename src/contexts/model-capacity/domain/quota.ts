@@ -107,16 +107,14 @@ export function clearCooldownAfterAuthoritativeSuccess(
   const key = matchedSlot ? slotKey(matchedSlot.index) : modelKey(model)
   const cooldowns = { ...state.cooldowns }
   delete cooldowns[key]
-  if (!matchedSlot) delete cooldowns[model]
+  delete cooldowns[model] // Remove legacy model-keyed cooldown state for this model only.
   const strikes = { ...state.strikes }
   delete strikes[key]
-  if (!matchedSlot) delete strikes[model]
+  delete strikes[model]
   return {
     cooldowns,
     strikes,
-    quarantined: matchedSlot
-      ? [...(state.quarantined ?? [])]
-      : (state.quarantined ?? []).filter(item => item !== model),
+    quarantined: (state.quarantined ?? []).filter(item => item !== model),
     quarantinedSlots: matchedSlot
       ? (state.quarantinedSlots ?? []).filter(item => item !== slotKey(matchedSlot.index))
       : [...(state.quarantinedSlots ?? [])],
