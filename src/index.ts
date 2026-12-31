@@ -178,6 +178,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
         otherWeight: 1,
         freeWeight: 3,
         minimumContext: 100_000,
+        minimumScore: 55,
         excludedModels: new Set((settings.poolBuilder?.excludedModels ?? []).map(model => model.trim()).filter(Boolean)),
       },
       manifest: providerQuotaManifest,

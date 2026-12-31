@@ -68,7 +68,7 @@ The builder refreshes every 15 minutes by default. Override the cadence and slot
 { "poolBuilder": { "intervalMs": 900000, "poolSize": 14, "excludedModels": ["provider/model-id"] } }
 ```
 
-The initial policy prioritizes up to roughly eight concurrent Go capacity units (weight 4 per independent Go model), then up to eight units across other providers (normally weight 1–2), and keeps OpenCode free models at the end (weight 3). Provider quota topology limits allocation: unknown providers are treated as sharing one provider-wide quota domain, while additional model slots require an explicit per-model or grouped declaration. The built-in OpenCode Go and OpenCode policies can be overridden in `providers.json`.
+The initial policy applies a provisional operational-suitability floor of 55/100, then prioritizes up to roughly eight concurrent Go capacity units (weight 4 per independent Go model), then up to eight units across other providers (normally weight 1–2), and keeps OpenCode free models at the end (weight 3). Provider quota topology limits allocation: unknown providers are treated as sharing one provider-wide quota domain, while additional model slots require an explicit per-model or grouped declaration. The built-in OpenCode Go and OpenCode policies can be overridden in `providers.json`.
 
 Only models whose catalogue explicitly reports zero input and output cost enter the ordinary automatic pool. Paid models remain outside this path; paid last-resort admission stays explicit. Discovery uses the OpenCode catalogue and existing telemetry; it does not send benchmark prompts or spend tokens to probe models.
 

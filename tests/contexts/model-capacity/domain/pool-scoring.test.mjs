@@ -14,6 +14,8 @@ test("scores supported chat models using metadata and conservative priors", () =
   assert.ok(scored)
   assert.ok(scored.score > 0 && scored.score <= 100)
   assert.equal(scored.reliabilityConfidence, 0)
+  assert.equal(scored.reliability, 0.75)
+  assert.ok(scored.score > 55)
   assert.equal(scored.explorationConfidence, 0)
   assert.equal(scored.capacityConfidence, 0)
 })

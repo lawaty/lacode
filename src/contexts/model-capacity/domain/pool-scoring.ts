@@ -80,14 +80,16 @@ export function scoreDiscoveredModel(
     userInterventions: Math.max(0, providerStats.userInterventions - modelStats.userInterventions),
   }
   const providerEstimate = estimateOperationalSuitability(providerOnlyStats, { priorAttempts: 0 })
-  const prior = estimateOperationalSuitability(emptyOperationalAggregate()).conservativeReliability
+  const prior = estimateOperationalSuitability(emptyOperationalAggregate()).reliability
   const modelAttempts = Math.max(0, modelStats.attempted)
   const providerOnlyAttempts = providerOnlyStats.attempted
   const priorAttempts = 8
+  const modelReliability = modelAttempts > 0 ? modelEstimate.conservativeReliability : prior
+  const providerReliability = providerOnlyAttempts > 0 ? providerEstimate.conservativeReliability : prior
   const reliabilityDenominator = modelAttempts + providerOnlyAttempts + priorAttempts
   const reliability = reliabilityDenominator > 0
-    ? (modelEstimate.conservativeReliability * modelAttempts +
-      providerEstimate.conservativeReliability * providerOnlyAttempts +
+    ? (modelReliability * modelAttempts +
+      providerReliability * providerOnlyAttempts +
       prior * priorAttempts) / reliabilityDenominator
     : prior
   const reliabilityConfidence = (modelAttempts + providerOnlyAttempts) / reliabilityDenominator
