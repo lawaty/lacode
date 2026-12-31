@@ -63,8 +63,8 @@ export class OpenCodeWorkerObserver {
     private repository: WorkerRepository,
     private lifecycle: Lifecycle,
     private log: (message: string, extra?: Record<string, unknown>) => Promise<void>,
-    private onModelSuccess: (model: string) => Promise<void> = async () => {},
-    private onModelFailure: (model: string, cause: FailureCause, reason: string) => Promise<void> = async () => {},
+    private onModelSuccess: (model: string, slotIndex?: number) => Promise<void> = async () => {},
+    private onModelFailure: (model: string, cause: FailureCause, reason: string, slotIndex?: number) => Promise<void> = async () => {},
     private notifications?: NotificationService,
     private onExecution: (worker: Worker, outcome: "completed" | "failed" | "aborted" | "stalled") => Promise<void> = async () => {},
     private onRateLimit: (worker: Worker, cause: FailureCause) => Promise<void> = async () => {},
@@ -134,11 +134,11 @@ export class OpenCodeWorkerObserver {
         })
       }
     }
-    // Persist the shared model cooldown before publishing the worker as stopped.
+    // Persist the affected slot/model cooldown before publishing the worker as stopped.
     // Dispatch may observe that terminal state and immediately refresh candidates.
     if (cause !== "aborted" && cause !== "tool-error") {
       try {
-        await this.onModelFailure(current.actualModel, cause, reason)
+        await this.onModelFailure(current.actualModel, cause, reason, current.capacitySlotIndex)
       } catch (error) {
         await this.log("Model quota cooldown could not be persisted after worker failure", {
           workerId: current.id, model: current.actualModel,
@@ -223,7 +223,7 @@ export class OpenCodeWorkerObserver {
     if (info.error) return
     if (info.time.completed !== undefined && info.tokens.output > 0) {
       await this.lifecycle.progress(updated.id, true)
-      await this.onModelSuccess(updated.actualModel)
+      await this.onModelSuccess(updated.actualModel, updated.capacitySlotIndex)
     }
   }
 

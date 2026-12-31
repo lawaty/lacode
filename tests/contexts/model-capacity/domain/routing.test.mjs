@@ -73,6 +73,20 @@ test("rejects models marked deprecated by the OpenCode catalog", () => {
   assert.equal(result.primary.length, 0)
 })
 
+test("cooldown and quarantine are isolated to the affected slot when models are duplicated", () => {
+  const configured = parseSlots({ slots: [
+    { model: "p/model", bucket: "shared" },
+    { model: "p/model", bucket: "shared" },
+  ] }).slots
+  const result = routingSlots(
+    configured,
+    snapshot([], new Map([["slot:1", { model: "p/model", slotIndex: 1, until: 100000, strikes: 1, reason: "quota", lastFailureAt: 0 }]])),
+    { quarantinedSlots: new Set(["slot:1"]) },
+    0,
+  )
+  assert.deepEqual(result.primary.map(slot => slot.index), [2])
+})
+
 test("keeps OpenCode alpha and beta preview models routable", () => {
   const configured = parseSlots({ slots: [
     { model: "p/alpha" }, { model: "p/beta" },

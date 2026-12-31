@@ -9,8 +9,9 @@ export type QuotaState = {
   cooldowns: Record<string, ModelCooldown>
   strikes: Record<string, { count: number; lastFailureAt: number; reason: string }>
   quarantined: string[]
+  quarantinedSlots?: string[]
 }
-export type CooldownDecision = { affectedModels: string[]; until: number; strikes: number; quarantined: boolean; reason: string }
+export type CooldownDecision = { affectedModels: string[]; affectedSlotIndices?: number[]; until: number; strikes: number; quarantined: boolean; reason: string }
 
 const STRIKE_DECAY_MS = 30 * 60_000
 const QUARANTINE_AT = 4
@@ -27,7 +28,7 @@ const CAP: Record<ModelFailureKind, number> = {
   "context-overflow": 60 * 60_000, protocol: 7 * 24 * 60 * 60_000, unknown: 15 * 60_000,
 }
 
-export const emptyQuotaState = (): QuotaState => ({ cooldowns: {}, strikes: {}, quarantined: [] })
+export const emptyQuotaState = (): QuotaState => ({ cooldowns: {}, strikes: {}, quarantined: [], quarantinedSlots: [] })
 
 /**
  * Runtime failure state is model-specific. The slots argument is retained for
@@ -37,7 +38,7 @@ export const emptyQuotaState = (): QuotaState => ({ cooldowns: {}, strikes: {}, 
 export function recordModelFailure(
   _slots: readonly ModelSlot[],
   state: QuotaState,
-  input: { model: string; kind: ModelFailureKind; reason: string; now: number; retryAfterMs?: number },
+  input: { model: string; slotIndex?: number; kind: ModelFailureKind; reason: string; now: number; retryAfterMs?: number },
 ): { state: QuotaState; decision: CooldownDecision } {
   const model = input.model
   const previous = state.strikes[model]
@@ -59,11 +60,18 @@ export function recordModelFailure(
   const next: QuotaState = {
     cooldowns: { ...state.cooldowns },
     strikes: { ...state.strikes },
-    quarantined: [...new Set(state.quarantined)],
+    quarantined: [...new Set(state.quarantined ?? [])],
+    quarantinedSlots: [...new Set(state.quarantinedSlots ?? [])],
   }
   if (countable) next.strikes[model] = { count: strikes, lastFailureAt: input.now, reason: input.reason }
-  next.cooldowns[model] = { model, until, strikes, reason: input.reason, lastFailureAt: input.now }
-  if (quarantined) next.quarantined.push(model)
+  next.cooldowns[key] = {
+    model, ...(matchedSlot ? { slotIndex: matchedSlot.index } : {}),
+    until, strikes, reason: input.reason, lastFailureAt: input.now,
+  }
+  if (quarantined) {
+    if (matchedSlot) next.quarantinedSlots!.push("slot:" + matchedSlot.index)
+    else next.quarantined.push(model)
+  }
   next.quarantined = [...new Set(next.quarantined)]
   return {
     state: next,
@@ -75,14 +83,22 @@ export function clearCooldownAfterAuthoritativeSuccess(
   _slots: readonly ModelSlot[],
   state: QuotaState,
   model: string,
+  slotIndex?: number,
 ): QuotaState {
+  const matchedSlot = slotIndex === undefined ? undefined : slots.find(slot => slot.index === slotIndex && slot.model === model)
+  const key = matchedSlot ? "slot:" + matchedSlot.index : modelKey(model)
   const cooldowns = { ...state.cooldowns }
-  delete cooldowns[model]
+  delete cooldowns[key]
+  if (!matchedSlot) delete cooldowns[model]
   const strikes = { ...state.strikes }
-  delete strikes[model]
+  delete strikes[key]
+  if (!matchedSlot) delete strikes[model]
   return {
     cooldowns,
     strikes,
-    quarantined: state.quarantined.filter(item => item !== model),
+    quarantined: matchedSlot ? [...(state.quarantined ?? [])] : (state.quarantined ?? []).filter(item => item !== model),
+    quarantinedSlots: matchedSlot
+      ? (state.quarantinedSlots ?? []).filter(item => item !== "slot:" + matchedSlot.index)
+      : [...(state.quarantinedSlots ?? [])],
   }
 }

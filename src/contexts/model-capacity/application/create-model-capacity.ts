@@ -53,7 +53,7 @@ export async function createModelCapacity(options: {
       const claims = state.claims
       const cooldowns = new Map(Object.entries(state.quota.cooldowns))
       const view = { claims, cooldowns }
-      const ordinary = orderedCandidates(state.slots, view, { ...available, quarantined: new Set(state.quota.quarantined) }, {
+      const ordinary = orderedCandidates(state.slots, view, { ...available, quarantined: new Set(state.quota.quarantined), quarantinedSlots: new Set(state.quota.quarantinedSlots ?? []) }, {
         now: timestamp, neededContext: request.neededContext, preferProvider: request.preferProvider,
       })
       if (ordinary.length) return { candidates: ordinary, paidReserve: undefined, reason: undefined }
@@ -65,10 +65,10 @@ export async function createModelCapacity(options: {
         paidSlotCount: paidSlots.length,
         spentCents: currentPaidSpend(state, timestamp).cents,
         inFlightPaidClaims: paidClaims,
-        ordinaryCapacityAvailable: routingSlots(state.slots, view, { ...available, quarantined: new Set(state.quota.quarantined) }, timestamp).primary.length > 0,
+        ordinaryCapacityAvailable: routingSlots(state.slots, view, { ...available, quarantined: new Set(state.quota.quarantined), quarantinedSlots: new Set(state.quota.quarantinedSlots ?? []) }, timestamp).primary.length > 0,
       })
       if (!decision.allowed) return { candidates: [], paidReserve: decision, reason: decision.reason }
-      const reserve = orderedCandidates(state.slots, view, { ...available, quarantined: new Set(state.quota.quarantined) }, {
+      const reserve = orderedCandidates(state.slots, view, { ...available, quarantined: new Set(state.quota.quarantined), quarantinedSlots: new Set(state.quota.quarantinedSlots ?? []) }, {
         now: timestamp, neededContext: request.neededContext, preferProvider: request.preferProvider, includeLastResort: true,
       })
       return { candidates: reserve, paidReserve: decision, reason: reserve.length ? undefined : "No paid last-resort model is currently available." }
@@ -101,7 +101,7 @@ export async function createModelCapacity(options: {
       if (!slot) return { acquired: false, reason: "Selected model slot no longer exists." }
       if (input.model && slot.model !== input.model) return { acquired: false, reason: "Selected model slot changed after candidate selection." }
       const view = { claims: state.claims, cooldowns: new Map(Object.entries(state.quota.cooldowns)) }
-      const routes = routingSlots(state.slots, view, { ...available, quarantined: new Set(state.quota.quarantined) }, timestamp)
+      const routes = routingSlots(state.slots, view, { ...available, quarantined: new Set(state.quota.quarantined), quarantinedSlots: new Set(state.quota.quarantinedSlots ?? []) }, timestamp)
       const candidates = slot.lastResort ? routes.lastResort : routes.primary
       const currentlyRoutable = slot.lastResort
         ? routes.primary.length === 0 && candidates.some(candidate => candidate.index === slot.index)
@@ -262,7 +262,7 @@ export async function createModelCapacity(options: {
     })
   }
 
-  async function recordFailure(input: { model: string; kind: ModelFailureKind; reason: string; retryAfterMs?: number }) {
+  async function recordFailure(input: { model: string; slotIndex?: number; kind: ModelFailureKind; reason: string; retryAfterMs?: number }) {
     return options.repository.transact(state => {
       const result = recordModelFailure(state.slots, state.quota ?? emptyQuotaState(), { ...input, now: now() })
       state.quota = result.state
@@ -270,9 +270,9 @@ export async function createModelCapacity(options: {
     })
   }
 
-  async function authoritativeSuccess(model: string) {
+  async function authoritativeSuccess(model: string, slotIndex?: number) {
     return options.repository.transact(state => {
-      state.quota = clearCooldownAfterAuthoritativeSuccess(state.slots, state.quota ?? emptyQuotaState(), model)
+      state.quota = clearCooldownAfterAuthoritativeSuccess(state.slots, state.quota ?? emptyQuotaState(), model, slotIndex)
     })
   }
 

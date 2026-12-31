@@ -5,7 +5,7 @@ import type { FailureCause } from "../../../worker-lifecycle/domain/failure-recu
 type Capacity = Awaited<ReturnType<typeof createModelCapacity>>
 
 export function createWorkerFailureRecorder(capacity: Capacity) {
-  return async (model: string, cause: FailureCause, reason: string): Promise<void> => {
+  return async (model: string, cause: FailureCause, reason: string, slotIndex?: number): Promise<void> => {
     const detail = reason.toLowerCase()
     const kind: ModelFailureKind | undefined = cause === "rate-limit" ? "rate-limit"
       : cause === "quota-exhausted" ? (/daily|per.?day|day limit/.test(detail) ? "daily-quota" : "quota")
@@ -16,6 +16,6 @@ export function createWorkerFailureRecorder(capacity: Capacity) {
       : cause === "timeout" ? "timeout"
       : cause === "empty-response" ? "empty-response"
       : cause === "unknown" ? "unknown" : undefined
-    if (kind) await capacity.recordFailure({ model, kind, reason })
+    if (kind) await capacity.recordFailure({ model, slotIndex, kind, reason })
   }
 }

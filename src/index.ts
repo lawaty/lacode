@@ -235,7 +235,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
   })
   const observer = new OpenCodeWorkerObserver(
     client, directory, workerRepository, lifecycle, log,
-    model => modelCapacity.authoritativeSuccess(model).then(() => undefined),
+    (model, slotIndex) => modelCapacity.authoritativeSuccess(model, slotIndex).then(() => undefined),
     createWorkerFailureRecorder(modelCapacity),
     notifications,
     async (worker, outcome) => {

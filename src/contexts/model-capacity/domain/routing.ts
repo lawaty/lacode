@@ -1,10 +1,11 @@
 import type { ModelSlot } from "./slot.ts"
 
-export type ModelCooldown = { model: string; until: number; strikes: number; reason: string; lastFailureAt: number }
+export type ModelCooldown = { model: string; slotIndex?: number; until: number; strikes: number; reason: string; lastFailureAt: number }
 export type ModelAvailability = {
   connectedProviders?: ReadonlySet<string>
   catalog?: ReadonlyMap<string, string>
   quarantined?: ReadonlySet<string>
+  quarantinedSlots?: ReadonlySet<string>
 }
 export type CapacitySnapshot = { claims: readonly { slotIndex: number }[]; cooldowns: ReadonlyMap<string, ModelCooldown> }
 export type RoutingResult = { primary: ModelSlot[]; lastResort: ModelSlot[] }
@@ -12,6 +13,13 @@ export type RoutingResult = { primary: ModelSlot[]; lastResort: ModelSlot[] }
 export const providerOf = (model: string) => model.split("/", 1)[0] ?? ""
 export const quotaBucket = (slot: ModelSlot) => slot.bucket ?? slot.model
 export const slotCeiling = (slot: ModelSlot) => slot.ceiling ?? slot.weight
+export const slotCooldownKey = (slot: ModelSlot) => "slot:" + slot.index
+
+function cooldownFor(slot: ModelSlot, snapshot: CapacitySnapshot): ModelCooldown | undefined {
+  return snapshot.cooldowns.get(slotCooldownKey(slot)) ??
+    snapshot.cooldowns.get("model:" + slot.model) ??
+    snapshot.cooldowns.get(slot.model)
+}
 
 export function providerReady(model: string, availability: ModelAvailability): boolean {
   const provider = providerOf(model)
@@ -22,7 +30,8 @@ export function providerReady(model: string, availability: ModelAvailability): b
 export function modelAvailable(slot: ModelSlot, snapshot: CapacitySnapshot, availability: ModelAvailability, now: number): boolean {
   if (!providerReady(slot.model, availability)) return false
   if ((availability.quarantined ?? new Set()).has(slot.model)) return false
-  const cooldown = snapshot.cooldowns.get(slot.model)
+  if ((availability.quarantinedSlots ?? new Set()).has(slotCooldownKey(slot))) return false
+  const cooldown = cooldownFor(slot, snapshot)
   if (cooldown && cooldown.until > now) return false
   const status = availability.catalog?.get(slot.model)
   // OpenCode also labels preview models alpha/beta; those remain valid choices.
@@ -44,7 +53,8 @@ export function routingSlots(
   const blockedCapacity = allPrimaries
     .filter(slot => {
       if (availability.quarantined?.has(slot.model)) return true
-      const cooldown = snapshot.cooldowns.get(slot.model)
+      if (availability.quarantinedSlots?.has(slotCooldownKey(slot))) return true
+      const cooldown = cooldownFor(slot, snapshot)
       return !!cooldown && cooldown.until - now >= 60 * 60_000
     })
     .reduce((total, slot) => total + slotCeiling(slot), 0)
