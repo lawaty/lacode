@@ -15,6 +15,7 @@ import { createPoolStatusTool } from "./contexts/model-capacity/infrastructure/o
 import { createPoolStatsTool } from "./contexts/model-capacity/infrastructure/opencode/pool-stats-tool.ts"
 import { createOpenCodePoolCatalogueReader } from "./contexts/model-capacity/infrastructure/opencode/open-code-pool-catalogue.ts"
 import { createProviderQuotaManifestReader, createManifestBackedPoolPolicyReader } from "./contexts/model-capacity/infrastructure/provider-quota-manifest-reader.ts"
+import { providerQuotaDomain } from "./contexts/model-capacity/domain/provider-quota-policy.ts"
 import { createPrimaryPoolRefresher } from "./contexts/model-capacity/application/refresh-primary-pool.ts"
 import { createPoolRefreshScheduler } from "./contexts/model-capacity/application/create-pool-refresh-scheduler.ts"
 import { createOpenCodePermissionPolicy } from "./contexts/permission-policy/infrastructure/opencode/open-code-permission-policy.ts"
@@ -112,12 +113,17 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     : undefined
   const capacityRepository = new FileModelCapacityRepository(paths.data.state)
   const operationalTelemetry = createOperationalTelemetry({ repository: capacityRepository })
+  const providerQuotaManifest = createProviderQuotaManifestReader({
+    onProblem: message => { void log("Provider quota manifest: " + message) },
+  })
   const quotaBucketForWorker = async (worker: import("./contexts/worker-lifecycle/domain/worker.ts").Worker) => {
     const state = await capacityRepository.load()
     const slot = state.slots.find(item => item.index === worker.capacitySlotIndex && item.model === worker.capacityModel) ??
       state.slots.find(item => item.model === worker.actualModel)
     const provider = providerOf(worker.actualModel)
-    return slot ? quotaBucket(slot) : "provider:" + provider
+    if (slot) return quotaBucket(slot)
+    const policies = await providerQuotaManifest.read()
+    return providerQuotaDomain(provider, worker.actualModel, policies[provider])
   }
   let modelSource
   try {
@@ -159,9 +165,6 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     settings.models === undefined && settings.modelsFile === undefined &&
     modelSource.origin === "not configured" && modelSource.problems.length === 1
   if (mayAutoBuildPool) {
-    const manifest = createProviderQuotaManifestReader({
-      onProblem: message => { void log("Provider quota manifest: " + message) },
-    })
     const policy = createManifestBackedPoolPolicyReader({
       base: {
         poolSize: settings.poolBuilder?.poolSize ?? 14,
@@ -174,7 +177,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
         freeWeight: 3,
         minimumContext: 100_000,
       },
-      manifest,
+      manifest: providerQuotaManifest,
     })
     const refresher = createPrimaryPoolRefresher({
       catalogue: createOpenCodePoolCatalogueReader(client, directory),

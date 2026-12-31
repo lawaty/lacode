@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises"
+import { readFile, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 import {
@@ -21,20 +21,32 @@ export function createProviderQuotaManifestReader(options: {
   const path = options.path
     ? resolve(options.path)
     : join(options.configDirectory ?? join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "lacode"), "providers.json")
+  let cached: Readonly<Record<string, ProviderQuotaPolicy>> | undefined
+  let cachedMtime = -1
+  let cachedSize = -1
 
   return {
     async read() {
       try {
+        const info = await stat(path)
+        if (cached && info.mtimeMs === cachedMtime && info.size === cachedSize) return cached
         const raw = JSON.parse(await readFile(path, "utf8")) as unknown
         const parsed = parseProviderQuotaManifest(raw)
         for (const problem of parsed.problems) options.onProblem?.(problem)
-        return parsed.manifest.providers
+        cached = parsed.manifest.providers
+        cachedMtime = info.mtimeMs
+        cachedSize = info.size
+        return cached
       } catch (error) {
-        if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
-          options.onProblem?.("Unable to read provider quota manifest; built-in defaults retained: " +
-            (error instanceof Error ? error.message : String(error)))
+        if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+          cached = DEFAULT_PROVIDER_QUOTA_MANIFEST.providers
+          cachedMtime = -1
+          cachedSize = -1
+          return cached
         }
-        return DEFAULT_PROVIDER_QUOTA_MANIFEST.providers
+        options.onProblem?.("Unable to read provider quota manifest; built-in defaults retained: " +
+          (error instanceof Error ? error.message : String(error)))
+        return cached ?? DEFAULT_PROVIDER_QUOTA_MANIFEST.providers
       }
     },
   }

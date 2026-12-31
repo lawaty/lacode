@@ -29,6 +29,6 @@ Timeline/history UI is deferred and has no active bounded context or runtime fea
 
 ## Important separation
 
-Provider quota-sharing information helps Model Capacity build a diverse pool and estimate independent capacity. Runtime cooldown and quarantine remain specific to the affected slot/model; sharing a quota domain does not automatically cool sibling models.
+Provider quota-sharing information helps Model Capacity build a diverse pool and estimate independent capacity. Runtime cooldown and quarantine remain specific to the affected slot. Root/pinned failures without a LaCode slot are retained as model-scoped diagnostics and do not automatically disable pool slots; sharing a quota domain never propagates cooldown.
 
 For detailed domain responsibilities, collaboration contracts, and invariants, see the [technical reference](../reference/).

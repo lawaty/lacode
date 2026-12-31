@@ -106,3 +106,14 @@ test("provider rate-limit samples do not absorb another provider alias sharing t
   assert.equal(statistics.models["alias-a/model"].tokensBeforeRateLimitTotal, 100)
   assert.equal(statistics.models["alias-b/model"].tokensBeforeRateLimitTotal, 300)
 })
+
+
+test("rate-limit events without observed work do not fabricate capacity samples", () => {
+  const result = recordRateLimit(undefined, {
+    eventId: "limit-empty", model: "p/m", provider: "p", quotaBucket: "p-account", occurredAt: 1,
+  })
+  assert.equal(result.statistics.models["p/m"].rateLimitEvents, 1)
+  assert.equal(result.statistics.models["p/m"].rateLimitSamples, 0)
+  assert.equal(result.statistics.providers.p.rateLimitSamples, 0)
+  assert.equal(result.statistics.buckets["p-account"].rateLimitSamples, 0)
+})

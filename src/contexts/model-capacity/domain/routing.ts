@@ -4,7 +4,6 @@ export type ModelCooldown = { model: string; slotIndex?: number; until: number; 
 export type ModelAvailability = {
   connectedProviders?: ReadonlySet<string>
   catalog?: ReadonlyMap<string, string>
-  quarantined?: ReadonlySet<string>
   quarantinedSlots?: ReadonlySet<string>
 }
 export type CapacitySnapshot = { claims: readonly { slotIndex: number }[]; cooldowns: ReadonlyMap<string, ModelCooldown> }
@@ -16,9 +15,9 @@ export const slotCeiling = (slot: ModelSlot) => slot.ceiling ?? slot.weight
 export const slotCooldownKey = (slot: ModelSlot) => "slot:" + slot.index + ":" + slot.model
 
 function cooldownFor(slot: ModelSlot, snapshot: CapacitySnapshot): ModelCooldown | undefined {
-  return snapshot.cooldowns.get(slotCooldownKey(slot)) ??
-    snapshot.cooldowns.get("model:" + slot.model) ??
-    snapshot.cooldowns.get(slot.model)
+  // Only explicit slot-attributed failures affect pool routing. Model-scoped
+  // failures from root/pinned sessions remain diagnostic evidence, not a slot ban.
+  return snapshot.cooldowns.get(slotCooldownKey(slot))
 }
 
 export function providerReady(model: string, availability: ModelAvailability): boolean {
@@ -29,7 +28,6 @@ export function providerReady(model: string, availability: ModelAvailability): b
 
 export function modelAvailable(slot: ModelSlot, snapshot: CapacitySnapshot, availability: ModelAvailability, now: number): boolean {
   if (!providerReady(slot.model, availability)) return false
-  if ((availability.quarantined ?? new Set()).has(slot.model)) return false
   if ((availability.quarantinedSlots ?? new Set()).has(slotCooldownKey(slot))) return false
   const cooldown = cooldownFor(slot, snapshot)
   if (cooldown && cooldown.until > now) return false
@@ -52,7 +50,6 @@ export function routingSlots(
   const allPrimaries = slots.filter(slot => !slot.standby && !slot.lastResort)
   const blockedCapacity = allPrimaries
     .filter(slot => {
-      if (availability.quarantined?.has(slot.model)) return true
       if (availability.quarantinedSlots?.has(slotCooldownKey(slot))) return true
       const cooldown = cooldownFor(slot, snapshot)
       return !!cooldown && cooldown.until - now >= 60 * 60_000

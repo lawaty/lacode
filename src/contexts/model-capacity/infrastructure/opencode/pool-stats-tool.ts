@@ -15,7 +15,7 @@ function average(value: number | undefined): string {
 function renderGroup(title: string, records: Record<string, OperationalAggregate>): string[] {
   const entries = Object.entries(records).sort((a, b) => b[1].attempted - a[1].attempted || a[0].localeCompare(b[0]))
   if (!entries.length) return [title, "(no observations yet)"]
-  const headers = ["IDENTITY", "ATTEMPTS", "DONE", "FAILED", "ABORT", "STALL", "COMPLETE", "CONF", "IN TOKENS", "OUT TOKENS", "TOKENS/LIMIT", "LIMIT CONF"]
+  const headers = ["IDENTITY", "ATTEMPTS", "DONE", "FAILED", "ABORT", "STALL", "COMPLETE", "CONF", "IN TOKENS", "OUT TOKENS", "LIMITS", "TOKENS/LIMIT", "TASKS/LIMIT", "LIMIT CONF"]
   const rows = entries.map(([identity, stats]) => {
     const rates = operationalRates(stats)
     const estimate = estimateOperationalSuitability(stats)
@@ -23,7 +23,8 @@ function renderGroup(title: string, records: Record<string, OperationalAggregate
       identity, count(stats.attempted), count(stats.completed), count(stats.failed),
       count(stats.aborted), count(stats.stalled), percent(rates.completionRate),
       percent(estimate.reliabilityConfidence), count(stats.inputTokens), count(stats.outputTokens),
-      average(rates.averageTokensPerRateLimit), percent(estimate.rateLimitConfidence),
+      count(stats.rateLimitEvents), average(rates.averageTokensPerRateLimit),
+      average(rates.averageTasksPerRateLimit), percent(estimate.rateLimitConfidence),
     ]
   })
   const widths = headers.map((header, index) => Math.min(32, Math.max(header.length, ...rows.map(row => row[index].length))))

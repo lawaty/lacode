@@ -1,6 +1,6 @@
 # Configuration
 
-LaCode deliberately ships without invented model IDs or a default pool. Dispatch stays disabled until at least one usable slot is configured.
+LaCode does not ship invented model IDs or a hard-coded account-specific pool. When no manual pool is configured, connected-provider discovery builds a free-model pool automatically; manual model configuration always takes precedence.
 
 ## Model pool
 
@@ -255,4 +255,4 @@ Example:
 
 Unknown providers are treated as provider-wide shared quota for pool diversity. In grouped mode, models without an explicit mapping also fall back to one provider-wide domain. A shared bucket identifier can be reused across provider aliases when they consume the same upstream quota.
 
-The manifest reader and pure policy integration are present, but automatic provider discovery and scheduled pool generation are not yet wired into plugin startup. Until that pipeline is complete, configured slots continue to come from the existing pool configuration.
+The provider manifest, connected catalogue reader, operational scorer, and scheduled refresh are wired into plugin startup. Automatic generation is used only when no manual pool source is configured.

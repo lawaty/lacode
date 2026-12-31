@@ -146,12 +146,18 @@ export function recordRateLimit(
   bucket.rateLimitEvents++
   provider.rateLimitEvents++
   model.rateLimitEvents++
-  addRateLimitSample(bucket, pending.tokens, pending.tasks, input.occurredAt)
+  if (pending.tasks > 0 || pending.tokens > 0) {
+    addRateLimitSample(bucket, pending.tokens, pending.tasks, input.occurredAt)
+  }
   const providerPending = pending.providers[input.provider] ?? { tokens: 0, tasks: 0 }
-  addRateLimitSample(provider, providerPending.tokens, providerPending.tasks, input.occurredAt)
+  if (providerPending.tasks > 0 || providerPending.tokens > 0) {
+    addRateLimitSample(provider, providerPending.tokens, providerPending.tasks, input.occurredAt)
+  }
 
   for (const [modelId, usage] of Object.entries(pending.models)) {
-    addRateLimitSample(aggregate(statistics.models, modelId), usage.tokens, usage.tasks, input.occurredAt)
+    if (usage.tasks > 0 || usage.tokens > 0) {
+      addRateLimitSample(aggregate(statistics.models, modelId), usage.tokens, usage.tasks, input.occurredAt)
+    }
   }
   statistics.pendingByBucket[input.quotaBucket] = { tokens: 0, tasks: 0, models: {}, providers: {} }
   statistics.processedRateLimitIds.push(input.eventId)

@@ -32,9 +32,9 @@ test("standby capacity only replaces long-cooled or quarantined primary capacity
     slots: [{ model: "p/a", weight: 1 }, { model: "p/b", weight: 1 }],
     standbySlots: [{ model: "s/backup", weight: 1 }],
   }).slots
-  const short = routingSlots(configured, snapshot([], new Map([["p/a", { model: "p/a", until: 20 * 60_000, strikes: 1, reason: "quota", lastFailureAt: 0 }]])), {}, 0)
+  const short = routingSlots(configured, snapshot([], new Map([["slot:1:p/a", { model: "p/a", slotIndex: 1, until: 20 * 60_000, strikes: 1, reason: "quota", lastFailureAt: 0 }]])), {}, 0)
   assert.equal(short.primary.some(slot => slot.standby), false)
-  const long = routingSlots(configured, snapshot([], new Map([["p/a", { model: "p/a", until: 2 * 60 * 60_000, strikes: 1, reason: "quota", lastFailureAt: 0 }]])), {}, 0)
+  const long = routingSlots(configured, snapshot([], new Map([["slot:1:p/a", { model: "p/a", slotIndex: 1, until: 2 * 60 * 60_000, strikes: 1, reason: "quota", lastFailureAt: 0 }]])), {}, 0)
   assert.equal(long.primary.some(slot => slot.standby), true)
 })
 
@@ -46,14 +46,14 @@ test("paid last-resort models are not mixed into ordinary routing", () => {
   const result = routingSlots(configured, snapshot())
   assert.equal(result.primary.length, 1)
   assert.equal(result.lastResort.length, 0)
-  const exhausted = routingSlots(configured, snapshot([], new Map([["p/free", {
-    model: "p/free", until: 100000, strikes: 1, reason: "quota", lastFailureAt: 0,
+  const exhausted = routingSlots(configured, snapshot([], new Map([["slot:1:p/free", {
+    model: "p/free", slotIndex: 1, until: 100000, strikes: 1, reason: "quota", lastFailureAt: 0,
   }]])), {}, 0)
   assert.equal(exhausted.primary.length, 0)
   assert.equal(exhausted.lastResort[0].model, "paid/model")
   assert.equal(pickSlot(configured, snapshot(), {}, { includeLastResort: true, now: 0 }).model, "p/free")
-  assert.equal(pickSlot(configured, snapshot([], new Map([["p/free", {
-    model: "p/free", until: 100000, strikes: 1, reason: "quota", lastFailureAt: 0,
+  assert.equal(pickSlot(configured, snapshot([], new Map([["slot:1:p/free", {
+    model: "p/free", slotIndex: 1, until: 100000, strikes: 1, reason: "quota", lastFailureAt: 0,
   }]])), {}, { includeLastResort: true, now: 0 }).model, "paid/model")
 })
 
@@ -106,4 +106,17 @@ test("keeps OpenCode alpha and beta preview models routable", () => {
     catalog: new Map([["p/alpha", "alpha"], ["p/beta", "beta"]]),
   })
   assert.equal(result.primary.length, 2)
+})
+
+
+test("root or pinned model-scoped failure evidence never cools every configured slot", () => {
+  const configured = parseSlots({ slots: [
+    { model: "p/model", bucket: "shared" },
+    { model: "p/model", bucket: "shared" },
+  ] }).slots
+  const modelCooldown = new Map([["model:p/model", {
+    model: "p/model", until: 100000, strikes: 1, reason: "root session quota", lastFailureAt: 0,
+  }]])
+  const result = routingSlots(configured, snapshot([], modelCooldown), {}, 0)
+  assert.deepEqual(result.primary.map(slot => slot.index), [1, 2])
 })

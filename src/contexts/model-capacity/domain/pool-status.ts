@@ -32,11 +32,9 @@ function statusForSlot(
 ): ModelSlotStatus {
   const activeSessions = claims.filter(claim => claim.slotIndex === slot.index && claim.model === slot.model).length
   const maxParallelSessions = slotCeiling(slot)
-  const cooldown = state.quota.cooldowns[slotCooldownKey(slot)] ??
-    state.quota.cooldowns["model:" + slot.model] ?? state.quota.cooldowns[slot.model]
+  const cooldown = state.quota.cooldowns[slotCooldownKey(slot)]
   const cooling = cooldown && cooldown.until > now ? cooldown : undefined
-  const quarantined = (state.quota.quarantined ?? []).includes(slot.model) ||
-    (state.quota.quarantinedSlots ?? []).includes(slotCooldownKey(slot))
+  const quarantined = (state.quota.quarantinedSlots ?? []).includes(slotCooldownKey(slot))
   const provider = providerOf(slot.model)
   const providerKnown = availability.connectedProviders !== undefined
   const providerReady = !providerKnown || provider === "opencode" || availability.connectedProviders?.has(provider) === true
@@ -86,7 +84,6 @@ export function projectModelPoolStatus(input: {
   const slots = input.state.slots.map(slot => statusForSlot(slot, claims, input.state, availability, now))
   const routed = routingSlots(input.state.slots, { claims, cooldowns: new Map(Object.entries(input.state.quota.cooldowns)) }, {
     ...availability,
-    quarantined: new Set(input.state.quota.quarantined ?? []),
     quarantinedSlots: new Set(input.state.quota.quarantinedSlots ?? []),
   }, now)
   const dispatchable = new Set((routed.primary.length ? routed.primary : routed.lastResort).map(slot => slot.index))
