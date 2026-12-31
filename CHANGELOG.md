@@ -9,6 +9,13 @@ commit as the changelog entry it describes.
 
 ## [Unreleased]
 
+## [3.0.0-beta.18] — standbys may share providers with primaries (2026-12-31)
+
+### Changed
+
+- Refresh standby selection no longer excludes providers already carrying primary slots. A spare eligible model on the same provider is valid backup capacity when the primary pool covers every available provider (the previous provider-disjoint rule left Cartyssey with zero standby slots). Already-selected primary/paid models and paid-winner providers remain excluded; standby tiers are still separate and only admitted for blocked/saturated primary capacity.
+- Updated tests, README, and US-52/US-58/US-59 story contracts.
+
 ## [3.0.0-beta.17] — shared buckets no longer spread timeouts (2026-12-31)
 
 ### Changed
