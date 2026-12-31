@@ -4,7 +4,7 @@
 
 Owns model candidates, provider/account quota buckets, availability evidence, weighted capacity claims, cooldowns, and paid-slot admission.
 
-Model identity is not quota identity. Provider quota topology (provider-wide shared, per-model, grouped, or unknown) is used only to construct a diverse pool and estimate independent capacity. Runtime availability, benching, quarantine, and cooldown remain slot/model-specific: a rate limit on one model never automatically cools sibling slots merely because they share a quota domain. Preserve ordinary, standby, and paid last-resort ordering without introducing unnecessary tier abstractions. Paid admission is not a lifetime spend ceiling.
+Model identity is not quota identity. Provider quota topology (provider-wide shared, per-model, grouped, or unknown) is used only to construct a diverse pool and estimate independent capacity. Runtime availability, benching, quarantine, strike escalation, and cooldown are slot-specific when a LaCode slot identity is available; root/pinned sessions without one use model-scoped evidence. A rate limit on one slot never automatically cools sibling slots merely because they share a quota domain. Preserve ordinary, standby, and paid last-resort ordering without introducing unnecessary tier abstractions. Paid admission is not a lifetime spend ceiling.
 
 The feature owns:
 - Domain policies for slot parsing, routing, shared quota, rolling paid-reserve accounting, and model/provider/bucket operational statistics.

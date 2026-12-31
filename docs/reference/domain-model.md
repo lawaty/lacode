@@ -47,7 +47,6 @@ This is the initial vocabulary and invariant set. Prefer the smallest model that
 
 ## Session Experience
 
-- **TimelineEntry:** read-model representation of an operational event.
 - **Notification:** delivery of a meaningful event to the user.
 - **UserPreference:** explicit automation and experience setting.
 
@@ -62,7 +61,7 @@ This is the initial vocabulary and invariant set. Prefer the smallest model that
 7. Ambiguous start must be reconciled before another candidate is launched.
 8. WorkerReference retains enough identity to stop and resume the same execution context.
 9. Pool construction and capacity estimation account for QuotaDomain/QuotaBucket sharing, not model count alone.
-9a. Runtime availability, benching, and cooldown remain attributed to the affected slot/model. Shared quota membership does not automatically propagate cooldown to sibling models.
+9a. Runtime availability, benching, cooldown, strike escalation, and quarantine remain attributed to the affected slot when a LaCode slot identity is available; otherwise they are model-scoped. Shared quota membership does not automatically propagate any of these states to sibling slots or models.
 10. Existing paid-slot admission policy remains; it is not a mid-run spend cap and must not be represented as one.
 11. Recurrence protection applies to root, pooled, pinned, free, and paid sessions.
 12. A distinct failure is not blocked merely because an earlier failure occurred.

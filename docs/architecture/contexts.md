@@ -15,7 +15,8 @@ LaCode's bounded contexts represent its major product capabilities. Each context
 | **Voice & Vocabulary** | Capture and transcribe speech using project vocabulary. |
 | **Clipboard** | Forward clipboard content across local and remote workflows. |
 | **Session Experience** | Present status, notifications, shortcuts, and worker controls. |
-| **Timeline** | Historical activity projection; deferred. |
+
+Timeline/history UI is deferred and has no active bounded context or runtime feature in the current delivery scope.
 
 ## How the main workflow fits together
 
