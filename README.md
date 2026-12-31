@@ -19,20 +19,19 @@ The native sidebar, live pool monitor, voice and permission shortcuts, session n
 
 ## Documentation
 
-The product and architecture are documented with [MkDocs](https://www.mkdocs.org/):
+The documentation is organized top-down: start with the product and architecture guides for a holistic understanding, then consult technical references when working on a specific capability.
 
 - [Documentation home](docs/index.md)
 - [Product overview](docs/product/overview.md)
-- [Architecture](docs/architecture/overview.md)
+- [Problems and requirements](docs/product/problems.md)
+- [Architecture overview](docs/architecture/overview.md)
 - [Bounded contexts](docs/architecture/contexts.md)
-- [Domain model](docs/architecture/domain-model.md)
-- [Use cases](docs/architecture/use-cases.md)
-- [Contracts](docs/architecture/contracts.md)
-- [Development method](docs/engineering/development.md)
-- [Testing strategy](docs/engineering/testing.md)
-- [Configuration](docs/engineering/configuration.md)
-- [Retained capabilities](docs/capabilities/retained-capabilities.md)
-- [Quota-burn incident analysis](docs/architecture/incidents/quota-burn-2026-12-25.md)
+- [Capability scope and implementation status](docs/capabilities/retained-capabilities.md)
+- [Technical reference: domain model](docs/reference/domain-model.md)
+- [Technical reference: application workflows](docs/reference/use-cases.md)
+- [Technical reference: contracts](docs/reference/contracts.md)
+- [Technical reference: design decisions](docs/reference/design-decisions.md)
+- [Engineering guidance](docs/engineering/development.md)
 
 ## Development direction
 
