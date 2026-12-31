@@ -1078,7 +1078,7 @@ test("--no-retry still schedules nothing", () => {
   rmSync(home, { recursive: true, force: true })
 })
 
-test("[US-58] enforceDiversity trims concentration, disjoints standby/paid providers", () => {
+test("[US-58] enforceDiversity trims concentration, allows same-provider standbys, disjoints paid providers", () => {
   const scores = makeScores({
     paidReserve: {
       winners: [
@@ -1097,7 +1097,7 @@ test("[US-58] enforceDiversity trims concentration, disjoints standby/paid provi
   assert.ok(!built.text.includes("opencode-go/paid-same"), "paid provider must not overlap a primary provider")
   assert.ok(built.text.includes("google/paid-other"), "a paid winner on a disjoint provider stays")
   assert.ok(built.text.includes("mistral/standby-other"), "a standby on a disjoint provider is included")
-  assert.ok(!built.text.includes("openrouter/standby-same"), "a standby on a primary provider is excluded")
+  assert.ok(built.text.includes("openrouter/standby-same"), "a standby may share a provider with a primary slot")
 })
 
 test("a degenerate scan never replaces a healthy pool file", () => {

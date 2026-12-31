@@ -331,8 +331,10 @@ export function buildPool(input) {
   // models. A scan that yields fewer standbys than the current file keeps the
   // current block (never shrink on a degraded scan), mirroring US-41.
   const excludeStandby = new Set([...selection.map((entry) => entry.model), ...paidWinners.map((winner) => winner.model), ...excluded])
+  // Standbys may share a provider with primary slots: a spare model on the same
+  // provider is still useful backup capacity (especially when the primary pool
+  // already covers every eligible provider). Only paid winners remain disjoint.
   const excludeStandbyProviders = new Set([
-    ...(enforceDiversity ? primaryProviders : []),
     ...(enforceDiversity ? paidWinners.map((winner) => providerOf(winner.model)) : []),
   ])
   const computedStandby = selectStandbys(scores, {

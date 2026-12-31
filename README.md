@@ -344,8 +344,9 @@ unknown providers) are capped at **1 slot at w1/w2**, while per-model providers
 slots at w3 with `b:opencode`. Shared/unknown T2 providers carry
 `b:<bucket>` so a quota death benches all of their slots together.
 `opencode-go` and `opencode` are exempt from the diversity trim; every other
-provider is capped by slot count and 30% weight share. Standbys and the paid
-reserve stay on providers disjoint from the primary pool, the score floor relaxes
+provider is capped by slot count and 30% weight share. Standbys may use the same
+providers as the primaries when extra models are available; the paid reserve
+stays on providers disjoint from the primary pool, the score floor relaxes
 when rankable providers are scarce, and `# exclude-provider: name until <date>`
 directives expire automatically.
 

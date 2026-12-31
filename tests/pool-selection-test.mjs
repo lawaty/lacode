@@ -875,13 +875,18 @@ test("[US-58] exclude-provider until <date> expires after the date", () => {
   assert.equal(parsePoolDirectives("# exclude-provider: mistral until 2026-12-01\n").has("until"), false, "the until token must never become a provider name")
 })
 
-test("[US-58] standbys exclude providers already carrying primaries", () => {
+test("[US-58] standbys may share a provider with primaries; explicit excludes still filter", () => {
   const scores = {
     providers: [
       { provider: "google", rows: [{ model: "google/a:free", ok: true, score: 90, context: 131072 }] },
       { provider: "groq", rows: [{ model: "groq/b", ok: true, score: 85, context: 131072 }] },
     ],
   }
+  assert.deepEqual(
+    selectStandbys(scores).map((slot) => slot.model),
+    ["google/a:free", "groq/b"],
+    "standbys must not exclude primary providers by default",
+  )
   const standbys = selectStandbys(scores, { excludeProviders: new Set(["google"]) })
   assert.deepEqual(standbys.map((slot) => slot.model), ["groq/b"])
 })
