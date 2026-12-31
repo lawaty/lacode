@@ -62,10 +62,10 @@ When no manual pool is configured, LaCode automatically builds a primary pool fr
 
 to disable automatic discovery. A manual `models` option, `modelsFile`, `pool.txt`, or `pool.json` always takes precedence. If a manual pool file appears while LaCode is running, the automatic builder stops and the manual pool takes over.
 
-The builder refreshes every 15 minutes by default. Override the cadence and slot count with:
+The builder refreshes every 15 minutes by default. Override the cadence and slot count, or exclude exact model IDs, with:
 
 ```json
-{ "poolBuilder": { "intervalMs": 900000, "poolSize": 14 } }
+{ "poolBuilder": { "intervalMs": 900000, "poolSize": 14, "excludedModels": ["provider/model-id"] } }
 ```
 
 The initial policy prioritizes up to roughly eight concurrent Go capacity units (weight 4 per independent Go model), then up to eight units across other providers (normally weight 1–2), and keeps OpenCode free models at the end (weight 3). Provider quota topology limits allocation: unknown providers are treated as sharing one provider-wide quota domain, while additional model slots require an explicit per-model or grouped declaration. The built-in OpenCode Go and OpenCode policies can be overridden in `providers.json`.

@@ -62,13 +62,25 @@ export function scoreDiscoveredModel(
   const modelStats = observed ?? emptyOperationalAggregate()
   const providerStats = providerObserved ?? emptyOperationalAggregate()
   const modelEstimate = estimateOperationalSuitability(modelStats)
-  const providerEstimate = estimateOperationalSuitability(providerStats)
+  // Subtract this model's observations before using provider history as a prior
+  // for the provider's other models; otherwise its outcomes are counted twice.
+  const providerOnlyStats: OperationalAggregate = {
+    ...emptyOperationalAggregate(),
+    attempted: Math.max(0, providerStats.attempted - modelStats.attempted),
+    completed: Math.max(0, providerStats.completed - modelStats.completed),
+    failed: Math.max(0, providerStats.failed - modelStats.failed),
+    aborted: Math.max(0, providerStats.aborted - modelStats.aborted),
+    stalled: Math.max(0, providerStats.stalled - modelStats.stalled),
+    inputTokens: Math.max(0, providerStats.inputTokens - modelStats.inputTokens),
+    outputTokens: Math.max(0, providerStats.outputTokens - modelStats.outputTokens),
+    durationMs: Math.max(0, providerStats.durationMs - modelStats.durationMs),
+    userInterventions: Math.max(0, providerStats.userInterventions - modelStats.userInterventions),
+  }
+  const providerEstimate = estimateOperationalSuitability(providerOnlyStats)
   const prior = estimateOperationalSuitability(emptyOperationalAggregate()).conservativeReliability
 
-  // Provider history contributes only its runs beyond this model's own runs,
-  // preventing model observations from being counted twice.
   const modelAttempts = Math.max(0, modelStats.attempted)
-  const providerOnlyAttempts = Math.max(0, providerStats.attempted - modelAttempts)
+  const providerOnlyAttempts = providerOnlyStats.attempted
   const priorAttempts = 8
   const reliabilityDenominator = modelAttempts + providerOnlyAttempts + priorAttempts
   const reliability = reliabilityDenominator > 0

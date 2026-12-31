@@ -6,6 +6,7 @@ import { emptyOperationalStatistics } from "../../../../src/contexts/model-capac
 const free = (model, provider) => ({
   model, provider, status: "active", context: 200_000, output: 8_000, costInput: 0, costOutput: 0,
 })
+const emptySlots = () => ({ slots: [], quota: { cooldowns: {}, quarantinedSlots: [] } })
 
 test("refreshes the pool from authoritative free connected-provider catalogue and telemetry", async () => {
   let written
@@ -18,7 +19,7 @@ test("refreshes the pool from authoritative free connected-provider catalogue an
     ] }) },
     statistics: { snapshot: async () => emptyOperationalStatistics() },
     policy: { read: async () => ({ poolSize: 8 }) },
-    slots: { snapshot: async () => ({ slots: [] }), replaceSlots: async slots => { written = slots } },
+    slots: { snapshot: async () => emptySlots(), replaceSlots: async slots => { written = slots } },
   })
   const result = await refresher.refresh()
   assert.equal(result.applied, true)
@@ -31,7 +32,7 @@ test("retains the previous pool when discovery is not authoritative or candidate
     catalogue: { discover: async () => catalogue },
     statistics: { snapshot: async () => emptyOperationalStatistics() },
     policy: { read: async () => ({ poolSize: 8 }) },
-    slots: { snapshot: async () => ({ slots: [] }), replaceSlots: async () => { writes++ } },
+    slots: { snapshot: async () => emptySlots(), replaceSlots: async () => { writes++ } },
   })
   const failed = await make({ authoritative: false, models: [] }).refresh()
   const empty = await make({ authoritative: true, models: [] }).refresh()
@@ -45,7 +46,7 @@ test("preserves standby and paid last-resort slots and stable indices across ref
     { index: 1, model: "opencode-go/a", weight: 4 },
     { index: 7, model: "provider/standby", weight: 1, standby: true },
     { index: 9, model: "provider/paid", weight: 1, lastResort: true },
-  ] }
+  ], quota: { cooldowns: {}, quarantinedSlots: [] } }
   let written
   const refresher = createPrimaryPoolRefresher({
     catalogue: { discover: async () => ({ authoritative: true, models: [
@@ -53,10 +54,7 @@ test("preserves standby and paid last-resort slots and stable indices across ref
     ] }) },
     statistics: { snapshot: async () => emptyOperationalStatistics() },
     policy: { read: async () => ({ poolSize: 8 }) },
-    slots: {
-      snapshot: async () => current,
-      replaceSlots: async slots => { written = slots },
-    },
+    slots: { snapshot: async () => current, replaceSlots: async slots => { written = slots } },
   })
   const result = await refresher.refresh()
   assert.equal(result.applied, true)
@@ -67,12 +65,60 @@ test("preserves standby and paid last-resort slots and stable indices across ref
   assert.equal(result.preservedLastResort, 1)
 })
 
+test("preserves a cooling or quarantined ordinary slot until its slot evidence recovers", async () => {
+  const current = {
+    slots: [
+      { index: 1, model: "opencode-go/limited", weight: 4 },
+      { index: 2, model: "opencode-go/healthy", weight: 4 },
+    ],
+    quota: {
+      cooldowns: { "slot:1:opencode-go/limited": { until: 5000 } },
+      quarantinedSlots: ["slot:2:opencode-go/healthy"],
+    },
+  }
+  let written
+  const refresher = createPrimaryPoolRefresher({
+    catalogue: { discover: async () => ({ authoritative: true, models: [
+      free("opencode-go/limited", "opencode-go"),
+      free("opencode-go/healthy", "opencode-go"),
+      free("opencode-go/new", "opencode-go"),
+      free("openrouter/new", "openrouter"),
+    ] }) },
+    statistics: { snapshot: async () => emptyOperationalStatistics() },
+    policy: { read: async () => ({ poolSize: 4 }) },
+    slots: { snapshot: async () => current, replaceSlots: async slots => { written = slots } },
+    now: () => 1000,
+  })
+  const result = await refresher.refresh()
+  assert.equal(result.applied, true)
+  assert.ok(written.some(slot => slot.model === "opencode-go/limited" && slot.index === 1))
+  assert.ok(written.some(slot => slot.model === "opencode-go/healthy" && slot.index === 2))
+  assert.equal(result.preservedCoolingOrQuarantined, 2)
+})
+
+test("honors explicit model exclusions while generating the automatic pool", async () => {
+  let written
+  const refresher = createPrimaryPoolRefresher({
+    catalogue: { discover: async () => ({ authoritative: true, models: [
+      free("opencode-go/excluded", "opencode-go"),
+      free("opencode-go/allowed", "opencode-go"),
+      free("opencode/free", "opencode"),
+    ] }) },
+    statistics: { snapshot: async () => emptyOperationalStatistics() },
+    policy: { read: async () => ({ poolSize: 8, excludedModels: new Set(["opencode-go/excluded"]) }) },
+    slots: { snapshot: async () => emptySlots(), replaceSlots: async slots => { written = slots } },
+  })
+  await refresher.refresh()
+  assert.ok(written.some(slot => slot.model === "opencode-go/allowed"))
+  assert.ok(!written.some(slot => slot.model === "opencode-go/excluded"))
+})
+
 test("does not replace a healthy pool if atomic slot replacement is blocked by active claims", async () => {
   const refresher = createPrimaryPoolRefresher({
     catalogue: { discover: async () => ({ authoritative: true, models: [free("opencode-go/a", "opencode-go")] }) },
     statistics: { snapshot: async () => emptyOperationalStatistics() },
     policy: { read: async () => ({ poolSize: 8 }) },
-    slots: { snapshot: async () => ({ slots: [] }), replaceSlots: async () => { throw new Error("Cannot change a model slot while a capacity claim is active") } },
+    slots: { snapshot: async () => emptySlots(), replaceSlots: async () => { throw new Error("Cannot change a model slot while a capacity claim is active") } },
   })
   await assert.rejects(() => refresher.refresh(), /capacity claim is active/)
 })

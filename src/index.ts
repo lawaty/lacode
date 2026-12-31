@@ -62,7 +62,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
     cartographer?: { enabled?: boolean }
     permissionPolicy?: { yolo?: boolean }
     sessionExperience?: { notifications?: boolean; includeWorkerOutput?: boolean; maxOutputCharacters?: number }
-    poolBuilder?: { enabled?: boolean; intervalMs?: number; poolSize?: number }
+    poolBuilder?: { enabled?: boolean; intervalMs?: number; poolSize?: number; excludedModels?: string[] }
   }
   const permissionPolicy = createOpenCodePermissionPolicy(settings.permissionPolicy?.yolo ?? (settings.yolo === true), client)
   const remoteMarker = await loadRemoteEnvironment({ configHome: process.env.XDG_CONFIG_HOME })
@@ -178,6 +178,7 @@ const LaCode: Plugin = async ({ client, directory, worktree }, pluginOptions = {
         otherWeight: 1,
         freeWeight: 3,
         minimumContext: 100_000,
+        excludedModels: new Set((settings.poolBuilder?.excludedModels ?? []).map(model => model.trim()).filter(Boolean)),
       },
       manifest: providerQuotaManifest,
     })
