@@ -1,5 +1,4 @@
 import type { ModelSlot } from "./slot.ts"
-import { quotaBucket } from "./routing.ts"
 import type { ModelCooldown } from "./routing.ts"
 
 export type ModelFailureKind =
@@ -30,24 +29,18 @@ const CAP: Record<ModelFailureKind, number> = {
 
 export const emptyQuotaState = (): QuotaState => ({ cooldowns: {}, strikes: {}, quarantined: [] })
 
-function affectedByBucket(slots: readonly ModelSlot[], model: string): string[] {
-  const matching = slots.filter(slot => slot.model === model)
-  if (!matching.length) return [model]
-  const buckets = new Set(matching.map(quotaBucket))
-  return [...new Set(slots.filter(slot => buckets.has(quotaBucket(slot))).map(slot => slot.model))]
-}
-
+/**
+ * Runtime failure state is model-specific. The slots argument is retained for
+ * call-site compatibility, but quota bucket membership is deliberately not
+ * consulted: bucket topology belongs to pool construction and telemetry only.
+ */
 export function recordModelFailure(
-  slots: readonly ModelSlot[],
+  _slots: readonly ModelSlot[],
   state: QuotaState,
   input: { model: string; kind: ModelFailureKind; reason: string; now: number; retryAfterMs?: number },
 ): { state: QuotaState; decision: CooldownDecision } {
-  const bucketIds = new Set(slots.filter(slot => slot.model === input.model).map(quotaBucket))
-  const affectedModels = bucketIds.size
-    ? [...new Set(slots.filter(slot => bucketIds.has(quotaBucket(slot))).map(slot => slot.model))]
-    : [input.model]
-  const bucketKey = [...bucketIds].sort().join("|") || input.model
-  const previous = state.strikes[bucketKey]
+  const model = input.model
+  const previous = state.strikes[model]
   const countable = input.kind !== "unavailable"
   const strikes = !countable ? previous?.count ?? 0
     : previous && input.now - previous.lastFailureAt < STRIKE_DECAY_MS ? previous.count + 1 : 1
@@ -68,33 +61,28 @@ export function recordModelFailure(
     strikes: { ...state.strikes },
     quarantined: [...new Set(state.quarantined)],
   }
-  if (countable) next.strikes[bucketKey] = { count: strikes, lastFailureAt: input.now, reason: input.reason }
-  for (const model of affectedModels) {
-    next.cooldowns[model] = { model, until, strikes, reason: input.reason, lastFailureAt: input.now }
-    if (quarantined) next.quarantined.push(model)
-  }
+  if (countable) next.strikes[model] = { count: strikes, lastFailureAt: input.now, reason: input.reason }
+  next.cooldowns[model] = { model, until, strikes, reason: input.reason, lastFailureAt: input.now }
+  if (quarantined) next.quarantined.push(model)
   next.quarantined = [...new Set(next.quarantined)]
   return {
     state: next,
-    decision: { affectedModels, until, strikes, quarantined, reason: input.reason },
+    decision: { affectedModels: [model], until, strikes, quarantined, reason: input.reason },
   }
 }
 
 export function clearCooldownAfterAuthoritativeSuccess(
-  slots: readonly ModelSlot[],
+  _slots: readonly ModelSlot[],
   state: QuotaState,
   model: string,
 ): QuotaState {
-  const affected = new Set(affectedByBucket(slots, model))
   const cooldowns = { ...state.cooldowns }
-  for (const key of affected) delete cooldowns[key]
-  const bucketIds = new Set(slots.filter(slot => affected.has(slot.model)).map(quotaBucket))
+  delete cooldowns[model]
   const strikes = { ...state.strikes }
-  const bucketKey = [...bucketIds].sort().join("|") || model
-  delete strikes[bucketKey]
+  delete strikes[model]
   return {
     cooldowns,
     strikes,
-    quarantined: state.quarantined.filter(item => !affected.has(item)),
+    quarantined: state.quarantined.filter(item => item !== model),
   }
 }

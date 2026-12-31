@@ -9,22 +9,21 @@ const slots = parseSlots({ slots: [
   { model: "other/c" },
 ] }).slots
 
-test("quota failure cools every model sharing the same bucket", () => {
+test("a quota failure cools only the model that actually failed, even in a shared bucket", () => {
   const result = recordModelFailure(slots, emptyQuotaState(), {
     model: "provider/a", kind: "quota", reason: "account quota", now: 1000,
   })
-  assert.deepEqual(result.decision.affectedModels, ["provider/a", "provider/b"])
+  assert.deepEqual(result.decision.affectedModels, ["provider/a"])
   assert.equal(result.state.cooldowns["provider/a"].until, 1000 + 15 * 60_000)
-  assert.ok(result.state.cooldowns["provider/b"])
+  assert.equal(result.state.cooldowns["provider/b"], undefined)
   assert.equal(result.state.cooldowns["other/c"], undefined)
 })
 
-test("shared quota failures escalate and quarantine after repeated short-cycle failures", () => {
+test("failure strikes and quarantine are independent for models sharing a quota bucket", () => {
   let state = emptyQuotaState()
   for (let i = 0; i < 4; i++) {
     const result = recordModelFailure(slots, state, {
-      model: i % 2 ? "provider/b" : "provider/a",
-      kind: "quota", reason: "quota", now: 1000 + i * 1000,
+      model: "provider/a", kind: "quota", reason: "quota", now: 1000 + i * 1000,
     })
     state = result.state
     if (i === 3) {
@@ -33,16 +32,18 @@ test("shared quota failures escalate and quarantine after repeated short-cycle f
     }
   }
   assert.ok(state.quarantined.includes("provider/a"))
-  assert.ok(state.quarantined.includes("provider/b"))
+  assert.ok(!state.quarantined.includes("provider/b"))
+  assert.equal(state.strikes["provider/b"], undefined)
 })
 
-test("unavailable endpoints cool briefly without increasing strike memory", () => {
+test("unavailable endpoints cool briefly without increasing model strike memory", () => {
   const first = recordModelFailure(slots, emptyQuotaState(), {
     model: "provider/a", kind: "unavailable", reason: "endpoint unavailable", now: 1000,
   })
   assert.equal(first.decision.strikes, 0)
-  assert.equal(first.state.strikes["shared"], undefined)
+  assert.equal(first.state.strikes["provider/a"], undefined)
   assert.equal(first.decision.until, 61000)
+  assert.equal(first.state.cooldowns["provider/b"], undefined)
 })
 
 test("daily quota honors a stated reset and otherwise expires at UTC midnight", () => {
@@ -57,12 +58,18 @@ test("daily quota honors a stated reset and otherwise expires at UTC midnight", 
   assert.equal(inferred.decision.until, Date.UTC(2026, 0, 2))
 })
 
-test("only authoritative success clears shared cooldown and strike state", () => {
-  const failed = recordModelFailure(slots, emptyQuotaState(), {
-    model: "provider/a", kind: "quota", reason: "quota", now: 1000,
-  })
-  const cleared = clearCooldownAfterAuthoritativeSuccess(slots, failed.state, "provider/b")
-  assert.equal(cleared.cooldowns["provider/a"], undefined)
+test("authoritative success clears only that model's cooldown and strike state", () => {
+  let state = emptyQuotaState()
+  state = recordModelFailure(slots, state, {
+    model: "provider/a", kind: "quota", reason: "quota A", now: 1000,
+  }).state
+  state = recordModelFailure(slots, state, {
+    model: "provider/b", kind: "quota", reason: "quota B", now: 1000,
+  }).state
+  const cleared = clearCooldownAfterAuthoritativeSuccess(slots, state, "provider/b")
+  assert.ok(cleared.cooldowns["provider/a"])
   assert.equal(cleared.cooldowns["provider/b"], undefined)
-  assert.equal(cleared.strikes.shared, undefined)
+  assert.ok(cleared.strikes["provider/a"])
+  assert.equal(cleared.strikes["provider/b"], undefined)
+  assert.ok(cleared.quarantined.every(item => item !== "provider/b"))
 })
