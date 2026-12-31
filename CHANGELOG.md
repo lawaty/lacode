@@ -9,6 +9,14 @@ commit as the changelog entry it describes.
 
 ## [Unreleased]
 
+## [3.0.0-beta.16] — preflight timeouts are soft, not shared cooldowns (2026-12-31)
+
+### Fixed
+
+- A route-preflight timeout is no longer persisted as a shared `preflight-timeout` cooldown file. It skips the timed-out slot only for that routing attempt (via a local exclusion), so a slow cold start on slot 1 cannot bench the head for 60s and cascade to later slots across every process/request. Real 429/quota/refusal errors from preflight still record their normal cooldown/strike.
+- Because stop cooldowns now represent real provider refusal only, the soft timeout path leaves strike memory untouched and the next spawn retries the earlier slot in declaration order.
+- Tests updated: repeated preflight timeouts create no cooldown file and report `preflight-timeout`; late provider refusals still record their real quota/limit classification.
+
 ## [3.0.0-beta.15] — context fit no longer reorders the pool (2026-12-31)
 
 ### Fixed
