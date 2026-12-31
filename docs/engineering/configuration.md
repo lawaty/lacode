@@ -72,7 +72,7 @@ The initial policy applies a provisional operational-suitability floor of 55/100
 
 Only models whose catalogue explicitly reports zero input and output cost enter the ordinary automatic pool. Paid models remain outside this path; paid last-resort admission stays explicit. Discovery uses the OpenCode catalogue and existing telemetry; it does not send benchmark prompts or spend tokens to probe models.
 
-Model scores combine text/tool suitability metadata, context/output capacity, confidence-shrunk completion reliability, and observed tokens processed before rate limits. Unknown rate-limit capacity starts neutral rather than being guessed. As real task outcomes accumulate, confidence increases and model order within provider-diversity constraints can improve. This is an operational suitability estimate, not a coding-intelligence benchmark.
+Model scores combine text/tool suitability metadata, context/output capacity, confidence-shrunk completion reliability, and observed token/task throughput before rate limits within each declared quota domain. Unknown rate-limit capacity starts neutral rather than being guessed. As real task outcomes accumulate, confidence increases and model order within provider-diversity constraints can improve. This is an operational suitability estimate, not a coding-intelligence benchmark.
 
 A failed or incomplete catalogue scan, an empty candidate set, or a pool replacement blocked by active claims leaves the last healthy pool intact. These unsuccessful refreshes retry after one minute; successful refreshes return to the configured 15-minute cadence. A successful replacement is committed through the model-capacity state repository's atomic transaction.
 
