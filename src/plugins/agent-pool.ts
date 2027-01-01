@@ -204,18 +204,10 @@ export const readRefreshStatus = (configDir: string): RefreshStatus | undefined 
 }
 
 export const refreshToastForStatus = (
-  status: RefreshStatus,
+  _status: RefreshStatus,
 ): { title: string; message: string; variant: "info" | "success" | "error"; duration: number } | undefined => {
-  if (status.phase === "started") {
-    return { title: REFRESH_STARTED_TITLE, message: REFRESH_STARTED_BODY, variant: "info", duration: 10000 }
-  }
-  if (status.phase === "done") {
-    return { title: "LaCode: pool refreshed", message: status.summary?.trim() || "Pool refresh completed.", variant: "success", duration: 10000 }
-  }
-  if (status.phase === "failed") {
-    const message = status.summary?.trim() || "Pool refresh failed; previous pool kept."
-    return { title: "LaCode: pool refresh failed", message, variant: "error", duration: 10000 }
-  }
+  // Refresh progress is reported by the consolidated desktop popup from the worker.
+  // The plugin keeps status-line visibility but must not emit duplicate TUI toasts.
   return undefined
 }
 
@@ -1991,6 +1983,9 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
   // registered variants and tell the operator a restart is required to grow.
   let injectedSlotCount: number | undefined
 
+  // Tracks the model this plugin last bound per agent so reloads don't warn about our own bindings.
+  const boundAgentModels = new Map<string, string>()
+
   /**
    * Write the resolved slot table into the variant agents and provider
    * whitelists.
@@ -2076,11 +2071,13 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           agents[name] = created
           def = created
           await log("info", `declared variant ${name} for slot ${slot.index} (table grew after startup)`)
+          // New variant will be bound to the pool slot below; remember nothing as user-hardcoded.
         }
-        if (def.model && def.model !== slot.model) {
+        if (def.model && def.model !== slot.model && boundAgentModels.get(name) !== def.model) {
           await warnOnce(`${name} still hard-codes ${def.model}; the resolved pool preset wins (${slot.model}). Delete the line to keep one source of truth.`)
         }
         def.model = slot.model
+        boundAgentModels.set(name, slot.model)
         known.add(name)
         s.models.set(name, slot.model)
       }
@@ -2228,24 +2225,12 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       `pool changed (${reload.origin}): ${reload.slots.map((sl) => `${sl.index}=${sl.model} w${sl.weight}`).join(", ")}`,
     )
     if (liveConfig) await bind(liveConfig)
-    // Toast on reload with changed slots.
-    if (reload.changed && reload.changedSlots.length > 0) {
-      const tui = (client as { tui?: { showToast?: (args: unknown) => Promise<unknown> } }).tui
-      const show = tui?.showToast
-      if (typeof show !== "function" || !tui) {
-        await log("info", "LaCode: pool updated (no TUI): Pool reloaded (" + reload.slots.length + " slots). New messages use the updated slots; restart opencode to refresh sessions still using old models.")
-      } else {
-        try {
-          const args: Record<string, unknown> = {
-            body: { title: "LaCode: pool updated", message: "Pool reloaded (" + reload.slots.length + " slots). New messages use the updated slots; restart opencode to refresh sessions still using old models.", variant: "info", duration: 8000 },
-          }
-          if (directory) args.query = { directory }
-          await show.call(tui, args)
-        } catch (error) {
-          await log("error", "pool reload toast failed: " + String(error))
-        }
-      }
-    }
+    // Keep a log line for observability, but do not emit a per-instance TUI toast:
+    // desktop notification is handled by the refresh worker as a single popup.
+    await log(
+      "info",
+      `LaCode: pool updated — Pool reloaded (${reload.slots.length} slots). New messages use the updated slots; restart opencode to refresh sessions still using old models.`,
+    )
     // Rebuild quarantine from disk before auto-validation: another process (or
     // the refresh worker) may have quarantined a model since our last snapshot,
     // and a reload must not spend probes on known-dead slots.

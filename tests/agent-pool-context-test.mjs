@@ -545,26 +545,12 @@ console.log("\nALL CHECKS PASSED")
   writeFileSync(statusPath, JSON.stringify(started), "utf8")
   const readStarted = readRefreshStatus(cfgDir)
   assert(readStarted?.phase === "started", "started status must be read")
-  const startedToast = refreshToastForStatus(readStarted)
-  assert(startedToast?.title === "LaCode: pool refresh started", `started title wrong: ${startedToast?.title}`)
-  assert(
-    startedToast?.message === "A background process is refreshing the model pool; it may finish within ~10 minutes.",
-    `started body wrong: ${startedToast?.message}`,
-  )
-  assert(startedToast?.variant === "info", `started variant wrong: ${startedToast?.variant}`)
-
+  // Worker owns the single desktop popup; plugin must not emit duplicate TUI toasts.
+  assert(refreshToastForStatus(readStarted) === undefined, "started must not produce plugin toast")
   const done = { phase: "done", at: "2026-01-01T00:10:00Z", summary: "Pool refreshed (8 slots)." }
-  const doneToast = refreshToastForStatus(done)
-  assert(doneToast?.title === "LaCode: pool refreshed", `done title wrong: ${doneToast?.title}`)
-  assert(doneToast?.message === "Pool refreshed (8 slots).", `done body wrong: ${doneToast?.message}`)
-  assert(doneToast?.variant === "success", `done variant wrong: ${doneToast?.variant}`)
-
+  assert(refreshToastForStatus(done) === undefined, "done must not produce plugin toast")
   const failed = { phase: "failed", at: "2026-01-01T00:10:00Z", summary: "refresh failed: scorer failed (boom). The previous pool is kept." }
-  const failedToast = refreshToastForStatus(failed)
-  assert(failedToast?.title === "LaCode: pool refresh failed", `failed title wrong: ${failedToast?.title}`)
-  assert((failedToast?.message || "").includes("previous pool is kept"), `failed body wrong: ${failedToast?.message}`)
-  assert(failedToast?.variant === "error", `failed variant wrong: ${failedToast?.variant}`)
-
+  assert(refreshToastForStatus(failed) === undefined, "failed must not produce plugin toast")
   const unchanged = { phase: "unchanged", at: "2026-01-01T00:10:00Z", summary: "same" }
   assert(refreshToastForStatus(unchanged) === undefined, "unchanged must suppress toast")
 
@@ -572,7 +558,7 @@ console.log("\nALL CHECKS PASSED")
   assert(line?.includes("refresh status: done"), `status line missing phase: ${line}`)
   assert(line?.includes("Pool refreshed (8 slots)."), `status line missing summary: ${line}`)
 
-  // Hook-level poll: sees new status, toasts started, suppresses unchanged, dedupes same at.
+  // Hook-level poll: sees new status, updates status line, emits ZERO toasts.
   const dir = mkdtempSync(join(tmpdir(), "agent-pool-refresh-hooks-"))
   const toasts = []
   const logs = []
@@ -610,36 +596,32 @@ console.log("\nALL CHECKS PASSED")
   await new Promise((r) => setTimeout(r, 60))
   assert(toasts.length === 0, `same at/phase must not re-toast, got ${JSON.stringify(toasts)}`)
 
-  // new started status -> toast with exact copy
+  // new started status -> no plugin toast (worker owns desktop popup)
   writeFileSync(statusPath, JSON.stringify({ phase: "started", at: "2026-01-01T01:00:00Z", summary: "starting" }), "utf8")
   await new Promise((r) => setTimeout(r, 80))
-  assert(toasts.length === 1, `expected one started toast, got ${JSON.stringify(toasts)}`)
-  assert(toasts[0].body.title === "LaCode: pool refresh started", `bad title: ${toasts[0].body.title}`)
-  assert(toasts[0].body.message === "A background process is refreshing the model pool; it may finish within ~10 minutes.", `bad body: ${toasts[0].body.message}`)
+  assert(toasts.length === 0, `started must not toast, got ${JSON.stringify(toasts)}`)
 
   // unchanged -> no toast, but status recorded
   writeFileSync(statusPath, JSON.stringify({ phase: "unchanged", at: "2026-01-01T01:10:00Z", summary: "same" }), "utf8")
   await new Promise((r) => setTimeout(r, 80))
-  assert(toasts.length === 1, `unchanged must suppress toast, got ${JSON.stringify(toasts)}`)
+  assert(toasts.length === 0, `unchanged must suppress toast, got ${JSON.stringify(toasts)}`)
 
-  // done -> toast
+  // done -> no toast, status line updated
   writeFileSync(statusPath, JSON.stringify({ phase: "done", at: "2026-01-01T01:20:00Z", summary: "Pool refreshed (8 slots)." }), "utf8")
   await new Promise((r) => setTimeout(r, 80))
-  assert(toasts.length === 2, `expected done toast, got ${JSON.stringify(toasts)}`)
-  assert(toasts[1].body.title === "LaCode: pool refreshed", `bad done title: ${toasts[1].body.title}`)
+  assert(toasts.length === 0, `done must not toast, got ${JSON.stringify(toasts)}`)
 
-  // failed -> toast
+  // failed -> no toast, status line updated
   writeFileSync(statusPath, JSON.stringify({ phase: "failed", at: "2026-01-01T01:30:00Z", summary: "refresh failed: boom. The previous pool is kept." }), "utf8")
   await new Promise((r) => setTimeout(r, 80))
-  assert(toasts.length === 3, `expected failed toast, got ${JSON.stringify(toasts)}`)
-  assert(toasts[2].body.variant === "error", `failed toast must be error variant: ${JSON.stringify(toasts[2])}`)
+  assert(toasts.length === 0, `failed must not toast, got ${JSON.stringify(toasts)}`)
 
   const statusOut = await hooks.tool.pool_status.execute({}, {})
   assert(statusOut.output.includes("refresh status: failed"), `pool_status missing refresh status line: ${statusOut.output}`)
 
   await hooks.dispose?.()
 
-  // Missing TUI must not throw; should log error.
+  // Missing TUI must not throw and must not log toast-unavailable errors.
   const noTuiLogs = []
   const noTuiClient = { app: { log: async ({ body }) => noTuiLogs.push(body) } }
   const hooksNoTui = await agentPoolHooks(
@@ -658,7 +640,7 @@ console.log("\nALL CHECKS PASSED")
   )
   writeFileSync(statusPath, JSON.stringify({ phase: "started", at: "2026-01-01T02:00:00Z", summary: "starting" }), "utf8")
   await new Promise((r) => setTimeout(r, 80))
-  assert(noTuiLogs.some((l) => l.level === "error" && String(l.message).includes("refresh status toast unavailable")), `missing TUI must log error: ${JSON.stringify(noTuiLogs)}`)
+  assert(!noTuiLogs.some((l) => l.level === "error" && String(l.message).includes("refresh status toast unavailable")), `missing TUI must not log toast-unavailable: ${JSON.stringify(noTuiLogs)}`)
   await hooksNoTui.dispose?.()
 
   rmSync(cfgDir, { recursive: true, force: true })

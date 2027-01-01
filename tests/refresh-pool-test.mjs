@@ -9,7 +9,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
-import { applyScanBench, buildPool, bumpCanaryAttempts, canaryBackoffSeconds, canaryRetryFile, computeScanBench, coolingPoolMembers, degradedRetryDelay, degradedRetryPlan, emitRefreshEvent, observedExclusions, poolSlotCount, readCanaryAttempts, renderTimerUnits, resetCanaryAttempts, scanBenchFile, scheduleRetry, scheduleRetrySoon, shouldKeepPool, updateCanaryAttempts, writeRefreshStatus } from "../scripts/refresh-pool.mjs"
+import { applyScanBench, buildPool, bumpCanaryAttempts, canaryBackoffSeconds, canaryRetryFile, compactRefreshSummary, computeScanBench, coolingPoolMembers, degradedRetryDelay, degradedRetryPlan, desktopNotifySuppressed, emitRefreshEvent, observedExclusions, poolSlotCount, readCanaryAttempts, renderTimerUnits, resetCanaryAttempts, scanBenchFile, scheduleRetry, scheduleRetrySoon, shouldKeepPool, updateCanaryAttempts, writeRefreshStatus } from "../scripts/refresh-pool.mjs"
 
 const NOW = new Date("2026-11-06T12:00:00.000Z")
 const GENERATED = "2026-11-06T03:41:14.089Z"
@@ -38,6 +38,12 @@ const makeScores = (overrides = {}) => ({
   selection: SELECTION,
   warnings: ["only 7 scorable model(s) available, wanted 10"],
   ...overrides,
+})
+
+test("desktopNotifySuppressed suppresses real notifications only under node --test without an explicit helper", () => {
+  assert.equal(desktopNotifySuppressed({ NODE_TEST_CONTEXT: "x" }), true)
+  assert.equal(desktopNotifySuppressed({ NODE_TEST_CONTEXT: "x", OC_NOTIFY_HELPER: "/tmp/h" }), false)
+  assert.equal(desktopNotifySuppressed({}), false)
 })
 
 test("buildPool writes ceil: when the selection raises a slot's ceiling", () => {
@@ -1158,10 +1164,12 @@ test("a degenerate scan never replaces a healthy pool file", () => {
   )
   writeFileSync(join(conf, "pool.txt"), TEN_SLOT_POOL)
 
+  const notifyLog = join(home, "notify.log")
+  const helper = makeFakeNotifyHelper(home, notifyLog)
   const script = fileURLToPath(new URL("../scripts/refresh-pool.mjs", import.meta.url))
   const run = () =>
     spawnSync(process.execPath, [script, "--from-scores", "--no-retry", "--scores", join(conf, "model-scores.json"), "--pool", join(conf, "pool.txt")], {
-      env: { ...process.env, HOME: home },
+      env: { ...process.env, HOME: home, OC_NOTIFY_HELPER: helper },
       encoding: "utf8",
     })
 
@@ -1172,6 +1180,11 @@ test("a degenerate scan never replaces a healthy pool file", () => {
       (result.status === 0 && /status degraded/.test(result.stdout)),
     `either the write guard or the status early-out must keep the pool (status=${result.status} out=${result.stdout} err=${result.stderr})`,
   )
+
+  // Explicit covered behavior: refusal emits a failed notification to the configured fake helper.
+  const log = readNotifyLog(notifyLog)
+  assert.ok(log.includes("LaCode: pool refresh failed"), `expected a failed desktop notification in fake helper log:\n${log}`)
+  assert.ok(log.includes("Pool refresh failed"), `expected compact failure body in fake helper log:\n${log}`)
 
   rmSync(home, { recursive: true, force: true })
 })
@@ -1207,7 +1220,7 @@ const runRefresh = (script, home, scoresPath, poolPath, extraArgs = [], envOverr
   })
 }
 
-test("START: one started toast per run, after lock acquired", () => {
+test("START: no desktop notify; status phase started is still reached", () => {
   const home = mkdtempSync(join(tmpdir(), "refresh-pool-start-"))
   const conf = join(home, ".config", "lacode")
   mkdirSync(conf, { recursive: true })
@@ -1220,18 +1233,24 @@ test("START: one started toast per run, after lock acquired", () => {
   const helper = makeFakeNotifyHelper(home, notifyLog)
   const script = fileURLToPath(new URL("../scripts/refresh-pool.mjs", import.meta.url))
 
+  // Capture the started status file by racing: the real run overwrites it with
+  // terminal state, so assert "started reached" via the exported emitter.
+  const statusPath = join(conf, "refresh.status.json")
+  emitRefreshEvent("started", { notify: false, summary: "Refreshing model pool…", home })
+  const started = JSON.parse(readFileSync(statusPath, "utf8"))
+  assert.equal(started.phase, "started")
+  assert.equal(started.summary, "Refreshing model pool…")
+
   const result = runRefresh(script, home, scoresPath, poolPath, [], { OC_NOTIFY_HELPER: helper })
   assert.equal(result.status, 0, result.stderr)
 
-  // START fires at lock-acquired time; the status file is overwritten by the
-  // terminal event, so START is asserted via the notify toast (fired once).
   const log = readNotifyLog(notifyLog)
-  assert.ok(log.includes("LaCode: pool refresh started"), `notify must fire START:\n${log}`)
-  assert.ok(log.includes("A background process is refreshing the model pool"), `START body must be present:\n${log}`)
+  assert.ok(!log.includes("LaCode: pool refresh started"), `START must not emit a desktop notify:\n${log}`)
 
-  // The status file must exist and carry the terminal phase (done) plus shape.
+  // The run still ends with a terminal status file (done) and valid shape.
   const status = readStatus(home)
   assert.ok(status, "a status file must be written")
+  assert.equal(status.phase, "done")
   assert.equal(status.pid, result.pid, "status pid must match the spawned process")
   assert.match(status.at, /\d{4}-\d{2}-\d{2}T/, "status at must be an ISO timestamp")
   assert.equal(typeof status.summary, "string", "summary must be a string")
@@ -1239,13 +1258,24 @@ test("START: one started toast per run, after lock acquired", () => {
   rmSync(home, { recursive: true, force: true })
 })
 
-test("DONE: one done status + toast on a successful write", () => {
+test("DONE: one done status + one compact toast on a successful write", () => {
   const home = mkdtempSync(join(tmpdir(), "refresh-pool-done-"))
   const conf = join(home, ".config", "lacode")
   mkdirSync(conf, { recursive: true })
   const scoresPath = join(conf, "model-scores.json")
   const poolPath = join(conf, "pool.txt")
-  writeFileSync(scoresPath, JSON.stringify(makeScores()))
+  // include limited models (retry.models) + warnings to exercise compact suffixes.
+  // --no-retry is used by runRefresh, so no retry is scheduled; the compact summary
+  // must still mention limited/warnings and must not dump raw details.
+  writeFileSync(
+    scoresPath,
+    JSON.stringify(
+      makeScores({
+        retry: { after: "2026-11-06T12:30:00.000Z", models: Array.from({ length: 23 }, (_, i) => `m/${i}`) },
+        warnings: ["w1", "w2", "w3", "w4", "w5", "w6"],
+      }),
+    ),
+  )
   writeFileSync(poolPath, CURRENT_POOL)
 
   const notifyLog = join(home, "notify.log")
@@ -1258,15 +1288,25 @@ test("DONE: one done status + toast on a successful write", () => {
   const status = readStatus(home)
   assert.ok(status, "a done status file must be written")
   assert.equal(status.phase, "done", `expected phase done, got ${JSON.stringify(status)}`)
-  assert.ok(status.summary, "done status must carry a summary")
+  assert.match(status.summary, /^Pool updated: \d+ → \d+ slots/)
+  assert.ok(status.summary.includes("23 model(s) limited"), `limited count must be present: ${status.summary}`)
+  assert.ok(!status.summary.includes("retry in"), `no retry scheduled with --no-retry: ${status.summary}`)
+  assert.ok(status.summary.includes("6 warning(s)"), `warning count must be present: ${status.summary}`)
+  assert.ok(!status.summary.includes("warnings ["), `must not dump raw warnings: ${status.summary}`)
+  assert.ok(!status.summary.includes("selected ["), `must not dump full selection: ${status.summary}`)
 
   const log = readNotifyLog(notifyLog)
-  assert.ok(log.includes("LaCode: pool refreshed"), `notify must fire DONE:\n${log}`)
+  const lines = log ? log.split("\n").filter(Boolean) : []
+  const refreshed = lines.filter((l) => l.includes("LaCode: pool refreshed"))
+  assert.equal(refreshed.length, 1, `exactly one desktop notify expected:\n${log}`)
+  assert.ok(log.includes("Pool updated:"), `body must be compact:\n${log}`)
+  assert.ok(!log.includes("warnings ["), `must not include raw warnings:\n${log}`)
+  assert.ok(!log.includes("selected ["), `must not include full selection:\n${log}`)
 
   rmSync(home, { recursive: true, force: true })
 })
 
-test("UNCHANGED: writes unchanged status but no toast", () => {
+test("UNCHANGED: writes unchanged status but no toast; summary compact", () => {
   const home = mkdtempSync(join(tmpdir(), "refresh-pool-unchanged-"))
   const conf = join(home, ".config", "lacode")
   mkdirSync(conf, { recursive: true })
@@ -1276,12 +1316,14 @@ test("UNCHANGED: writes unchanged status but no toast", () => {
   // buildPool stamps `# Refreshed <now>` with the current time, so two real
   // runs never produce byte-identical pool text.
   const statusPath = join(conf, "refresh.status.json")
-  emitRefreshEvent("unchanged", { notify: false, summary: "selected [opencode-go/beam-free] | warnings []", home })
-  emitRefreshEvent("done", { notify: false, summary: "selected [opencode-go/beam-free] | warnings []", home })
+  const compact = "Pool unchanged: 7 slots; 2 model(s) limited; 1 warning(s)."
+  emitRefreshEvent("unchanged", { notify: false, summary: compact, home })
+  emitRefreshEvent("done", { notify: false, summary: compact, home })
 
   const status = JSON.parse(readFileSync(statusPath, "utf8"))
   assert.equal(status.phase, "done", "the terminal event overwrites unchanged: final phase is done")
-  assert.equal(status.summary, "selected [opencode-go/beam-free] | warnings []")
+  assert.equal(status.summary, compact)
+  assert.ok(!status.summary.includes("selected ["))
 
   // UNCHANGED must not spawn a notify helper: the real call site passes
   // notify: false. Point OC_NOTIFY_HELPER at a fake helper and confirm nothing
@@ -1301,7 +1343,7 @@ test("UNCHANGED: writes unchanged status but no toast", () => {
   rmSync(home, { recursive: true, force: true })
 })
 
-test("FAILED: failed status + toast on a degenerate refusal", () => {
+test("FAILED: one concise failed toast on a degenerate refusal", () => {
   const home = mkdtempSync(join(tmpdir(), "refresh-pool-failed-"))
   const conf = join(home, ".config", "lacode")
   mkdirSync(conf, { recursive: true })
@@ -1322,10 +1364,17 @@ test("FAILED: failed status + toast on a degenerate refusal", () => {
 
   const status = readStatus(home)
   assert.equal(status.phase, "failed", `expected phase failed, got ${JSON.stringify(status)}`)
-  assert.ok(status.summary, "failed status must carry a summary")
+  assert.match(status.summary, /^Pool refresh failed: refresh refused \(/)
+  assert.ok(status.summary.includes("Previous pool kept"), `must say pool kept: ${status.summary}`)
+  assert.ok(!status.summary.includes("selected ["), `must not include full summary: ${status.summary}`)
+  assert.ok(!status.summary.includes("warnings ["), `must not include raw warnings: ${status.summary}`)
+  assert.ok(status.summary.length < 260, `failed summary should be concise: ${status.summary}`)
 
   const log = readNotifyLog(notifyLog)
-  assert.ok(log.includes("LaCode: pool refresh failed"), `notify must fire FAILED:\n${log}`)
+  const lines = log ? log.split("\n").filter(Boolean) : []
+  const failed = lines.filter((l) => l.includes("LaCode: pool refresh failed"))
+  assert.equal(failed.length, 1, `exactly one failed notify expected:\n${log}`)
+  assert.ok(!log.includes("selected ["), `failed notify must not dump full summary:\n${log}`)
 
   rmSync(home, { recursive: true, force: true })
 })
@@ -1382,4 +1431,26 @@ test("status JSON shape: phase, at, pid, summary", () => {
   assert.equal(parsed.phase, "done", "a successful run ends in done")
 
   rmSync(home, { recursive: true, force: true })
+})
+
+test("compactRefreshSummary: done/unchanged/failed edge cases", () => {
+  assert.equal(
+    compactRefreshSummary({ kind: "done", oldSlots: 9, newSlots: 8, limitedCount: 23, retrySeconds: 15 * 60, warningCount: 6 }),
+    "Pool updated: 9 → 8 slots; 23 model(s) limited; retry in 15 min; 6 warning(s).",
+  )
+  assert.equal(
+    compactRefreshSummary({ kind: "unchanged", newSlots: 8, limitedCount: 0, retrySeconds: undefined, warningCount: 0 }),
+    "Pool unchanged: 8 slots.",
+  )
+  assert.equal(
+    compactRefreshSummary({ kind: "done", oldSlots: 8, newSlots: 8, limitedCount: 0, retrySeconds: 0, warningCount: 2 }),
+    "Pool updated: 8 → 8 slots; 2 warning(s).",
+  )
+  const failed = compactRefreshSummary({ kind: "failed", failKind: "scorer", reason: "boom", retrySeconds: 900 })
+  assert.equal(failed, "Pool refresh failed: scorer failed (boom). Previous pool kept; retry scheduled.")
+  const refused = compactRefreshSummary({ kind: "failed", failKind: "refused", reason: "x".repeat(200) })
+  assert.match(refused, /^Pool refresh failed: refresh refused \(x+/)
+  assert.ok(refused.includes("Previous pool kept."))
+  assert.ok(!refused.includes("retry scheduled"))
+  assert.ok(refused.length <= 220)
 })

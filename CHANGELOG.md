@@ -9,6 +9,19 @@ commit as the changelog entry it describes.
 
 ## [Unreleased]
 
+## [3.0.0-beta.21] — consolidated pool-refresh notifications (2027-01-02)
+
+### Fixed
+
+- Refresh notifications now send one compact summary popup per actual pool change/failure (no start popup, no huge warning dump); unchanged canary retries stay silent.
+- Removed duplicate plugin TUI toasts per opencode instance (refresh status polling + pool-updated reload toasts); status line still shows refresh status.
+- Real desktop notifications are suppressed when `refresh-pool.mjs` runs under the test runner without an explicit fake helper (tests no longer pop real desktop notices).
+- Bind reload no longer floods "still hard-codes" warnings for models previously bound by the plugin.
+
+### Changed
+
+- Status/notification summary shows compact slot change, limited model count, retry timing, and warning count.
+
 ## [3.0.0-beta.20] — pool reload, notifications and loop-guard fixes (2027-01-01)
 
 ### Fixed

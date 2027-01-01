@@ -115,7 +115,10 @@ function findNotifyHelper() {
   return undefined
 }
 
+export const desktopNotifySuppressed = (env = process.env) => Boolean(env.NODE_TEST_CONTEXT) && !env.OC_NOTIFY_HELPER
+
 function notifyDesktop(title, message) {
+  if (desktopNotifySuppressed()) return false
   try {
     const helper = findNotifyHelper()
     if (!helper) return false
@@ -138,13 +141,54 @@ function readStatusSummary(poolPath) {
   }
 }
 
-function refreshTerminalBody(reason, context = {}) {
-  const detail = String(reason || "unknown reason")
-  const summary = context?.summary ? ` ${context.summary}` : ""
-  if (context?.kind === "scorer") {
-    return `refresh refused (fail closed): scorer failed (${detail}). The previous pool is kept; a recheck is scheduled.${summary}`
+export function truncateReason(reason, max = 120) {
+  const text = String(reason ?? "unknown reason").replace(/\s+/g, " ").trim()
+  if (!text) return "unknown reason"
+  if (text.length <= max) return text
+  return text.slice(0, Math.max(0, max - 1)).trimEnd() + "…"
+}
+
+export function compactRefreshSummary({
+  kind, // "done" | "unchanged" | "failed"
+  oldSlots,
+  newSlots,
+  limitedCount = 0,
+  retrySeconds,
+  warningCount = 0,
+  reason,
+  failKind, // "scorer" | "refused"
+} = {}) {
+  const limited = Math.max(0, Number(limitedCount) || 0)
+  const warnings = Math.max(0, Number(warningCount) || 0)
+  const retryMin = Number.isFinite(retrySeconds) && retrySeconds > 0 ? Math.max(1, Math.round(retrySeconds / 60)) : undefined
+  const retryScheduled = Number.isFinite(retrySeconds) && retrySeconds > 0
+
+  if (kind === "failed") {
+    const short = truncateReason(reason, 120)
+    const prefix =
+      failKind === "scorer"
+        ? `Pool refresh failed: scorer failed (${short}).`
+        : `Pool refresh failed: refresh refused (${short}).`
+    if (retryScheduled) return `${prefix} Previous pool kept; retry scheduled.`
+    return `${prefix} Previous pool kept.`
   }
-  return `refresh refused (fail closed): ${detail}. The previous pool is kept; a recheck is scheduled.${summary}`
+
+  const head = kind === "unchanged" ? `Pool unchanged: ${newSlots} slots` : `Pool updated: ${oldSlots} → ${newSlots} slots`
+  const parts = [head]
+  if (limited > 0) parts.push(`${limited} model(s) limited`)
+  if (retryMin) parts.push(`retry in ${retryMin} min`)
+  if (warnings > 0) parts.push(`${warnings} warning(s)`)
+  return parts[0] + (parts.length > 1 ? `; ${parts.slice(1).join("; ")}` : "") + "."
+}
+
+function refreshTerminalBody(reason, context = {}) {
+  const retrySeconds = Number.isFinite(context?.retrySeconds) ? context.retrySeconds : undefined
+  return compactRefreshSummary({
+    kind: "failed",
+    reason,
+    failKind: context?.kind === "scorer" ? "scorer" : "refused",
+    retrySeconds,
+  })
 }
 
 export function writeRefreshStatus(phase, summary, home = HOME) {
@@ -1157,9 +1201,8 @@ async function main() {
     }
     process.once("exit", releaseRefreshLock)
     emitRefreshEvent("started", {
-      title: "LaCode: pool refresh started",
-      body: "A background process is refreshing the model pool; it may finish within ~10 minutes.",
-      summary: "A background process is refreshing the model pool; it may finish within ~10 minutes.",
+      notify: false,
+      summary: "Refreshing model pool…",
     })
   }
 
@@ -1280,13 +1323,11 @@ async function main() {
     } catch (error) {
       const reason = String(error?.message ?? error)
       console.error(c.red(`scorer failed; pool.txt not written: ${reason}`))
-      let retryNote = ""
+      let scheduledRetrySeconds
       if (!printOnly && !noRetry) {
         const delay = retryInterval + (retryJitter > 0 ? Math.floor(Math.random() * (retryJitter + 1)) : 0)
         const scheduled = scheduleRetrySoon(delay)
-        retryNote = scheduled.scheduled
-          ? ` scheduled degraded recheck in ${scheduled.seconds}s`
-          : ` degraded recheck not scheduled: ${scheduled.reason}`
+        if (scheduled.scheduled) scheduledRetrySeconds = scheduled.seconds
         console.log(
           scheduled.scheduled
             ? c.yellow(`scheduled degraded recheck in ${scheduled.seconds}s`)
@@ -1294,10 +1335,11 @@ async function main() {
         )
       }
       if (!printOnly) {
+        const compact = refreshTerminalBody(reason, { kind: "scorer", retrySeconds: scheduledRetrySeconds })
         emitRefreshEvent("failed", {
           title: "LaCode: pool refresh failed",
-          body: refreshTerminalBody(reason, { kind: "scorer" }),
-          summary: `scorer failed: ${reason}.${retryNote}`.trim(),
+          body: compact,
+          summary: compact,
         })
       }
       process.exitCode = 1
@@ -1323,13 +1365,11 @@ async function main() {
   } catch (error) {
     const reason = String(error?.message ?? error)
     console.error(c.red(`refresh refused (fail closed): ${reason}`))
-    let retryNote = ""
+    let scheduledRetrySeconds
     if (!printOnly && !noRetry) {
       const delay = retryInterval + (retryJitter > 0 ? Math.floor(Math.random() * (retryJitter + 1)) : 0)
       const scheduled = scheduleRetrySoon(delay)
-      retryNote = scheduled.scheduled
-        ? ` scheduled degraded recheck in ${scheduled.seconds}s`
-        : ` degraded recheck not scheduled: ${scheduled.reason}`
+      if (scheduled.scheduled) scheduledRetrySeconds = scheduled.seconds
       console.log(
         scheduled.scheduled
           ? c.yellow(`scheduled degraded recheck in ${scheduled.seconds}s`)
@@ -1337,10 +1377,11 @@ async function main() {
       )
     }
     if (!printOnly) {
+      const compact = refreshTerminalBody(reason, { retrySeconds: scheduledRetrySeconds })
       emitRefreshEvent("failed", {
         title: "LaCode: pool refresh failed",
-        body: refreshTerminalBody(reason),
-        summary: `refresh refused (fail closed): ${reason}.${retryNote}`.trim(),
+        body: compact,
+        summary: compact,
       })
     }
     process.exitCode = 1
@@ -1389,23 +1430,22 @@ async function main() {
     if (kept.keep) {
       const reason = String(kept.reason)
       console.error(c.red(`refresh refused (fail closed): ${reason}`))
-      let retryNote = ""
+      let scheduledRetrySeconds
       if (!noRetry) {
         const delay = retryInterval + (retryJitter > 0 ? Math.floor(Math.random() * (retryJitter + 1)) : 0)
         const scheduled = scheduleRetrySoon(delay)
-        retryNote = scheduled.scheduled
-          ? ` scheduled degraded recheck in ${scheduled.seconds}s`
-          : ` degraded recheck not scheduled: ${scheduled.reason}`
+        if (scheduled.scheduled) scheduledRetrySeconds = scheduled.seconds
         console.log(
           scheduled.scheduled
             ? c.yellow(`scheduled degraded recheck in ${scheduled.seconds}s`)
             : c.red(`degraded recheck not scheduled: ${scheduled.reason}`),
         )
       }
+      const compact = refreshTerminalBody(reason, { retrySeconds: scheduledRetrySeconds })
       emitRefreshEvent("failed", {
         title: "LaCode: pool refresh failed",
-        body: refreshTerminalBody(reason),
-        summary: `refresh refused (fail closed): ${reason}.${retryNote}`.trim(),
+        body: compact,
+        summary: compact,
       })
       process.exitCode = 1
       return
@@ -1434,9 +1474,11 @@ async function main() {
     noRetry,
     attempts: canaryAttempts,
   })
+  let scheduledRetrySeconds
   if (retryPlan.schedule) {
     const scheduled = scheduleRetrySoon(retryPlan.seconds)
     if (scheduled.scheduled) {
+      scheduledRetrySeconds = scheduled.seconds
       console.log(c.yellow(`scheduled retry in ${scheduled.seconds}s for ${scores.retry.models.length} model(s) (reset ${scores.retry.after})`))
     } else {
       console.log(c.red(`retry not scheduled: ${scheduled.reason}`))
@@ -1444,6 +1486,17 @@ async function main() {
   } else if (scores.retry) {
     console.log(c.green(`no fast recheck: ${retryPlan.reason}`))
   }
+
+  const limitedCount = Array.isArray(scores?.retry?.models) ? scores.retry.models.length : 0
+  const warningCount = Array.isArray(built?.warnings) ? built.warnings.length : 0
+  const compact = compactRefreshSummary({
+    kind: "done",
+    oldSlots: oldSlotCount,
+    newSlots: newSlotCount,
+    limitedCount,
+    retrySeconds: scheduledRetrySeconds,
+    warningCount,
+  })
 
   if (printOnly) {
     process.stdout.write(built.text)
@@ -1455,8 +1508,15 @@ async function main() {
     try {
       const existing = readFileSync(poolPath, "utf8")
       if (existing === built.text) {
+        const unchangedCompact = compactRefreshSummary({
+          kind: "unchanged",
+          newSlots: newSlotCount,
+          limitedCount,
+          retrySeconds: scheduledRetrySeconds,
+          warningCount,
+        })
         console.log(c.green(`unchanged: ${poolPath} (${newSlotCount} slots). ${summary}`))
-        emitRefreshEvent("unchanged", { notify: false, summary })
+        emitRefreshEvent("unchanged", { notify: false, summary: unchangedCompact })
         return
       }
     } catch {}
@@ -1473,8 +1533,8 @@ async function main() {
   console.log(c.green(`wrote ${poolPath}: ${oldSlotCount} -> ${newSlotCount} slots. ${summary}`))
   emitRefreshEvent("done", {
     title: "LaCode: pool refreshed",
-    body: summary,
-    summary,
+    body: compact,
+    summary: compact,
   })
 }
 
