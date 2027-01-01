@@ -1,10 +1,10 @@
 # Notifications
 
-LaCode raises desktop notifications from three places: a session finishing or
-asking something, a one-off `lacode notify`, and the desktop end of the SSH hop.
-All three go through one local delivery path. This page describes the adapter
-layer that renders a notification on the desktop, which adapter each platform
-uses, and what each one can and cannot do.
+LaCode raises desktop notifications from four places: a session finishing or
+asking something, a one-off `lacode notify`, the desktop end of the SSH hop,
+and the pool refresh worker. All four go through one local delivery path. This
+page describes the adapter layer that renders a notification on the desktop,
+which adapter each platform uses, and what each one can and cannot do.
 
 ## Architecture
 
@@ -39,6 +39,21 @@ with the popup rather than after the click. `sendLocal()` handles a close
 request first and then delegates to this interface. `localChannel()` uses the
 same registry, so `lacode doctor` reports the channel that would actually run
 rather than a second opinion.
+
+## Pool refresh notifications
+
+- The refresh worker sends exactly one compact desktop summary per **actual pool
+  change or failed refresh** (for example, `Pool updated: 9 → 8 slots; 23
+  model(s) limited; retry in 15 min; 6 warning(s)`). No start popup; unchanged
+  canary retries are silent so background rechecks do not spam.
+- The plugin does not show duplicate refresh toasts; its pool status line shows
+  the last refresh phase/summary from `~/.config/lacode/refresh.status.json`.
+- Full scan/validation details remain in
+  `journalctl --user -u lacode-refresh-pool.service` and
+  `~/.config/lacode/refresh.status.json`.
+- Under `node --test`, real desktop notifications are suppressed unless an
+  explicit fake `OC_NOTIFY_HELPER` is provided (tests never pop real desktop
+  notices).
 
 ## Platform matrix
 

@@ -96,7 +96,10 @@ appears on several lines, it is announced if **any** of its slots has `notify`
 on — to fully silence a model, set `notify:off` on all of its lines. An
 invalid per-slot `notify` value falls back to the provider default and produces
 a warning. The flag gates only the desktop reset notice, not pool routing or
-status, and pool files are hot-reloaded so weight/context/bucket/quarantine changes take effect without a restart; a changed slot model still requires an opencode restart because the variant agents' models are materialised at startup.
+status. Weight/context/bucket/quarantine changes hot-reload; changed slot
+models are applied to new messages/spawns via the `chat.message` hook. Slots
+added beyond the startup variant set (and paid-reserve variants) still require
+an opencode restart, and an in-flight message may finish on its original model.
 
 The plugin option `notifyProviders` sets the provider default:
 

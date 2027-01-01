@@ -426,8 +426,10 @@ self-heals a missing service unit, stable script, or enablement symlink
 missed while the machine was off with `Persistent=true`, and deliberately has no
 startup trigger; a degraded run rechecks on a 15-minute cadence, and a scan
 timeout or network error is not benched — only a scan-confirmed rate limit is.
-And a provider-compat fetch wrapper normalizes
-object-shaped reasoning in streams and retries a known flaky upstream 400, so a
+The refresh worker emits a single compact notification only when the pool
+actually changes or a refresh fails (unchanged canary retries stay silent). And
+a provider-compat fetch wrapper normalizes object-shaped reasoning in streams
+and retries a known flaky upstream 400, so a
 provider's response shape or a transient gateway fault cannot fail a spawn
 (`src/lib/provider-compat.ts`). Both degrade silently when the platform or host
 does not support them.
