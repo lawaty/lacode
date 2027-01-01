@@ -22,7 +22,7 @@
 //   7. the pool has no slot cap: a longer file routes every slot, and the watcher
 //      declares the variant an older config did not carry
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -460,6 +460,59 @@ for (let i = 1; i <= shipped.slots.length; i++) {
   assert(pool.announcesReset([], "opencode/z", polNone) === false, "[US-34] announcesReset policy none for not-in-table opencode -> false")
   assert(pool.announcesReset([], "acme/z", polSet) === true, "[US-34] announcesReset policy [acme] for not-in-table acme -> true")
   assert(pool.announcesReset([], "opencode/z", polSet) === false, "[US-34] announcesReset policy [acme] for not-in-table opencode -> false")
+}
+
+// E3: routableSlotCount caps routing but preserves full table for reload diffing.
+{
+  const e3dir = join(dir, "e3")
+  mkdirSync(e3dir, { recursive: true })
+  const makeSlots = (n, tailModel = `${PROV_B}/fixture-e3-${n}`) =>
+    Array.from({ length: n }, (_, i) => ({
+      model: i === n - 1 ? tailModel : `${PROV_A}/fixture-e3-${i + 1}`,
+      weight: 1,
+    }))
+  const s = pool.state({ id: "e3-routable", dir: e3dir, models: { slots: makeSlots(15) } })
+  // Seed resolved state manually (no disk reload side effects).
+  s.origin = "plugin options"
+  s.notifyPolicy = pool.notifyPolicy(undefined)
+  s.slots = pool.parseSlots({ slots: makeSlots(15) }, "test", s.notifyPolicy).slots
+  s.routableSlotCount = 14
+  assert(s.slots.length === 15, `expected 15 slots, got ${s.slots.length}`)
+
+  const same = pool.reloadSlots(s, () => {})
+  assert(same.changed === false, `identical 15-slot reload must be unchanged, got changed=${same.changed}`)
+  assert(Array.isArray(same.changedSlots), "changedSlots must be an array")
+  assert(same.changedSlots.length === 0, `identical reload must report no changed slots, got ${same.changedSlots.length}`)
+  assert(s.slots.length === 15, "unchanged reload must keep full 15-slot table")
+
+  s.inlineModels = { slots: makeSlots(15, `${PROV_B}/fixture-e3-15-changed`) }
+  const changed = pool.reloadSlots(s, () => {})
+  assert(changed.changed === true, "real change in slot 15 must be detected")
+  assert(changed.changedSlots.length === 1, `changed reload must report exactly one changed slot, got ${changed.changedSlots.length}`)
+  assert(changed.changedSlots[0].model.endsWith("fixture-e3-15-changed"), `changed slot model must end with fixture-e3-15-changed, got ${changed.changedSlots[0].model}`)
+  assert(s.slots.length === 15 && s.slots[14].model.endsWith("fixture-e3-15-changed"), "changed reload keeps full table")
+
+  // a weight change on a slot is also a change, reported in changedSlots.
+  s.inlineModels.slots[0].weight = 9
+  const weightChanged = pool.reloadSlots(s, () => {})
+  assert(weightChanged.changedSlots.some((sl) => sl.model === `${PROV_A}/fixture-e3-1`), `weight change must be reported in changedSlots, got ${weightChanged.changedSlots.map((sl) => sl.model).join(", ")}`)
+
+  // routing/pick must never return slot 15 when capped to 14.
+  s.slots = pool.parseSlots({ slots: makeSlots(15) }, "test", s.notifyPolicy).slots
+  s.routableSlotCount = 14
+  const snap = { counts: new Map(), cooling: new Map() }
+  const routed = pool.routingSlots(s, snap)
+  assert(routed.usable.length === 14, `usable must be capped to 14, got ${routed.usable.length}`)
+  assert(routed.usable.every((slot) => slot.index <= 14), "routingSlots must not include slot 15")
+  for (let i = 0; i < 40; i++) {
+    const picked = pool.pickSlot(s, snap)
+    assert(picked && picked.index <= 14, `pickSlot must not return slot > 14, got ${picked?.index}`)
+  }
+
+  // usability reports total from full table but usable from capped routing.
+  const usage = pool.poolUsability(s, snap)
+  assert(usage.total === 15, `total must reflect full 15-slot table, got ${usage.total}`)
+  assert(usage.usable === 14, `usable must be capped to 14, got ${usage.usable}`)
 }
 
 import { test } from "node:test"

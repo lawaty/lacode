@@ -143,8 +143,8 @@ const stubClient = (answers) => {
   assert(cfg.agent["implement-2"]?.model === MISSING, `every base must be re-bound, got ${cfg.agent["implement-2"]?.model}`)
 
   const probed = await waitFor(() => stub.calls.prompts.includes(MISSING))
-  assert(probed, `every slot must be validated, probed ${JSON.stringify(stub.calls.prompts)}`)
-  assert(stub.calls.prompts.includes(A), `the surviving slot is validated too: ${JSON.stringify(stub.calls.prompts)}`)
+  assert(probed, `changed/missing slot must be validated, probed ${JSON.stringify(stub.calls.prompts)}`)
+  assert(!stub.calls.prompts.includes(A), `unchanged surviving slot must NOT be re-probed: ${JSON.stringify(stub.calls.prompts)}`)
 
   const bench = pool.readLimits(s).get(MISSING)
   assert(bench && bench.reason === pool.MODEL_MISSING_REASON, `a withdrawn model must be benched, got ${JSON.stringify(bench)}`)

@@ -1137,6 +1137,16 @@ const helperEnv = (dir, state, extra = {}) => ({
   ...extra,
 })
 
+/** Create a unix domain socket at `sockPath` so bash `-S` tests see a real socket. */
+const createUnixSocket = async (sockPath) => {
+  const server = createServer()
+  await new Promise((resolve, reject) => {
+    server.once("error", reject)
+    server.listen(sockPath, resolve)
+  })
+  return () => new Promise((resolve) => server.close(resolve))
+}
+
 check("the helper records the notification id under its correlation key", () => {
   // Without an id there is no handle on the popup, so a later close request
   // could never find it. The id is asked for, recorded next to the key, and
@@ -1187,6 +1197,71 @@ check("the helper closes a session's popups when it is asked to, and sends nothi
     assert(desktop.notifyArgv().length === 0, `a close request must send no notification: ${JSON.stringify(desktop.notifyArgv())}`)
     assert((result.stdout || "") === "", `a close request must print nothing: ${JSON.stringify(result.stdout)}`)
   } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(state, { recursive: true, force: true })
+  }
+})
+
+check("oc-notify fails when notification daemon is unreachable and does not invoke notify-send", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "ocsync-notify-unreachable-"))
+  const state = mkdtempSync(path.join(tmpdir(), "ocsync-notify-unreachable-state-"))
+  try {
+    const notifyLog = path.join(dir, "notify-send.log")
+    writeFileSync(path.join(dir, "notify-send"), `#!/bin/sh\nprintf invoked >> ${JSON.stringify(notifyLog)}\nexit 0\n`)
+    writeFileSync(path.join(dir, "gdbus"), "#!/bin/sh\nexit 1\n")
+    chmodSync(path.join(dir, "notify-send"), 0o755)
+    chmodSync(path.join(dir, "gdbus"), 0o755)
+
+    const result = spawnSync(
+      "bash",
+      [path.join(BIN, "oc-notify"), "Title", "Body", "normal", "utilities-terminal"],
+      { encoding: "utf8", env: helperEnv(dir, state) },
+    )
+
+    assert(result.status !== 0, `send_notify must fail when daemon unreachable: status=${result.status}`)
+    assert(/notification daemon not reachable/i.test(result.stderr), `stderr must mention unreachable daemon: ${result.stderr}`)
+    assert(!existsSync(notifyLog), "notify-send must not be invoked when daemon is unreachable")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(state, { recursive: true, force: true })
+  }
+})
+
+check("oc-notify resolves DBUS_SESSION_BUS_ADDRESS from XDG_RUNTIME_DIR when missing", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "ocsync-notify-bus-"))
+  const state = mkdtempSync(path.join(tmpdir(), "ocsync-notify-bus-state-"))
+  const runtime = path.join(dir, "runtime")
+  mkdirSync(runtime, { recursive: true })
+  const busPath = path.join(runtime, "bus")
+  const closeBus = await createUnixSocket(busPath)
+  try {
+    const envLog = path.join(dir, "gdbus.env")
+    const notifyLog = path.join(dir, "notify-send.log")
+    writeFileSync(path.join(dir, "gdbus"), `#!/bin/sh\nprintf '%s' \"\${DBUS_SESSION_BUS_ADDRESS-}\" > ${JSON.stringify(envLog)}\nexit 0\n`)
+    writeFileSync(path.join(dir, "notify-send"), `#!/bin/sh\nfor a in "$@"; do printf '%s\\0' "$a" >> ${JSON.stringify(notifyLog)}; done\nexit 0\n`)
+    chmodSync(path.join(dir, "gdbus"), 0o755)
+    chmodSync(path.join(dir, "notify-send"), 0o755)
+
+    const result = spawnSync(
+      "bash",
+      [path.join(BIN, "oc-notify"), "Title", "Body", "normal", "utilities-terminal"],
+      {
+        encoding: "utf8",
+        env: {
+          ...helperEnv(dir, state),
+          DBUS_SESSION_BUS_ADDRESS: "",
+          XDG_RUNTIME_DIR: runtime,
+        },
+      },
+    )
+
+    assert(result.status === 0, `notification should succeed: ${result.stderr}`)
+    assert(existsSync(envLog), "gdbus probe must run")
+    const seen = readFileSync(envLog, "utf8")
+    assert(seen === `unix:path=${busPath}`, `DBUS_SESSION_BUS_ADDRESS must be resolved: ${JSON.stringify(seen)}`)
+    assert(existsSync(notifyLog), "notify-send should be invoked after successful probe")
+  } finally {
+    await closeBus()
     rmSync(dir, { recursive: true, force: true })
     rmSync(state, { recursive: true, force: true })
   }

@@ -14,6 +14,7 @@ import { existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from "node
 import { join } from "node:path"
 import { helperArgv, notificationStateDir, safeCorrelationKey } from "./notify.ts"
 import { PACKAGE_ROOT } from "./package-root.ts"
+import { reportError } from "./reporter.ts"
 
 // Several opencode processes share one pool and one cooldown file, so the same
 // recovery is seen by every process that watches it. A claim file makes exactly
@@ -97,7 +98,8 @@ export const notifyDesktop = (title: string, message: string, notice: DesktopNot
     const child = spawn(helper, argv, { stdio: "ignore", detached: true, env: process.env })
     child.unref()
     return true
-  } catch {
+  } catch (error) {
+    reportError("desktop-notify", error, { detail: { title } })
     return false
   }
 }

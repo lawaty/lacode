@@ -333,7 +333,17 @@ base through the task tool (`subagent_type: "explore"` or `"implement"`). A
 hand-named slot or paid variant is rejected before routing, never coerced. The
 plugin logs a warning for the no-`subagent_type` case; the mention/direct-session
 case cannot be detected before it runs. Pool status and recheck tools are not
-exposed to the spawner; routing and recovery are internal to the plugin.
+exposed to the spawner; routing and recovery are internal to the plugin. This
+refers to spawner/model tools; a read-only operator view is available via the
+`lacode pool` / `lacode pool watch [--interval <ms>]` CLI. STATUS `open` means
+"not blocked by shared state" (not cooling, not quarantined, under ceiling) —
+provider credentials and the catalog are not checked, so `open` is not an
+assertion of routability. `LACODE_POOL_DIR` overrides the shared state dir.
+`AGENTS` counts a slot's live claims grouped by agent base (`explore`,
+`implement`, `context`, …) — the closest data to "sessions per slot". The pool
+has no priority-session concept: pick order is declaration order in the slot
+list. This read-only CLI is separate from the mutating `/pool` slash command
+inside opencode, which edits `~/.config/lacode/pool.txt`.
 
 
 ## What gets injected

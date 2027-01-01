@@ -12,7 +12,7 @@ import { reportDebug, reportError } from "../../reporter.ts"
 import { notificationIdFile, notificationStateDir } from "../../notify.ts"
 import { exec, have } from "../exec.ts"
 import { closeCorrelationKey, recordNotificationId } from "../ids.ts"
-import { supportsNotifyAction, supportsNotifyIdFd } from "../probe.ts"
+import { sessionBusEnv, supportsNotifyAction, supportsNotifyIdFd } from "../probe.ts"
 import {
   normalizeIcon,
   normalizeUrgency,
@@ -26,6 +26,7 @@ import type {
   AdapterResult,
   CloseTarget,
   DesktopAdapter,
+  ExecSeam,
   NotifyRequest,
 } from "../types.ts"
 
@@ -63,6 +64,66 @@ export const splitNotifyOutput = (stdout: string): { id: string; action: string 
   return { id: stdout.slice(0, newline).trim(), action: stdout.slice(newline + 1).trim() }
 }
 
+const DAEMON_PROBES: ReadonlyArray<{ tool: string; args: string[] }> = [
+  {
+    tool: "gdbus",
+    args: [
+      "call",
+      "--session",
+      "--dest",
+      "org.freedesktop.Notifications",
+      "--object-path",
+      "/org/freedesktop/Notifications",
+      "--method",
+      "org.freedesktop.Notifications.GetCapabilities",
+    ],
+  },
+  {
+    tool: "dbus-send",
+    args: [
+      "--session",
+      "--print-reply",
+      "--dest=org.freedesktop.Notifications",
+      "/org/freedesktop/Notifications",
+      "org.freedesktop.Notifications.GetCapabilities",
+    ],
+  },
+  {
+    tool: "busctl",
+    args: [
+      "--user",
+      "call",
+      "org.freedesktop.Notifications",
+      "/org/freedesktop/Notifications",
+      "org.freedesktop.Notifications",
+      "GetCapabilities",
+    ],
+  },
+]
+
+/**
+ * Check whether the freedesktop notification daemon is reachable on the session
+ * bus. Returns null when reachable or when reachability cannot be verified (no
+ * probe tool on PATH). Returns a failure detail when a probe tool is available
+ * but the daemon is not reachable.
+ */
+const daemonProbeFailure = (
+  execFn: ExecSeam,
+  platform: NodeJS.Platform,
+  busEnv: NodeJS.ProcessEnv,
+): string | null => {
+  for (const probe of DAEMON_PROBES) {
+    if (!have(probe.tool, execFn, platform)) continue
+    const result = execFn(probe.tool, probe.args, {
+      timeout: 2000,
+      ...(Object.keys(busEnv).length > 0 ? { env: busEnv } : {}),
+    })
+    if (result.ok) return null
+    return result.stderr || result.detail || "notification daemon org.freedesktop.Notifications is not reachable on the session bus"
+  }
+  return null
+}
+
 export const freedesktopAdapter: DesktopAdapter = {
   id: "notify-send",
   capabilities() {
@@ -88,7 +149,11 @@ export const freedesktopAdapter: DesktopAdapter = {
     try {
       const execFn = ctx.exec ?? exec
       const platform = ctx.platform ?? process.platform
-      void platform
+      const busEnv = sessionBusEnv()
+      const probeFailure = daemonProbeFailure(execFn, platform, busEnv)
+      if (probeFailure) {
+        return { ok: false, detail: probeFailure, channel: "notify-send" }
+      }
       const title = safeTitle(request.title)
       const body = safeMessage(request.message)
       const requestID = safeRequestId(request.requestID)
@@ -128,7 +193,11 @@ export const freedesktopAdapter: DesktopAdapter = {
       const timeout = canAction ? ACTION_WAIT_MS : 5000
 
       try {
-        const result = execFn("notify-send", args, { timeout, extraFd: idFd })
+        const result = execFn("notify-send", args, {
+          timeout,
+          extraFd: idFd,
+          ...(Object.keys(busEnv).length > 0 ? { env: busEnv } : {}),
+        })
         const printed =
           trackable && !useIdFd
             ? splitNotifyOutput(result.stdout)

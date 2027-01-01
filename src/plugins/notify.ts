@@ -665,7 +665,16 @@ export const notifyHooks = (async ({ client, directory, serverUrl }, options?: u
             if (deliveryToastSeen.size > 50) deliveryToastSeen.clear()
             deliveryToastSeen.set(detail, now)
             void (async () => {
-              try { await client.tui?.showToast?.({ body: { title: "Notification not delivered", message: `${detail} — run \`lacode doctor\` to check your notification channel.`, variant: "error", duration: 10000 } }) } catch { /* no TUI attached */ }
+              const body = { title: "Notification not delivered", message: `${detail} — run \`lacode doctor\` to check your notification channel.`, variant: "error" as const, duration: 10000 }
+              if (typeof client.tui?.showToast === "function") {
+                try {
+                  await client.tui.showToast({ body })
+                } catch (error) {
+                  void log("error", "notification delivery error toast failed: " + String(error), { title, detail })
+                }
+              } else {
+                void log("error", "notification not delivered and no TUI toast is available: " + detail, { title })
+              }
             })()
           }
         }

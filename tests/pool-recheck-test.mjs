@@ -808,8 +808,8 @@ const cooling = (id, dir, models, ms, reason = "quota") => {
   const record = JSON.parse(readFileSync(join(dir, limitFileName), "utf8"))
   assert(record.cause === "overload", `limit file must persist cause overload, got ${JSON.stringify(record)}`)
   assert(
-    record.until - record.last === pool.QUOTA_COOLDOWN_BASE_MS,
-    `overloaded must keep quota backoff base (${pool.QUOTA_COOLDOWN_BASE_MS}), got ${record.until - record.last}`,
+    record.until - record.last === pool.COOLDOWN_BASE_MS,
+    `overloaded must use non-quota generic base (${pool.COOLDOWN_BASE_MS}), got ${record.until - record.last}`,
   )
 }
 

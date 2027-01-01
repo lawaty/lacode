@@ -63,6 +63,8 @@ export const resetNotifyActionSupport = (): void => {
  */
 export const sessionBusEnv = (): NodeJS.ProcessEnv => {
   if (process.env.DBUS_SESSION_BUS_ADDRESS) return {}
+  const runtimeDir = process.env.XDG_RUNTIME_DIR
+  if (runtimeDir) return { DBUS_SESSION_BUS_ADDRESS: `unix:path=${runtimeDir}/bus` }
   const uid = typeof process.getuid === "function" ? process.getuid() : undefined
   return uid === undefined ? {} : { DBUS_SESSION_BUS_ADDRESS: `unix:path=/run/user/${uid}/bus` }
 }

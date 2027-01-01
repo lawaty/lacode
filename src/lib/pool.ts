@@ -199,7 +199,7 @@ export const announcesReset = (slots: Slot[], model: string, policy: NotifyPolic
 // table grows. This is a loud sanity threshold, not a cap -- a malformed file
 // that expands to hundreds of slots is reported but still honoured.
 export const SLOTS_WARN_AT = 64
-const COOLDOWN_BASE_MS = 60 * 1000
+export const COOLDOWN_BASE_MS = 60 * 1000
 const COOLDOWN_MAX_MS = 15 * 60 * 1000
 // A blank answer is a model defect, not a momentary blip, so it must outlive the
 // gap between two spawns.
@@ -267,11 +267,25 @@ export const MAX_QUOTA_COOLDOWN_MS = 24 * 60 * 60 * 1000
  * `rate-limit`, `too-many-requests`, `overloaded` and `free_tier_limit`.
  * `hang` (the reaper) and `endpoint-unavailable` are deliberately NOT quota
  * reasons: neither is the provider saying "you are out of allowance".
+ * `overloaded` is also NOT a quota reason: it is provider pressure, not an
+ * allowance window, so it uses the generic cooldown curve.
  */
 export const isQuotaReason = (reason: string) =>
-  /quota|limit|rate|too-many|overloaded|budget|429|daily|neurons?|per[\s_-]?day|midnight|tomorrow/i.test(reason)
+  /quota|limit|rate|too-many|budget|429|daily|neurons?|per[\s_-]?day|midnight|tomorrow/i.test(reason)
 
-export type StrikeCause = "quota" | "overload" | "other" | "daily-quota"
+export type StrikeCause = "quota" | "overload" | "other" | "daily-quota" | "per-minute-quota"
+
+// Per-minute/TPM/RPM quota markers. Conservative: only explicit per-minute
+// window wording. Daily wins when the text explicitly reports a daily/calendar
+// limit, so this must never classify a daily limit as per-minute.
+const PER_MINUTE_QUOTA_PATTERN =
+  /\b(?:tokens?\s+per\s+minute|requests?\s+per\s+minute|per[\s_-]?minute|input\s+tokens?\s+per\s+minute|output\s+tokens?\s+per\s+minute|(?:\b|_)tpm\b|(?:\b|_)rpm\b)\b/i
+
+export const isPerMinuteQuotaText = (text: string): boolean =>
+  !isDailyQuotaText(text) && PER_MINUTE_QUOTA_PATTERN.test(text)
+
+export const isPerMinuteQuotaReason = (reason: string): boolean =>
+  reason === "per-minute-quota" || (isPerMinuteQuotaText(reason) && !isDailyQuotaReason(reason))
 
 // Announcement-honest classifier: "quota" only for explicit rate-limit/quota
 // causes. isQuotaReason above is the broad backoff/routing heuristic and is
@@ -280,11 +294,13 @@ export type StrikeCause = "quota" | "overload" | "other" | "daily-quota"
 export const strikeCause = (reason: string): StrikeCause =>
   isDailyQuotaReason(reason)
     ? "daily-quota"
-    : /quota|rate[\s_-]?limit|rate-limited|too-many|too many|usage[\s_-]?limit|\b429\b|budget|freelimiterror|free[\s_-]?tier|tier[\s_-]?limit|limits?[\s_-]?(?:reached|exceeded)/i.test(reason)
-      ? "quota"
-      : /overload|overcapacit/i.test(reason)
-        ? "overload"
-        : "other"
+    : isPerMinuteQuotaReason(reason)
+      ? "per-minute-quota"
+      : /quota|rate[\s_-]?limit|rate-limited|too-many|too many|usage[\s_-]?limit|\b429\b|budget|freelimiterror|free[\s_-]?tier|tier[\s_-]?limit|limits?[\s_-]?(?:reached|exceeded)/i.test(reason)
+        ? "quota"
+        : /overload|overcapacit/i.test(reason)
+          ? "overload"
+          : "other"
 
 /**
  * The reason a model id the provider does not serve is filed under.
@@ -308,6 +324,7 @@ export const AUTH_FAILURE_COOLDOWN_MS = QUOTA_COOLDOWN_MAX_MS
 export const BUCKET_WIDE_REASONS = new Set([AUTH_FAILURE_REASON])
 export function isBucketWideReason(reason: string, cause?: StrikeCause): boolean {
   const resolved = cause ?? strikeCause(reason)
+  if (resolved === "per-minute-quota") return false
   return (
     resolved === "quota" ||
     resolved === "daily-quota" ||
@@ -1064,6 +1081,7 @@ export const isLimitText = (text: string) =>
 export const limitReason = (text: string): string | undefined => {
   if (!isLimitText(text)) return undefined
   if (isDailyQuotaText(text)) return "daily-quota"
+  if (isPerMinuteQuotaText(text)) return "per-minute-quota"
   return text.match(LIMIT_REASON_PATTERN)?.[0]?.toLowerCase().replace(/[\s_]/g, "-")
 }
 
@@ -1255,6 +1273,13 @@ export type State = {
   notifyPolicy: NotifyPolicy
   origin: string
   slots: Slot[]
+  /**
+   * How many leading slots (by index, 1-based) this process registered as
+   * routable agent variants. When absent, every slot is routable. When set,
+   * routing and usability cap to slots with index <= this count while the full
+   * table remains in `slots` (so reload diffing sees the whole table).
+   */
+  routableSlotCount?: number
 }
 
 export function state(opts: { id?: string; dir?: string; modelsFile?: string; models?: unknown; notifyProviders?: unknown } = {}): State {
@@ -1335,9 +1360,12 @@ export function ensureSlots(s: State, onWarn: (m: string) => void) {
  * changes where the table came from, and the status line must say so.
  */
 const slotSignature = (origin: string, slots: Slot[]) =>
-  `${origin}\u0000${slots.map((slot) => `${slot.index}:${slot.model}:${slot.weight}:${slot.ceiling ?? ""}:${slot.bucket ?? ""}:${slotNotify(slot) ? "1" : "0"}:${slot.tpm ?? ""}:${slot.lastResort ? "r" : "n"}:${slot.standby ? "s" : "p"}:${slot.paidInput ?? ""}:${slot.paidOutput ?? ""}`).join("|")}`
+  `${origin}\\u0000${slots.map((slot) => `${slot.index}:${slot.model}:${slot.weight}:${slot.ceiling ?? ""}:${slot.bucket ?? ""}:${slotNotify(slot) ? "1" : "0"}:${slot.tpm ?? ""}:${slot.lastResort ? "r" : "n"}:${slot.standby ? "s" : "p"}:${slot.paidInput ?? ""}:${slot.paidOutput ?? ""}`).join("|")}`
 
-export type SlotReload = { changed: boolean; slots: Slot[]; origin: string }
+const slotKey = (slot: Slot) =>
+  `${slot.index}:${slot.model}:${slot.weight}:${slot.ceiling ?? ""}:${slot.bucket ?? ""}:${slotNotify(slot) ? "1" : "0"}:${slot.tpm ?? ""}:${slot.lastResort ? "r" : "n"}:${slot.standby ? "s" : "p"}:${slot.paidInput ?? ""}:${slot.paidOutput ?? ""}`
+
+export type SlotReload = { changed: boolean; slots: Slot[]; origin: string; changedSlots: Slot[] }
 
 /**
  * Re-resolve the chain and install the result when the slot table changed.
@@ -1354,16 +1382,18 @@ export type SlotReload = { changed: boolean; slots: Slot[]; origin: string }
 export function reloadSlots(s: State, onWarn: (m: string) => void): SlotReload {
   const { slots, problems, origin, policy } = resolveModels({ models: s.inlineModels, modelsFile: s.modelsFile, notifyProviders: s.notifyProviders })
   const effective = applyLearnedTpm(s, slots, onWarn)
+  const previous = new Map(s.slots.map((slot) => [slot.index, slotKey(slot)]))
+  const changedSlots = effective.filter((slot) => previous.get(slot.index) !== slotKey(slot))
   const changed = slotSignature(origin, effective) !== slotSignature(s.origin, s.slots)
   if (!changed) {
     s.notifyPolicy = policy
-    return { changed, slots: s.slots, origin: s.origin }
+    return { changed, slots: s.slots, origin: s.origin, changedSlots: [] }
   }
   s.slots = effective
   s.origin = origin
   s.notifyPolicy = policy
   for (const problem of problems) onWarn(problem)
-  return { changed, slots: effective, origin }
+  return { changed, slots: effective, origin, changedSlots }
 }
 
 /**
@@ -1564,7 +1594,7 @@ export function sweepStateDir(s: State): string[] {
 // call or a grandchild task legitimately outlives it, and the absolute ceiling
 // still bounds the claim. Without this the slot would be reclaimed mid-tool and
 // handed out a second time.
-const claimExpired = (claim: Claim, now: number) =>
+export const claimExpired = (claim: Claim, now: number) =>
   !claim.tr && (now - (claim.hb ?? claim.t) > CLAIM_TTL_MS || (!claim.g && now - claim.t > UNBOUND_CLAIM_MS))
 
 export function pruneOwn(s: State) {
@@ -1723,7 +1753,7 @@ export function readLimits(s: State): Map<string, Strike> {
     try {
       const strike = JSON.parse(readFileSync(path, "utf8")) as Strike
       if (typeof strike.until !== "number" || typeof strike.model !== "string") continue
-      if (strike.cause !== "quota" && strike.cause !== "overload" && strike.cause !== "other" && strike.cause !== "daily-quota") {
+      if (strike.cause !== "quota" && strike.cause !== "overload" && strike.cause !== "other" && strike.cause !== "daily-quota" && strike.cause !== "per-minute-quota") {
         strike.cause = strikeCause(strike.reason ?? "")
       }
       if (typeof strike.daily !== "boolean") {
@@ -1761,13 +1791,20 @@ export function readLimits(s: State): Map<string, Strike> {
  * refresh script only deletes a file after the model answers a retry probe, so
  * rebuilding here is how a lifted quarantine propagates back into routing.
  */
-const quarantineTtl = (s: State) => (s.survival ? QUARANTINE_SURVIVAL_TTL_MS : QUARANTINE_TTL_MS)
+export const quarantineTtlMs = (survival?: boolean) =>
+  survival ? QUARANTINE_SURVIVAL_TTL_MS : QUARANTINE_TTL_MS
+
+const quarantineTtl = (s: State) => quarantineTtlMs(s.survival)
+
+/** True while a quarantine record is still inside its TTL (not expired). */
+export function quarantineActive(rec: Pick<Quarantine, "at"> | { at?: number }, now: number, survival?: boolean): boolean {
+  return !(typeof rec.at === "number" && now - rec.at >= quarantineTtlMs(survival))
+}
 
 export function readQuarantine(s: State): Map<string, Quarantine> {
   const out = new Map<string, Quarantine>()
   if (!s.dirReady) return out
   const now = Date.now()
-  const ttl = quarantineTtl(s)
   let entries: string[]
   try {
     entries = readdirSync(s.dir)
@@ -1779,7 +1816,7 @@ export function readQuarantine(s: State): Map<string, Quarantine> {
     try {
       const rec = JSON.parse(readFileSync(join(s.dir, entry), "utf8")) as Quarantine
       if (!rec || typeof rec.model !== "string" || !rec.model.includes("/")) continue
-      if (typeof rec.at === "number" && now - rec.at >= ttl) {
+      if (!quarantineActive(rec, now, s.survival)) {
         try {
           unlinkSync(join(s.dir, entry))
         } catch {
@@ -1800,7 +1837,7 @@ export function readQuarantine(s: State): Map<string, Quarantine> {
 export function isQuarantined(s: State, model: string, now = Date.now()): boolean {
   const rec = s.quarantine?.get(model)
   if (!rec) return false
-  if (typeof rec.at === "number" && now - rec.at >= quarantineTtl(s)) {
+  if (!quarantineActive(rec, now, s.survival)) {
     s.quarantine?.delete(model)
     return false
   }
@@ -2054,12 +2091,20 @@ export function recordStrike(s: State, model: string, reason: string, stated?: n
   const daily = typeof rawText === "string"
     ? isDailyQuotaText(rawText)
     : (reason !== "daily-quota" && isDailyQuotaText(reason))
-  const effectiveCause = (!daily && cause === "daily-quota" && typeof rawText !== "string") ? "quota" : cause
+  const perMinute = !daily && (typeof rawText === "string"
+    ? isPerMinuteQuotaText(rawText)
+    : (cause === "per-minute-quota" || isPerMinuteQuotaReason(reason)))
+  const effectiveCause = daily
+    ? "daily-quota"
+    : (!perMinute && cause === "daily-quota" && typeof rawText !== "string")
+      ? "quota"
+      : (perMinute ? "per-minute-quota" : cause)
   const now = Date.now()
   // A shared bucket only expands confirmed account-wide quota/auth failures.
   // Timeouts, hangs, model-specific and unconfirmed errors stay on the struck
   // slot so a single slow/empty line never benches healthy provider siblings.
-  const bucketWide = isBucketWideReason(reason, daily ? "daily-quota" : effectiveCause)
+  // Per-minute/TPM limits are never bucket-wide.
+  const bucketWide = !perMinute && isBucketWideReason(reason, daily ? "daily-quota" : effectiveCause)
   const slotsForModel = s.slots.filter((candidate) => candidate.model === model)
   const buckets = [...new Set(slotsForModel.map((slot) => slotBucket(slot)))]
   const targets = !bucketWide
@@ -2078,7 +2123,7 @@ export function recordStrike(s: State, model: string, reason: string, stated?: n
     .filter((candidate): candidate is Strike => Boolean(candidate))
     .reduce<Strike | undefined>((worst, candidate) => (!worst || candidate.strikes > worst.strikes ? candidate : worst), undefined)
   const strikes = prior && now - prior.last < STRIKE_DECAY_MS ? prior.strikes + 1 : 1
-  const quota = cause === "quota" || isQuotaReason(reason)
+  const quota = effectiveCause === "quota" || effectiveCause === "daily-quota" || (isQuotaReason(reason) && effectiveCause !== "overload")
   const emptyAnswer = reason === "empty response"
   const base = quota ? QUOTA_COOLDOWN_BASE_MS : emptyAnswer ? EMPTY_RESPONSE_COOLDOWN_BASE_MS : COOLDOWN_BASE_MS
   const cap = quota ? QUOTA_COOLDOWN_MAX_MS : emptyAnswer ? EMPTY_RESPONSE_COOLDOWN_MAX_MS : COOLDOWN_MAX_MS
@@ -2092,7 +2137,14 @@ export function recordStrike(s: State, model: string, reason: string, stated?: n
   // Honour a provider-stated window, but never below the short rate-limit floor:
   // a provider that says "retry in 1s" (or sends no reset) must not let the same
   // slot be re-picked immediately and rate-limited again mid-work.
-  const cooldown = quota && !daily ? Math.max(statedOk ? stated : backoff, RATE_LIMIT_MIN_COOLDOWN_MS) : (statedOk ? stated : backoff)
+  // Per-minute/TPM quota is a short rolling window: honour an explicit stated
+  // retry (e.g. "retry in 14.05s") with a floor of RATE_LIMIT_MIN_COOLDOWN_MS,
+  // but do not use the 900s quota base when no window is stated.
+  const cooldown = perMinute
+    ? Math.max(statedOk ? stated : RATE_LIMIT_MIN_COOLDOWN_MS, RATE_LIMIT_MIN_COOLDOWN_MS)
+    : quota && !daily
+      ? Math.max(statedOk ? stated : backoff, RATE_LIMIT_MIN_COOLDOWN_MS)
+      : (statedOk ? stated : backoff)
 
   // A daily quota reopens on a calendar boundary (UTC midnight or a stated UTC clock
   // time), not on a guessed backoff. When the provider states a relative reset
@@ -2106,7 +2158,7 @@ export function recordStrike(s: State, model: string, reason: string, stated?: n
   const until = typeof exactUntil === "number" && Number.isFinite(exactUntil) && exactUntil > now ? exactUntil : computedUntil
   let strike: Strike | undefined
   for (const target of targets) {
-    const record: Strike = { model: target, until, strikes, reason, last: now, cause: daily ? "daily-quota" : effectiveCause, ...(daily ? { daily: true } : {}) }
+    const record: Strike = { model: target, until, strikes, reason, last: now, cause: daily ? "daily-quota" : (perMinute ? "per-minute-quota" : effectiveCause), ...(daily ? { daily: true } : {}) }
     s.cooling.set(target, record)
     s.strikes.set(target, record)
     s.verifiedAt.delete(target)
@@ -2300,7 +2352,7 @@ export function snapshot(s: State): Snapshot {
   return { counts, cooling, siblings, own: s.own, dirReady: s.dirReady }
 }
 
-const loadOf = (counts: Map<number, number>, slot: number) => counts.get(slot) ?? 0
+const loadOf = (counts: ReadonlyMap<number, number>, slot: number) => counts.get(slot) ?? 0
 
 // True while the slot still has room under its hard cap (slotCeiling), which is
 // its weight when no explicit ceiling is configured. A cooling slot is never
@@ -2347,6 +2399,73 @@ const pickByPass = (
  */
 export type PoolPass = number | "overflow" | "none"
 
+export type StandbyAdmissionInput = {
+  /** All normal (non-lastResort) slots in declaration order. */
+  normalSlots: readonly Slot[]
+  /** Number of primary (non-standby) slots currently usable/routable. */
+  usablePrimaryCount: number
+  /** Standby slots currently usable/routable, in declaration order. */
+  standbyUsable: readonly Slot[]
+  /** Per-slot active claim counts (slot index -> count). */
+  counts: ReadonlyMap<number, number>
+  /** Cooling strikes by model; only `until` is consulted. */
+  cooling: ReadonlyMap<string, Pick<Strike, "until">>
+  /** Quarantined model names, or a predicate. Routing passes a predicate so stateful TTL pruning in `isQuarantined` is preserved. */
+  quarantined: ReadonlySet<string> | ((model: string) => boolean)
+  now?: number
+}
+
+const isQuarantinedModel = (quarantined: StandbyAdmissionInput["quarantined"], model: string) =>
+  typeof quarantined === "function" ? quarantined(model) : quarantined.has(model)
+
+/**
+ * True when a primary slot consumes standby trigger budget: quarantined, at/over
+ * its ceiling (unmet demand / overflow), or on a long cooldown (remaining >=
+ * LONG_COOLDOWN_MS). Pure; no FS/module state.
+ */
+export function standbyTriggerBlocked(
+  slot: Slot,
+  counts: ReadonlyMap<number, number>,
+  cooling: ReadonlyMap<string, Pick<Strike, "until">>,
+  quarantined: ReadonlySet<string> | ((model: string) => boolean),
+  now = Date.now(),
+): boolean {
+  if (isQuarantinedModel(quarantined, slot.model)) return true
+  // An available primary that is already at its ceiling has unmet demand:
+  // spare standby capacity is exactly what should absorb the overflow.
+  if (loadOf(counts, slot.index) >= (slot.ceiling ?? slot.weight)) return true
+  const strike = cooling.get(slot.model)
+  return !!strike && strike.until - now >= LONG_COOLDOWN_MS
+}
+
+/**
+ * Standby slots admitted by the trigger budget, in declaration order. This is
+ * the single source of truth for standby arming/eligibility under the trigger
+ * condition (used by `routingSlots` and read-only views).
+ *
+ * Budget rules (unchanged): when no primary is usable, all usable standbys are
+ * admitted (collapse cover). Otherwise each trigger-blocked primary contributes
+ * `ceiling ?? weight` budget, and usable standbys are admitted while budget > 0,
+ * each consuming `ceiling ?? weight`.
+ */
+export function admittedStandbySlots(input: StandbyAdmissionInput): Slot[] {
+  const now = input.now ?? Date.now()
+  let standbyBudget =
+    input.usablePrimaryCount === 0
+      ? Number.POSITIVE_INFINITY
+      : input.normalSlots
+          .filter((slot) => !slot.standby)
+          .filter((slot) => standbyTriggerBlocked(slot, input.counts, input.cooling, input.quarantined, now))
+          .reduce((sum, slot) => sum + (slot.ceiling ?? slot.weight), 0)
+  const allowedStandbys: Slot[] = []
+  for (const slot of input.standbyUsable) {
+    if (standbyBudget <= 0) break
+    allowedStandbys.push(slot)
+    standbyBudget -= slot.ceiling ?? slot.weight
+  }
+  return allowedStandbys
+}
+
 /**
  * The slots routing may use right now, in one ordered list, plus the paid
  * `lastResort` tier that is touched only when that list is empty.
@@ -2360,33 +2479,22 @@ export type PoolPass = number | "overflow" | "none"
  */
 export function routingSlots(s: State, snap: Snapshot, now = Date.now()): { usable: Slot[]; fallback: Slot[] } {
   const slots = s.slots.length > 0 ? s.slots : FALLBACK_SLOTS
-  const normal = slots.filter((slot) => !slot.lastResort)
-  const reserve = slots.filter((slot) => slot.lastResort)
+  const routable =
+    s.routableSlotCount != null ? slots.filter((slot) => slot.index <= s.routableSlotCount!) : slots
+  const normal = routable.filter((slot) => !slot.lastResort)
+  const reserve = routable.filter((slot) => slot.lastResort)
   const available = normal.filter((slot) => isAvailable(s, slot.model, snap.cooling))
   const usablePrimaries = available.filter((slot) => !slot.standby)
   const standbyUsable = available.filter((slot) => slot.standby)
-  const triggerBlocked = (slot: Slot) =>
-    isQuarantined(s, slot.model, now) ||
-    // An available primary that is already at its ceiling has unmet demand:
-    // spare standby capacity is exactly what should absorb the overflow.
-    loadOf(snap.counts, slot.index) >= (slot.ceiling ?? slot.weight) ||
-    (() => {
-      const strike = snap.cooling.get(slot.model)
-      return !!strike && strike.until - now >= LONG_COOLDOWN_MS
-    })()
-  let standbyBudget =
-    usablePrimaries.length === 0
-      ? Number.POSITIVE_INFINITY
-      : normal
-          .filter((slot) => !slot.standby)
-          .filter(triggerBlocked)
-          .reduce((sum, slot) => sum + (slot.ceiling ?? slot.weight), 0)
-  const allowedStandbys: Slot[] = []
-  for (const slot of standbyUsable) {
-    if (standbyBudget <= 0) break
-    allowedStandbys.push(slot)
-    standbyBudget -= slot.ceiling ?? slot.weight
-  }
+  const allowedStandbys = admittedStandbySlots({
+    normalSlots: normal,
+    usablePrimaryCount: usablePrimaries.length,
+    standbyUsable,
+    counts: snap.counts,
+    cooling: snap.cooling,
+    quarantined: (model) => isQuarantined(s, model, now),
+    now,
+  })
   const usable = [...usablePrimaries, ...allowedStandbys]
   const fallback = usable.length === 0 ? reserve.filter((slot) => isAvailable(s, slot.model, snap.cooling)) : []
   return { usable, fallback }

@@ -130,6 +130,7 @@ const inertHooks: Hooks = {
   config: async () => {},
   event: async () => {},
   dispose: async () => {},
+  "chat.message": async () => {},
 }
 
 // Test/diagnostics handle for the factory-internal pool tools; never registered
@@ -273,6 +274,7 @@ const LaCode = (async (input: PluginInput, options?: PluginOptions) => {
     "tool.execute.before": pool["tool.execute.before"],
     "experimental.chat.messages.transform": pool["experimental.chat.messages.transform"],
     "chat.params": pool["chat.params"],
+    "chat.message": pool["chat.message"],
     "tool.execute.after": pool["tool.execute.after"],
     tool: { ...(timeline.tool ?? {}) },
     "permission.ask": modes["permission.ask"],

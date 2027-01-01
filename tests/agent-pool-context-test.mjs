@@ -2,11 +2,18 @@
 // hook-level routing, mirroring the pickSlot checks in pool-context-test.mjs.
 // No framework and no network: the hook is called with a stub client and a
 // scratch claim dir, the same shape as pool-timer-test.mjs.
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { estimateContextTokens, CONTEXT_HEADROOM_TOKENS, agentPoolHooks } from "../src/plugins/agent-pool.ts"
+import {
+  estimateContextTokens,
+  CONTEXT_HEADROOM_TOKENS,
+  agentPoolHooks,
+  formatRefreshStatusLine,
+  readRefreshStatus,
+  refreshToastForStatus,
+} from "../src/plugins/agent-pool.ts"
 import { shippedConfig } from "./fixtures/config.mjs"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -343,4 +350,377 @@ console.log("hook input-too-long -> aborted, claim released, cooled ~10m (reason
   rmSync(dir, { recursive: true, force: true })
 }
 
+// session.error with nested data.responseBody carrying a per-minute quota:
+// only the claimed model in a shared b: bucket gets struck (not the bucket
+// sibling), cause is "per-minute-quota" (not daily), and the cooldown honours
+// the per-minute floor (~120s) rather than the 900s quota base or the stated
+// 14.05s.
+{
+  const { readFileSync, readdirSync, existsSync } = await import("node:fs")
+  const dir = mkdtempSync(join(tmpdir(), "agent-pool-per-minute-"))
+  const logs = []
+  const aborted = []
+  const client = {
+    app: { log: async ({ body }) => logs.push(`${body.level} ${body.message}`) },
+    session: {
+      abort: async ({ path }) => {
+        aborted.push(path.id)
+        return { data: true, response: { ok: true }, error: undefined, request: undefined }
+      },
+    },
+  }
+  const hooks = await agentPoolHooks(
+    { client, serverUrl: undefined, directory: HERE },
+    {
+      id: "agent-pool-per-minute",
+      dir,
+      reapMs: 60000,
+      probeMs: 0,
+      watchMs: 0,
+      expiryMs: 0,
+      models: {
+        slots: [
+          { model: "unit/quota-a", weight: 2, bucket: "b:shared" },
+          { model: "unit/quota-b", weight: 2, bucket: "b:shared" },
+        ],
+      },
+    },
+  )
+  const cfg = shippedConfig()
+  cfg.provider.unit = { whitelist: [] }
+  await hooks.config(cfg)
+
+  const out = { args: { subagent_type: "explore", prompt: "read something" } }
+  await hooks["tool.execute.before"]({ tool: "task", sessionID: "parent-per-minute", callID: "per-minute-1" }, out)
+  const variant = out.args.subagent_type
+  assert(/^explore-\d$/.test(variant), `spawn must route to a variant, got ${variant}`)
+
+  await hooks.event({ event: { type: "session.created", properties: { info: { id: "child-per-minute", parentID: "parent-per-minute" } } } })
+  await hooks.event({
+    event: {
+      type: "session.error",
+      properties: {
+        sessionID: "child-per-minute",
+        error: {
+          data: {
+            responseBody: "Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_input_token_count, limit: 250000, model: gemini-3.1-flash-lite ... Generate content input tokens per minute limit exceeded on Free Tier ... Please retry in 14.05s.",
+          },
+        },
+      },
+    },
+  })
+
+  assert(aborted.includes("child-per-minute"), `per-minute quota must attempt abort, got ${JSON.stringify(aborted)}; logs: ${logs.join(" | ")}`)
+
+  const claimFile = join(dir, "claims.agent-pool-per-minute.json")
+  const claims = existsSync(claimFile) ? readFileSync(claimFile, "utf8") : "{}"
+  assert(claims === "{}", `per-minute quota claim must be released, got ${claims}`)
+
+  const limits = readdirSync(dir).filter((f) => f.startsWith("limit."))
+  const struck = limits.map((f) => JSON.parse(readFileSync(join(dir, f), "utf8")))
+  const struckA = struck.find((r) => r.model === "unit/quota-a")
+  const struckB = struck.find((r) => r.model === "unit/quota-b")
+  assert(struckA, `claimed model unit/quota-a must be struck, got ${JSON.stringify(struck)}`)
+  assert(!struckB, `bucket sibling unit/quota-b must NOT be struck, got ${JSON.stringify(struck)}`)
+  assert(struckA.cause === "per-minute-quota", `cause must be per-minute-quota, got ${JSON.stringify(struckA.cause)}`)
+  assert(struckA.cause !== "daily-quota", `cause must not be daily-quota`)
+  const untilMs = struckA.until - Date.now()
+  assert(untilMs > 100000 && untilMs < 140000, `per-minute cooldown must be ~120s (floor), got ${Math.round(untilMs / 1000)}s (${JSON.stringify(struckA)})`)
+
+  console.log("hook session.error nested responseBody per-minute quota -> only claimed model struck, cause per-minute-quota, ~120s cooldown")
+
+  await hooks.dispose?.()
+  rmSync(dir, { recursive: true, force: true })
+}
+
+// Binding-drift regression: claim on model A (bucket b:a), message.updated reports
+// actual model B (bucket b:b), then limit error strikes B and leaves A untouched,
+// and warning log includes binding drift with both models.
+{
+  const { readFileSync, readdirSync, existsSync } = await import("node:fs")
+  const dir = mkdtempSync(join(tmpdir(), "agent-pool-binding-drift-"))
+  const logs = []
+  const aborted = []
+  const client = {
+    app: { log: async ({ body }) => logs.push(`${body.level} ${body.message}`) },
+    session: {
+      abort: async ({ path }) => {
+        aborted.push(path.id)
+        return { data: true, response: { ok: true }, error: undefined, request: undefined }
+      },
+    },
+  }
+  const hooks = await agentPoolHooks(
+    { client, serverUrl: undefined, directory: HERE },
+    {
+      id: "agent-pool-binding-drift-test",
+      dir,
+      reapMs: 60000,
+      probeMs: 0,
+      watchMs: 0,
+      expiryMs: 0,
+      models: {
+        slots: [
+          { model: "unit/drift-a", weight: 2, bucket: "b:a" },
+          { model: "unit/drift-b", weight: 2, bucket: "b:b" },
+        ],
+      },
+    },
+  )
+  const cfg = shippedConfig()
+  cfg.provider.unit = { whitelist: [] }
+  await hooks.config(cfg)
+
+  const out = { args: { subagent_type: "explore", prompt: "read something" } }
+  await hooks["tool.execute.before"]({ tool: "task", sessionID: "parent-drift", callID: "drift-1" }, out)
+  const variant = out.args.subagent_type
+  assert(/^explore-\d$/.test(variant), `spawn must route to a variant, got ${variant}`)
+
+  await hooks.event({ event: { type: "session.created", properties: { info: { id: "child-drift", parentID: "parent-drift" } } } })
+  // Emit message.updated reporting actual model B (unit/drift-b)
+  await hooks.event({
+    event: {
+      type: "message.updated",
+      properties: {
+        info: {
+          sessionID: "child-drift",
+          role: "assistant",
+          providerID: "unit",
+          modelID: "drift-b",
+        },
+      },
+    },
+  })
+
+  // Trigger limit error
+  await hooks.event({
+    event: {
+      type: "session.error",
+      properties: {
+        sessionID: "child-drift",
+        error: {
+          data: {
+            message: "Rate limit exceeded: 429 Too Many Requests",
+          },
+        },
+      },
+    },
+  })
+
+  assert(aborted.includes("child-drift"), `binding drift limit must attempt abort, got ${JSON.stringify(aborted)}; logs: ${logs.join(" | ")}`)
+
+  const limits = readdirSync(dir).filter((f) => f.startsWith("limit."))
+  const struck = limits.map((f) => JSON.parse(readFileSync(join(dir, f), "utf8")))
+  const struckA = struck.find((r) => r.model === "unit/drift-a")
+  const struckB = struck.find((r) => r.model === "unit/drift-b")
+  assert(!struckA, `model A (unit/drift-a) must be untouched, got struck: ${JSON.stringify(struckA)}`)
+  assert(struckB, `model B (unit/drift-b) must be struck due to binding drift, got ${JSON.stringify(struck)}`)
+
+  const driftLog = logs.find((l) => l.includes("binding drift"))
+  assert(driftLog, `must log warning containing "binding drift", logs: ${logs.join(" | ")}`)
+  assert(driftLog.includes("unit/drift-a") && driftLog.includes("unit/drift-b"), `binding drift log must mention both A and B, got: ${driftLog}`)
+
+  console.log("hook binding-drift regression -> warning logged, claim updated, model B struck and model A untouched")
+
+  await hooks.dispose?.()
+  rmSync(dir, { recursive: true, force: true })
+}
+
 console.log("\nALL CHECKS PASSED")
+
+// Refresh status: helper behavior + plugin poll/toast (no desktop notifications).
+{
+  const cfgDir = mkdtempSync(join(tmpdir(), "agent-pool-refresh-status-"))
+  const statusPath = join(cfgDir, "refresh.status.json")
+
+  assert(readRefreshStatus(cfgDir) === undefined, "missing refresh.status.json must be ignored")
+
+  writeFileSync(statusPath, "{not json", "utf8")
+  assert(readRefreshStatus(cfgDir) === undefined, "invalid refresh.status.json must be ignored")
+
+  writeFileSync(statusPath, JSON.stringify({ phase: "bogus", at: "2026-01-01T00:00:00Z" }), "utf8")
+  assert(readRefreshStatus(cfgDir) === undefined, "unknown phase must be ignored")
+
+  const started = { phase: "started", at: "2026-01-01T00:00:00Z", pid: 123, summary: "starting" }
+  writeFileSync(statusPath, JSON.stringify(started), "utf8")
+  const readStarted = readRefreshStatus(cfgDir)
+  assert(readStarted?.phase === "started", "started status must be read")
+  const startedToast = refreshToastForStatus(readStarted)
+  assert(startedToast?.title === "LaCode: pool refresh started", `started title wrong: ${startedToast?.title}`)
+  assert(
+    startedToast?.message === "A background process is refreshing the model pool; it may finish within ~10 minutes.",
+    `started body wrong: ${startedToast?.message}`,
+  )
+  assert(startedToast?.variant === "info", `started variant wrong: ${startedToast?.variant}`)
+
+  const done = { phase: "done", at: "2026-01-01T00:10:00Z", summary: "Pool refreshed (8 slots)." }
+  const doneToast = refreshToastForStatus(done)
+  assert(doneToast?.title === "LaCode: pool refreshed", `done title wrong: ${doneToast?.title}`)
+  assert(doneToast?.message === "Pool refreshed (8 slots).", `done body wrong: ${doneToast?.message}`)
+  assert(doneToast?.variant === "success", `done variant wrong: ${doneToast?.variant}`)
+
+  const failed = { phase: "failed", at: "2026-01-01T00:10:00Z", summary: "refresh failed: scorer failed (boom). The previous pool is kept." }
+  const failedToast = refreshToastForStatus(failed)
+  assert(failedToast?.title === "LaCode: pool refresh failed", `failed title wrong: ${failedToast?.title}`)
+  assert((failedToast?.message || "").includes("previous pool is kept"), `failed body wrong: ${failedToast?.message}`)
+  assert(failedToast?.variant === "error", `failed variant wrong: ${failedToast?.variant}`)
+
+  const unchanged = { phase: "unchanged", at: "2026-01-01T00:10:00Z", summary: "same" }
+  assert(refreshToastForStatus(unchanged) === undefined, "unchanged must suppress toast")
+
+  const line = formatRefreshStatusLine(done, Date.parse("2026-01-01T00:11:00Z"))
+  assert(line?.includes("refresh status: done"), `status line missing phase: ${line}`)
+  assert(line?.includes("Pool refreshed (8 slots)."), `status line missing summary: ${line}`)
+
+  // Hook-level poll: sees new status, toasts started, suppresses unchanged, dedupes same at.
+  const dir = mkdtempSync(join(tmpdir(), "agent-pool-refresh-hooks-"))
+  const toasts = []
+  const logs = []
+  const client = {
+    app: { log: async ({ body }) => logs.push(body) },
+    tui: {
+      showToast: async (args) => {
+        toasts.push(args)
+        return { data: true }
+      },
+    },
+  }
+  const hooks = await agentPoolHooks(
+    { client, serverUrl: undefined, directory: HERE },
+    {
+      id: "agent-pool-refresh-toast-test",
+      dir,
+      configDir: cfgDir,
+      reapMs: 60000,
+      probeMs: 0,
+      watchMs: 0,
+      expiryMs: 0,
+      refreshStatusMs: 20,
+      models: { slots: [{ model: "unit/a", weight: 1 }] },
+    },
+  )
+  await hooks.config(shippedConfig())
+
+  // initial poll should record existing "started" status but not toast it (startup baseline)
+  await new Promise((r) => setTimeout(r, 40))
+  assert(toasts.length === 0, `startup should not toast existing status, got ${JSON.stringify(toasts)}`)
+
+  // same at/phase again -> no toast
+  writeFileSync(statusPath, JSON.stringify(started), "utf8")
+  await new Promise((r) => setTimeout(r, 60))
+  assert(toasts.length === 0, `same at/phase must not re-toast, got ${JSON.stringify(toasts)}`)
+
+  // new started status -> toast with exact copy
+  writeFileSync(statusPath, JSON.stringify({ phase: "started", at: "2026-01-01T01:00:00Z", summary: "starting" }), "utf8")
+  await new Promise((r) => setTimeout(r, 80))
+  assert(toasts.length === 1, `expected one started toast, got ${JSON.stringify(toasts)}`)
+  assert(toasts[0].body.title === "LaCode: pool refresh started", `bad title: ${toasts[0].body.title}`)
+  assert(toasts[0].body.message === "A background process is refreshing the model pool; it may finish within ~10 minutes.", `bad body: ${toasts[0].body.message}`)
+
+  // unchanged -> no toast, but status recorded
+  writeFileSync(statusPath, JSON.stringify({ phase: "unchanged", at: "2026-01-01T01:10:00Z", summary: "same" }), "utf8")
+  await new Promise((r) => setTimeout(r, 80))
+  assert(toasts.length === 1, `unchanged must suppress toast, got ${JSON.stringify(toasts)}`)
+
+  // done -> toast
+  writeFileSync(statusPath, JSON.stringify({ phase: "done", at: "2026-01-01T01:20:00Z", summary: "Pool refreshed (8 slots)." }), "utf8")
+  await new Promise((r) => setTimeout(r, 80))
+  assert(toasts.length === 2, `expected done toast, got ${JSON.stringify(toasts)}`)
+  assert(toasts[1].body.title === "LaCode: pool refreshed", `bad done title: ${toasts[1].body.title}`)
+
+  // failed -> toast
+  writeFileSync(statusPath, JSON.stringify({ phase: "failed", at: "2026-01-01T01:30:00Z", summary: "refresh failed: boom. The previous pool is kept." }), "utf8")
+  await new Promise((r) => setTimeout(r, 80))
+  assert(toasts.length === 3, `expected failed toast, got ${JSON.stringify(toasts)}`)
+  assert(toasts[2].body.variant === "error", `failed toast must be error variant: ${JSON.stringify(toasts[2])}`)
+
+  const statusOut = await hooks.tool.pool_status.execute({}, {})
+  assert(statusOut.output.includes("refresh status: failed"), `pool_status missing refresh status line: ${statusOut.output}`)
+
+  await hooks.dispose?.()
+
+  // Missing TUI must not throw; should log error.
+  const noTuiLogs = []
+  const noTuiClient = { app: { log: async ({ body }) => noTuiLogs.push(body) } }
+  const hooksNoTui = await agentPoolHooks(
+    { client: noTuiClient, serverUrl: undefined, directory: HERE },
+    {
+      id: "agent-pool-refresh-notui",
+      dir: mkdtempSync(join(tmpdir(), "agent-pool-refresh-notui-")),
+      configDir: cfgDir,
+      reapMs: 60000,
+      probeMs: 0,
+      watchMs: 0,
+      expiryMs: 0,
+      refreshStatusMs: 20,
+      models: { slots: [{ model: "unit/a", weight: 1 }] },
+    },
+  )
+  writeFileSync(statusPath, JSON.stringify({ phase: "started", at: "2026-01-01T02:00:00Z", summary: "starting" }), "utf8")
+  await new Promise((r) => setTimeout(r, 80))
+  assert(noTuiLogs.some((l) => l.level === "error" && String(l.message).includes("refresh status toast unavailable")), `missing TUI must log error: ${JSON.stringify(noTuiLogs)}`)
+  await hooksNoTui.dispose?.()
+
+  rmSync(cfgDir, { recursive: true, force: true })
+  rmSync(dir, { recursive: true, force: true })
+  console.log("refresh status helpers/poll/toast ok")
+}
+
+
+// E7: chat.message hot-reload of slot model.
+{
+  const dir = mkdtempSync(join(tmpdir(), "agent-pool-chatmsg-"))
+  const logs = []
+  const client = {
+    app: { log: async ({ body }) => logs.push(`${body.level} ${body.message}`) },
+    session: { abort: async () => ({}) },
+  }
+  const hooks = await agentPoolHooks(
+    { client, serverUrl: undefined, directory: HERE },
+    {
+      id: "agent-pool-chatmsg-test",
+      dir,
+      reapMs: 60000,
+      probeMs: 0,
+      watchMs: 0,
+      expiryMs: 0,
+      models: { slots: [{ model: "openrouter/nvidia/example:free", weight: 2 }] },
+    },
+  )
+  const cfg = shippedConfig()
+  cfg.provider.openrouter = { whitelist: [] }
+  await hooks.config(cfg)
+
+  const input = { sessionID: "s1", agent: "explore-1", model: { providerID: "old", modelID: "old-model" } }
+  const output = { message: { model: { providerID: "old", modelID: "old-model" } }, parts: [] }
+  await hooks["chat.message"](input, output)
+  assert(input.model.providerID === "openrouter", `input provider wrong: ${input.model.providerID}`)
+  assert(input.model.modelID === "nvidia/example:free", `input modelID wrong: ${input.model.modelID}`)
+  assert(output.message.model.providerID === "openrouter", `output provider wrong: ${output.message.model.providerID}`)
+  assert(output.message.model.modelID === "nvidia/example:free", `output modelID wrong: ${output.message.model.modelID}`)
+  console.log("chat.message variant hot-reload ok")
+
+  // bare agent untouched
+  const input2 = { sessionID: "s2", agent: "explore", model: { providerID: "old", modelID: "old-model" } }
+  const output2 = { message: { model: { providerID: "old", modelID: "old-model" } }, parts: [] }
+  await hooks["chat.message"](input2, output2)
+  assert(input2.model.providerID === "old", "bare agent input must be untouched")
+  assert(output2.message.model.providerID === "old", "bare agent output must be untouched")
+  console.log("chat.message bare agent untouched ok")
+
+  // malformed/absent model doesn't throw
+  const input3 = { sessionID: "s3", agent: "explore-1" }
+  const output3 = { message: {}, parts: [] }
+  await hooks["chat.message"](input3, output3)
+  console.log("chat.message malformed ok")
+
+  // missing output.message
+  const input4 = { sessionID: "s4", agent: "explore-1", model: { providerID: "old", modelID: "old-model" } }
+  const output4 = { parts: [] }
+  await hooks["chat.message"](input4, output4)
+  assert(input4.model.providerID === "openrouter", "missing output input must still update")
+  console.log("chat.message missing output ok")
+
+  await hooks.dispose?.()
+  rmSync(dir, { recursive: true, force: true })
+}

@@ -18,10 +18,10 @@
 // This file ships as source and must run with plain `node` (ESM, no TS).
 
 import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
 import { createRequire } from "node:module"
 import { homedir, tmpdir, userInfo } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { c, createSpinner, isTTY, symbols } from "./cli-display.mjs"
 import { fetchProviderStatus, statusDeprioritizedProviders } from "./provider-status.mjs"
@@ -38,6 +38,7 @@ import {
 } from "./pool-selection.mjs"
 
 const HOME = homedir()
+const PACKAGE_ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 
 /**
  * Models with a recent observed hard failure in the agent-pool failure log.
@@ -84,6 +85,88 @@ export const MAX_RETRY_DELAY_S = 24 * 60 * 60
 
 const REFRESH_LOCK_DIR = join(HOME, ".config", "lacode", "refresh.lock")
 const REFRESH_LOCK_STALE_MS = 60 * 60 * 1000
+
+const REFRESH_STATUS_FILE = (home = HOME) => join(home, ".config", "lacode", "refresh.status.json")
+
+// Mirrors src/lib/desktop-notify.ts helper resolution/argv (minimal, standalone).
+// Kept in refresh-pool.mjs so this script runs with plain node (no TS import).
+function notifyHelperArgv(helper, title, message, urgency = "normal", icon = "utilities-terminal", sound = "none") {
+  const name = basename(helper)
+  return name === "lacode" || name === "lacode.js"
+    ? ["notify", title, message, urgency, icon, sound]
+    : [title, message, urgency, icon, sound]
+}
+
+function findNotifyHelper() {
+  const home = process.env.HOME ?? HOME
+  const candidates = [
+    process.env.OC_NOTIFY_HELPER,
+    join(home, "bin", "lacode"),
+    join(PACKAGE_ROOT, "dist", "lacode.js"),
+    join(PACKAGE_ROOT, "bin", "lacode"),
+    join(home, "bin", "oc-notify"),
+    join(PACKAGE_ROOT, "bin", "oc-notify"),
+  ].filter((candidate) => typeof candidate === "string" && candidate.length > 0)
+  for (const candidate of candidates) {
+    try {
+      if (existsSync(candidate)) return candidate
+    } catch {}
+  }
+  return undefined
+}
+
+function notifyDesktop(title, message) {
+  try {
+    const helper = findNotifyHelper()
+    if (!helper) return false
+    const argv = notifyHelperArgv(helper, title, message)
+    // Fire-and-forget: match desktop-notify.ts (spawn helper directly, detached, unref'd).
+    const child = spawn(helper, argv, { stdio: "ignore", detached: true, env: process.env })
+    child.unref()
+    return true
+  } catch {
+    return false
+  }
+}
+
+function readStatusSummary(poolPath) {
+  try {
+    const current = poolSlotCount(readTextFile(poolPath))
+    return { currentSlots: current }
+  } catch {
+    return {}
+  }
+}
+
+function refreshTerminalBody(reason, context = {}) {
+  const detail = String(reason || "unknown reason")
+  const summary = context?.summary ? ` ${context.summary}` : ""
+  if (context?.kind === "scorer") {
+    return `refresh refused (fail closed): scorer failed (${detail}). The previous pool is kept; a recheck is scheduled.${summary}`
+  }
+  return `refresh refused (fail closed): ${detail}. The previous pool is kept; a recheck is scheduled.${summary}`
+}
+
+export function writeRefreshStatus(phase, summary, home = HOME) {
+  const statusPath = REFRESH_STATUS_FILE(home)
+  const payload = {
+    phase,
+    at: new Date().toISOString(),
+    pid: process.pid,
+    ...(summary ? { summary } : {}),
+  }
+  try {
+    atomicWriteSimple(statusPath, `${JSON.stringify(payload, null, 2)}\n`)
+  } catch {
+    // Status reporting must never affect refresh.
+  }
+}
+
+export function emitRefreshEvent(phase, { title, body, summary, notify = true, home = HOME } = {}) {
+  writeRefreshStatus(phase, summary ?? body ?? "", home)
+  if (!notify) return
+  notifyDesktop(title, body)
+}
 
 /**
  * One refresh at a time. The 12-hourly service and a transient retry timer can
@@ -1073,6 +1156,11 @@ async function main() {
       return
     }
     process.once("exit", releaseRefreshLock)
+    emitRefreshEvent("started", {
+      title: "LaCode: pool refresh started",
+      body: "A background process is refreshing the model pool; it may finish within ~10 minutes.",
+      summary: "A background process is refreshing the model pool; it may finish within ~10 minutes.",
+    })
   }
 
   phaseHeading("Refreshing pool")
@@ -1190,15 +1278,27 @@ async function main() {
         if (isTTY) console.error(c.green(symbols.ok + " full model scan complete"))
       }
     } catch (error) {
-      console.error(c.red(`scorer failed; pool.txt not written: ${String(error?.message ?? error)}`))
+      const reason = String(error?.message ?? error)
+      console.error(c.red(`scorer failed; pool.txt not written: ${reason}`))
+      let retryNote = ""
       if (!printOnly && !noRetry) {
         const delay = retryInterval + (retryJitter > 0 ? Math.floor(Math.random() * (retryJitter + 1)) : 0)
         const scheduled = scheduleRetrySoon(delay)
+        retryNote = scheduled.scheduled
+          ? ` scheduled degraded recheck in ${scheduled.seconds}s`
+          : ` degraded recheck not scheduled: ${scheduled.reason}`
         console.log(
           scheduled.scheduled
             ? c.yellow(`scheduled degraded recheck in ${scheduled.seconds}s`)
             : c.red(`degraded recheck not scheduled: ${scheduled.reason}`),
         )
+      }
+      if (!printOnly) {
+        emitRefreshEvent("failed", {
+          title: "LaCode: pool refresh failed",
+          body: refreshTerminalBody(reason, { kind: "scorer" }),
+          summary: `scorer failed: ${reason}.${retryNote}`.trim(),
+        })
       }
       process.exitCode = 1
       return
@@ -1221,15 +1321,27 @@ async function main() {
   try {
     built = buildPool({ scores, currentPoolText, now: new Date(), excludedModels: observedExclusions(), enforceDiversity: true })
   } catch (error) {
-    console.error(c.red(`refresh refused (fail closed): ${String(error?.message ?? error)}`))
+    const reason = String(error?.message ?? error)
+    console.error(c.red(`refresh refused (fail closed): ${reason}`))
+    let retryNote = ""
     if (!printOnly && !noRetry) {
       const delay = retryInterval + (retryJitter > 0 ? Math.floor(Math.random() * (retryJitter + 1)) : 0)
       const scheduled = scheduleRetrySoon(delay)
-        console.log(
-          scheduled.scheduled
-            ? c.yellow(`scheduled degraded recheck in ${scheduled.seconds}s`)
-            : c.red(`degraded recheck not scheduled: ${scheduled.reason}`),
-        )
+      retryNote = scheduled.scheduled
+        ? ` scheduled degraded recheck in ${scheduled.seconds}s`
+        : ` degraded recheck not scheduled: ${scheduled.reason}`
+      console.log(
+        scheduled.scheduled
+          ? c.yellow(`scheduled degraded recheck in ${scheduled.seconds}s`)
+          : c.red(`degraded recheck not scheduled: ${scheduled.reason}`),
+      )
+    }
+    if (!printOnly) {
+      emitRefreshEvent("failed", {
+        title: "LaCode: pool refresh failed",
+        body: refreshTerminalBody(reason),
+        summary: `refresh refused (fail closed): ${reason}.${retryNote}`.trim(),
+      })
     }
     process.exitCode = 1
     return
@@ -1275,16 +1387,26 @@ async function main() {
   if (!printOnly && !forceWrite) {
     const kept = shouldKeepPool({ currentPoolText, newSlots: built.slots })
     if (kept.keep) {
-      console.error(c.red(`refresh refused (fail closed): ${kept.reason}`))
+      const reason = String(kept.reason)
+      console.error(c.red(`refresh refused (fail closed): ${reason}`))
+      let retryNote = ""
       if (!noRetry) {
         const delay = retryInterval + (retryJitter > 0 ? Math.floor(Math.random() * (retryJitter + 1)) : 0)
         const scheduled = scheduleRetrySoon(delay)
+        retryNote = scheduled.scheduled
+          ? ` scheduled degraded recheck in ${scheduled.seconds}s`
+          : ` degraded recheck not scheduled: ${scheduled.reason}`
         console.log(
           scheduled.scheduled
             ? c.yellow(`scheduled degraded recheck in ${scheduled.seconds}s`)
             : c.red(`degraded recheck not scheduled: ${scheduled.reason}`),
         )
       }
+      emitRefreshEvent("failed", {
+        title: "LaCode: pool refresh failed",
+        body: refreshTerminalBody(reason),
+        summary: `refresh refused (fail closed): ${reason}.${retryNote}`.trim(),
+      })
       process.exitCode = 1
       return
     }
@@ -1334,6 +1456,7 @@ async function main() {
       const existing = readFileSync(poolPath, "utf8")
       if (existing === built.text) {
         console.log(c.green(`unchanged: ${poolPath} (${newSlotCount} slots). ${summary}`))
+        emitRefreshEvent("unchanged", { notify: false, summary })
         return
       }
     } catch {}
@@ -1348,6 +1471,11 @@ async function main() {
     return
   }
   console.log(c.green(`wrote ${poolPath}: ${oldSlotCount} -> ${newSlotCount} slots. ${summary}`))
+  emitRefreshEvent("done", {
+    title: "LaCode: pool refreshed",
+    body: summary,
+    summary,
+  })
 }
 
 const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)

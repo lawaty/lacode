@@ -9,6 +9,25 @@ commit as the changelog entry it describes.
 
 ## [Unreleased]
 
+## [3.0.0-beta.20] — pool reload, notifications and loop-guard fixes (2027-01-01)
+
+### Fixed
+
+- Loop guard: missing/empty tool input no longer collapses into a repeated-call signature; child-session loop trips no longer abort the parent; reset clears stale tripped state; error toast delivery binds the TUI receiver correctly.
+- Stale pool bindings: added actual-model attribution and drift warnings, `chat.message` hot-reload for pooled variant agents, and a pool-updated toast when bindings change.
+- Reload validation now targets only changed/cooling slots, uses a cross-process probe lock/stamp to avoid duplicate probes, and caps routability with `injectedSlotCount` so undeclared slots are not routable.
+- Notification delivery: surfaces daemon reachability/stderr failures instead of silently assuming delivery.
+
+### Changed
+
+- Cooldown classification: per-minute quota causes are treated as non-bucket/per-minute, overload uses the generic cooldown curve, and nested provider error text is preserved in full for classification.
+- Score scan quota budget: skip paid-credit failures, cap account-window scans at 12, and skip daily-exhausted models.
+
+### Added
+
+- Refresh worker start/done/failed notifications, atomic `refresh.status.json` writes, and a plugin TUI/status line for refresh state.
+- `lacode pool` / `pool watch` CLI snapshot view and pool sidebar/status plumbing (docs updated).
+
 ## [3.0.0-beta.19] — preserve same-provider standbys and lock down expert delegation (2026-12-31)
 
 ### Fixed

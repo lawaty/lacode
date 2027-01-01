@@ -5,6 +5,7 @@ import { join } from "node:path"
 import test from "node:test"
 
 import { buildPoolSidebarSnapshot, loadPoolSidebar } from "../src/lib/pool-sidebar.ts"
+import { CLAIM_TTL_MS, LONG_COOLDOWN_MS, QUARANTINE_TTL_MS, UNBOUND_CLAIM_MS } from "../src/lib/pool.ts"
 
 function withTemp(fn) {
   const dir = mkdtempSync(join(tmpdir(), "lacode-pool-sidebar-"))
@@ -77,6 +78,46 @@ test("buildPoolSidebarSnapshot marks active cooling and ignores expired/malforme
   assert.doesNotMatch(snap.rows[1], /cooling/)
 })
 
+
+test("buildPoolSidebarSnapshot arms standby when primary is long-cooling or blocked, not when healthy", () => {
+  const now = 1000
+  const longCooling = buildPoolSidebarSnapshot({
+    now,
+    slots: [
+      { index: 1, model: "opencode/p", weight: 1 },
+      { index: 2, model: "opencode/s", weight: 1, standby: true },
+    ],
+    claims: [],
+    limits: [{ model: "opencode/p", until: now + LONG_COOLDOWN_MS, reason: "quota" }],
+    quarantines: [],
+  })
+  assert.equal(longCooling.slots[1].standbyArmed, true)
+
+  const healthy = buildPoolSidebarSnapshot({
+    now,
+    slots: [
+      { index: 1, model: "opencode/p", weight: 2 },
+      { index: 2, model: "opencode/s", weight: 1, standby: true },
+    ],
+    claims: [],
+    limits: [],
+    quarantines: [],
+  })
+  assert.equal(healthy.slots[1].standbyArmed, undefined)
+  assert.equal("standbyArmed" in healthy.slots[1], false)
+
+  const saturatedPrimary = buildPoolSidebarSnapshot({
+    now,
+    slots: [
+      { index: 1, model: "opencode/p", weight: 1, ceiling: 1 },
+      { index: 2, model: "opencode/s", weight: 1, standby: true },
+    ],
+    claims: [{ k: 1, m: "opencode/p", t: now, hb: now, g: "s1" }],
+    limits: [],
+    quarantines: [],
+  })
+  assert.equal(saturatedPrimary.slots[1].standbyArmed, true)
+})
 test("buildPoolSidebarSnapshot marks quarantined models and keeps malformed entries out", () => {
   const snap = buildPoolSidebarSnapshot({
     now: 1000,
@@ -166,5 +207,153 @@ test("loadPoolSidebar never throws on malformed state dir contents", () => {
     assert.equal(snap.slots[0].load, 0) // array-shaped claims file ignored safely
     assert.equal(snap.slots[0].coolingUntil, 2000)
     assert.equal(snap.slots[0].quarantined, true)
+  })
+})
+
+test("buildPoolSidebarSnapshot preserves bucket and computes byBase per slot; rows unchanged", () => {
+  const snapshot = {
+    now: 1000,
+    slots: [
+      { index: 1, model: "opencode/a", weight: 2, bucket: "fast" },
+      { index: 2, model: "opencode/b", weight: 1 },
+    ],
+    claims: [
+      { k: 1, m: "opencode/a", v: "implement" },
+      { k: 1, m: "opencode/a", v: "explore" },
+      { k: 1, m: "opencode/a", v: "implement" },
+      { k: 1, m: "opencode/a" }, // contributes to load, not byBase
+      { k: 2, m: "opencode/b" }, // no v -> no byBase for slot 2
+      { k: 2, m: "opencode/b", v: "" }, // empty v ignored
+    ],
+    limits: [],
+    quarantines: [],
+  }
+
+  const snap = buildPoolSidebarSnapshot(snapshot)
+
+  assert.deepEqual(snapshot.slots.map((s) => s.index), [1, 2], "input not mutated")
+  assert.equal(snap.slots[0].bucket, "fast")
+  assert.equal(snap.slots[1].bucket, undefined)
+  assert.deepEqual(snap.slots[0].byBase, { implement: 2, explore: 1 })
+  assert.equal("byBase" in snap.slots[1], false, "byBase omitted when no claim has v")
+  assert.equal(snap.slots[0].load, 4)
+  assert.equal(snap.slots[1].load, 2)
+
+  // rows format unchanged (no bucket/byBase leak)
+  assert.deepEqual(snap.rows, [
+    "1 opencode/a 4/2",
+    "2 opencode/b 2/1",
+  ])
+})
+
+test("buildPoolSidebarSnapshot drops stale claims but keeps fresh and tr-bound claims", () => {
+  const now = 1_000_000
+  const snap = buildPoolSidebarSnapshot({
+    now,
+    slots: [{ index: 1, model: "opencode/a", weight: 2 }, { index: 2, model: "opencode/b", weight: 1 }],
+    claims: [
+      { k: 1, m: "opencode/a", v: "implement", t: now - CLAIM_TTL_MS - 1, hb: now - CLAIM_TTL_MS - 1, g: "s1" }, // stale
+      { k: 1, m: "opencode/a", v: "explore", t: now - 1000, hb: now - 1000, g: "s2" }, // fresh
+      { k: 1, m: "opencode/a", v: "implement", t: now - CLAIM_TTL_MS - 5000, hb: now - CLAIM_TTL_MS - 5000, g: "s3", tr: now - 5000 }, // old but tool-running
+      { k: 2, m: "opencode/b", v: "context", t: now - UNBOUND_CLAIM_MS - 1 }, // unbound (no g) and old
+    ],
+    limits: [],
+    quarantines: [],
+  })
+
+  assert.equal(snap.slots[0].load, 2)
+  assert.deepEqual(snap.slots[0].byBase, { explore: 1, implement: 1 })
+  assert.equal(snap.slots[1].load, 0)
+  assert.equal("byBase" in snap.slots[1], false)
+  assert.equal(snap.active, 1)
+})
+
+test("buildPoolSidebarSnapshot keeps claims lacking t (no fabricated expiry)", () => {
+  const snap = buildPoolSidebarSnapshot({
+    now: 1_000_000,
+    slots: [{ index: 1, model: "opencode/a", weight: 1 }],
+    claims: [{ k: 1, m: "opencode/a", v: "implement" }],
+    limits: [],
+    quarantines: [],
+  })
+
+  assert.equal(snap.slots[0].load, 1)
+  assert.deepEqual(snap.slots[0].byBase, { implement: 1 })
+})
+
+test("buildPoolSidebarSnapshot filters expired quarantine and exposes reason for fresh one", () => {
+  const now = 10_000_000
+  const snap = buildPoolSidebarSnapshot({
+    now,
+    slots: [
+      { index: 1, model: "opencode/a", weight: 1 },
+      { index: 2, model: "opencode/b", weight: 1 },
+    ],
+    claims: [],
+    limits: [],
+    quarantines: [
+      { model: "opencode/a", at: now - QUARANTINE_TTL_MS - 1, reason: "repeated" }, // expired
+      { model: "opencode/b", at: now - 1000, reason: "repeated-failure" }, // fresh
+    ],
+  })
+
+  assert.equal(snap.slots[0].quarantined, undefined)
+  assert.equal(snap.slots[0].quarantineReason, undefined)
+  assert.equal(snap.slots[1].quarantined, true)
+  assert.equal(snap.slots[1].quarantineReason, "repeated-failure")
+  assert.deepEqual(snap.rows, [
+    "1 opencode/a 0/1",
+    "2 opencode/b 0/1 quarantined",
+  ])
+})
+
+test("loadPoolSidebar surfaces non-ENOENT state-dir read errors but still returns slots", () => {
+  withTemp((dir) => {
+    const configDir = join(dir, "config")
+    const stateDir = join(dir, "state-as-file")
+    mkdirSync(configDir, { recursive: true })
+    writeFileSync(join(configDir, "pool.txt"), "opencode/a 1\n")
+    // Make stateDir a regular file so readdirSync fails with ENOTDIR (not ENOENT).
+    writeFileSync(stateDir, "not a directory")
+
+    const snap = loadPoolSidebar({ configDir, stateDir, now: 1000 })
+
+    assert.equal(snap.slots.length, 1)
+    assert.equal(snap.slots[0].model, "opencode/a")
+    assert.equal(snap.slots[0].load, 0)
+    assert.equal(typeof snap.readError, "string")
+    assert.match(snap.readError, /state-as-file/)
+    assert.match(snap.readError, /ENOTDIR|EACCES|EPERM|not a directory|directory/i)
+  })
+})
+
+test("loadPoolSidebar keeps ENOENT state dir readError-free", () => {
+  withTemp((dir) => {
+    const configDir = join(dir, "config")
+    mkdirSync(configDir, { recursive: true })
+    writeFileSync(join(configDir, "pool.txt"), "opencode/a 1\n")
+
+    const snap = loadPoolSidebar({ configDir, stateDir: join(dir, "missing-state"), now: 1000 })
+
+    assert.equal(snap.slots.length, 1)
+    assert.equal(snap.readError, undefined)
+  })
+})
+
+test("loadPoolSidebar surfaces unreadable config file as readError", () => {
+  withTemp((dir) => {
+    const configDir = join(dir, "config")
+    const stateDir = join(dir, "state")
+    mkdirSync(configDir, { recursive: true })
+    mkdirSync(stateDir, { recursive: true })
+    // pool.txt exists but is a directory => readFileSync throws (EISDIR), not ENOENT.
+    mkdirSync(join(configDir, "pool.txt"), { recursive: true })
+
+    const snap = loadPoolSidebar({ configDir, stateDir, now: 1000 })
+
+    assert.deepEqual(snap.slots, [])
+    assert.equal(snap.rows.length, 0)
+    assert.equal(typeof snap.readError, "string")
+    assert.match(snap.readError, /pool\.txt/)
   })
 })

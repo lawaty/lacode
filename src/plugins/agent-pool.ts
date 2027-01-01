@@ -1,4 +1,4 @@
-import { readFileSync, unwatchFile, watchFile, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, unwatchFile, watchFile, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { tool, type Hooks, type PluginOptions } from "@opencode-ai/plugin"
@@ -6,13 +6,15 @@ import * as pool from "../lib/pool.ts"
 import { neutralizeInterleaved, stripForeignReasoning } from "../lib/reasoning.ts"
 import * as probe from "../lib/probe.ts"
 import { claimDesktopNotice, notifyDesktop } from "../lib/desktop-notify.ts"
+import { inTestRunner } from "../lib/selfupdate.ts"
 import { requestQuickRefresh } from "../lib/quick-refresh.ts"
 import { appendPause, extractTaskHandle, formatHandoffDocument, formatPauseReceipt, findPause, markResumed, summarizeMessages, writeHandoff } from "../lib/pause.ts"
 import type { Claim } from "../lib/pool.ts"
 import type { PauseCause, PauseRecord } from "../lib/pause.ts"
 import { reportDebug } from "../lib/reporter.ts"
+import { acquireProbeLock, probeStampKey, shouldSkipProbeStamp, writeProbeStamp } from "../lib/probe-flight.ts"
 import { scrubSlotNames, scrubSlotNamesDeep } from "../lib/prompt-guard.ts"
-import { createLoopGuard, noteCall as guardNoteCall, noteToolResult as guardNoteToolResult } from "../lib/loop-guard.ts"
+import { createLoopGuard, noteCall as guardNoteCall, noteToolResult as guardNoteToolResult, resetSession } from "../lib/loop-guard.ts"
 
 /**
  * Raised when routing finds no usable slot. It is deliberately NOT swallowed by
@@ -176,6 +178,57 @@ const ABORT_TIMEOUT_MS = 10_000
  */
 const formatWindow = (seconds: number): string => (seconds < 60 ? `${seconds}s` : `${Math.ceil(seconds / 60)}m`)
 
+export type RefreshStatusPhase = "started" | "done" | "unchanged" | "failed"
+export type RefreshStatus = { phase: RefreshStatusPhase; at: string; pid?: number; summary?: string }
+
+export const REFRESH_STARTED_TITLE = "LaCode: pool refresh started"
+export const REFRESH_STARTED_BODY = "A background process is refreshing the model pool; it may finish within ~10 minutes."
+
+export const readRefreshStatus = (configDir: string): RefreshStatus | undefined => {
+  try {
+    const raw = readFileSync(join(configDir, "refresh.status.json"), "utf8")
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined
+    const rec = parsed as Record<string, unknown>
+    const phase = rec.phase
+    const at = rec.at
+    if (phase !== "started" && phase !== "done" && phase !== "unchanged" && phase !== "failed") return undefined
+    if (typeof at !== "string" || !at.trim()) return undefined
+    const pid = typeof rec.pid === "number" && Number.isFinite(rec.pid) ? rec.pid : undefined
+    const summary = typeof rec.summary === "string" ? rec.summary : undefined
+    return { phase, at, ...(pid !== undefined ? { pid } : {}), ...(summary !== undefined ? { summary } : {}) }
+  } catch (error) {
+    // Missing/invalid file is normal; caller decides logging.
+    return undefined
+  }
+}
+
+export const refreshToastForStatus = (
+  status: RefreshStatus,
+): { title: string; message: string; variant: "info" | "success" | "error"; duration: number } | undefined => {
+  if (status.phase === "started") {
+    return { title: REFRESH_STARTED_TITLE, message: REFRESH_STARTED_BODY, variant: "info", duration: 10000 }
+  }
+  if (status.phase === "done") {
+    return { title: "LaCode: pool refreshed", message: status.summary?.trim() || "Pool refresh completed.", variant: "success", duration: 10000 }
+  }
+  if (status.phase === "failed") {
+    const message = status.summary?.trim() || "Pool refresh failed; previous pool kept."
+    return { title: "LaCode: pool refresh failed", message, variant: "error", duration: 10000 }
+  }
+  return undefined
+}
+
+export const formatRefreshStatusLine = (status: RefreshStatus | undefined, now = Date.now()): string | undefined => {
+  if (!status) return undefined
+  const atMs = Date.parse(status.at)
+  const age = Number.isFinite(atMs) ? Math.max(0, Math.round((now - atMs) / 1000)) : undefined
+  const ageText = age === undefined ? "" : age < 60 ? ` (${age}s ago)` : age < 3600 ? ` (${Math.floor(age / 60)}m ago)` : ` (${Math.floor(age / 3600)}h${Math.floor((age % 3600) / 60)}m ago)`
+  const summary = status.summary?.trim()
+  const detail = summary ? ` — ${summary}` : ""
+  return `refresh status: ${status.phase} at ${status.at}${ageText}${detail}`
+}
+
 /**
  * Brief by design: this lands in a toast and in a tool answer, not in a report.
  * Every line is derived from the outcome itself, so a success is never reported as
@@ -315,6 +368,10 @@ export type AgentPoolOptions = {
   notify?: (title: string, message: string) => void
   /** How often to watch for cooldowns that simply expire; 15s default, 0 disables. */
   expiryMs?: number
+  /** Config dir containing pool.txt / refresh.status.json. Defaults to ~/.config/lacode. */
+  configDir?: string
+  /** Poll interval for refresh.status.json; 1s default, 0 disables. */
+  refreshStatusMs?: number
   /**
    * Per-candidate deadline for route preflight: ask a slot one tiny question
    * before committing a spawn to it, and skip it if it refuses. 6s default;
@@ -336,7 +393,13 @@ export type AgentPoolOptions = {
  * and the live status-page hint. Every source is best-effort — a missing file
  * drops its line instead of failing the status.
  */
-const poolHealthLines = (slots: pool.Slot[], now: number, goContract: boolean): string[] => {
+const poolHealthLines = (
+  slots: pool.Slot[],
+  now: number,
+  goContract: boolean,
+  configDir = join(homedir(), ".config", "lacode"),
+  refreshStatus?: RefreshStatus,
+): string[] => {
   const lines: string[] = []
   const head = slots[0]?.model ?? "missing"
   const tail = slots[slots.length - 1]?.model ?? "missing"
@@ -356,7 +419,7 @@ const poolHealthLines = (slots: pool.Slot[], now: number, goContract: boolean): 
     )
   }
   try {
-    const text = readFileSync(join(homedir(), ".config", "lacode", "pool.txt"), "utf8")
+    const text = readFileSync(join(configDir, "pool.txt"), "utf8")
     const stamp = /^#\s*Refreshed\s+(\S+)/m.exec(text)?.[1]
     if (stamp) {
       const ageMs = now - Date.parse(stamp)
@@ -368,8 +431,10 @@ const poolHealthLines = (slots: pool.Slot[], now: number, goContract: boolean): 
   } catch (error) {
     reportDebug("agent-pool.pool-refresh-info", "could not read pool refresh stamp; skipping that status line", { error })
   }
+  const refreshLine = formatRefreshStatusLine(refreshStatus, now)
+  if (refreshLine) lines.push(refreshLine)
   try {
-    const raw = readFileSync(join(homedir(), ".config", "lacode", "provider-status.json"), "utf8")
+    const raw = readFileSync(join(configDir, "provider-status.json"), "utf8")
     const status = JSON.parse(raw) as {
       ok?: boolean
       overall?: string
@@ -393,14 +458,20 @@ const poolHealthLines = (slots: pool.Slot[], now: number, goContract: boolean): 
 export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?: PluginOptions): Promise<Hooks> => {
   const opts = (options ?? {}) as AgentPoolOptions
   const paidCentsPerSlot = pool.normalizePaidCents(opts.paidReserve)
-  const notify = opts.notify ?? ((title: string, message: string) => void notifyDesktop(title, message))
+  const notify = opts.notify ?? ((title: string, message: string) => {
+    // Tests must never spawn real desktop notifications.
+    if (inTestRunner()) return true
+    return notifyDesktop(title, message)
+  })
   const s = pool.state(opts)
   const loopGuard = createLoopGuard()
   const seenToolCalls = new Set<string>()
   const neutralizedInterleaved = new Set<string>()
+  const chatMessageLastSeen = new Map<string, string>()
   // Makes ~/.config/lacode/ exist so a user can drop a pool.json into it. Never
   // throws: an unwritable HOME just means the bundled preset is used.
   pool.ensureUserConfigDir()
+  const configDir = opts.configDir ?? pool.USER_CONFIG_DIR
 
   const log = (level: "debug" | "info" | "warn" | "error", message: string, extra?: Record<string, unknown>) =>
     client.app.log({ body: { service: SERVICE, level, message, extra } }).catch(() => {})
@@ -410,6 +481,52 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
     s.warned.add(message)
     await log("warn", message)
   }
+
+  const refreshStatusMs = opts.refreshStatusMs ?? 1000
+  let lastRefreshStatus: RefreshStatus | undefined
+  let lastRefreshSeenKey: string | undefined
+  const refreshStatusKey = (status: RefreshStatus) => `${status.at}\u0000${status.phase}`
+
+  const showRefreshToast = async (status: RefreshStatus) => {
+    const toast = refreshToastForStatus(status)
+    if (!toast) return
+    const tui = (client as { tui?: { showToast?: (args: unknown) => Promise<unknown> } }).tui
+    const show = tui?.showToast
+    if (typeof show !== "function" || !tui) {
+      await log("error", "refresh status toast unavailable (no TUI): " + toast.title + ": " + toast.message, {
+        phase: status.phase,
+        at: status.at,
+      })
+      return
+    }
+    try {
+      const args: Record<string, unknown> = {
+        body: { title: toast.title, message: toast.message, variant: toast.variant, duration: toast.duration },
+      }
+      if (directory) args.query = { directory }
+      await show.call(tui, args)
+    } catch (error) {
+      await log("error", "refresh status toast failed: " + toast.title + ": " + String(error), {
+        phase: status.phase,
+        at: status.at,
+      })
+    }
+  }
+
+  const pollRefreshStatus = async (initial = false) => {
+    const status = readRefreshStatus(configDir)
+    if (!status) return
+    lastRefreshStatus = status
+    const key = refreshStatusKey(status)
+    if (initial) {
+      lastRefreshSeenKey = key
+      return
+    }
+    if (key === lastRefreshSeenKey) return
+    lastRefreshSeenKey = key
+    await showRefreshToast(status)
+  }
+  void pollRefreshStatus(true)
 
   // Route preflight (see PREFLIGHT_* in src/lib/probe.ts). A slot that refuses a
   // one-word question would have refused the spawn too, and it refuses the
@@ -555,13 +672,21 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
   // aborted").
   const abortSession = async (sessionID: string): Promise<{ ok: boolean; why: string }> => {
     try {
-      const result = await client.session.abort({
+      const sessionApi = (client as { session?: { abort?: unknown; get?: unknown } } | undefined)?.session
+      if (typeof (sessionApi as { abort?: unknown } | undefined)?.abort !== "function") {
+        return { ok: false, why: "session.abort is unavailable on the plugin client" }
+      }
+      const abort = (sessionApi as { abort: (args: unknown, opts?: unknown) => Promise<unknown> }).abort
+      const signal = AbortSignal.timeout(ABORT_TIMEOUT_MS)
+      const result = (await abort.call(sessionApi, {
         path: { id: sessionID },
         query: { directory },
-        signal: AbortSignal.timeout(ABORT_TIMEOUT_MS),
-      })
-      if (!result.response?.ok) {
-        return { ok: false, why: `server answered HTTP ${result.response?.status ?? "?"}` }
+        sessionID,
+        directory,
+        signal,
+      }, { signal })) as { response?: { ok?: boolean; status?: number }; data?: unknown } | undefined
+      if (!result?.response?.ok) {
+        return { ok: false, why: `server answered HTTP ${result?.response?.status ?? "?"}` }
       }
       if (result.data === false) {
         return { ok: false, why: "server reported the session was not aborted" }
@@ -572,39 +697,63 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
     }
   }
 
-  const parentSessionID = async (sessionID: string): Promise<string | undefined> => {
-    try {
-      const info = await client.session
-        .get({ path: { id: sessionID }, query: { directory } })
-        .then((r) => (r as { data?: unknown } | undefined)?.data as { parentID?: string } | undefined)
-        .catch(() => undefined)
-      const parent = info?.parentID
-      return typeof parent === "string" && parent ? parent : undefined
-    } catch {
-      return undefined
+  const showErrorToast = async (title: string, message: string) => {
+    const tui = (client as { tui?: { showToast?: (args: unknown) => Promise<unknown> } }).tui
+    const toast = tui?.showToast
+    if (typeof toast !== "function" || !tui) {
+      await log("error", "error toast unavailable (no TUI): " + title + ": " + message)
+      try { notify(title, message) } catch (error) { await log("error", "error toast desktop fallback failed: " + String(error), { title, message }) }
+      return
     }
-  }
-
-  const abortParentOf = async (sessionID: string, why: string) => {
     try {
-      const parent = await parentSessionID(sessionID)
-      if (!parent) return
-      const result = await abortSession(parent)
-      if (result.ok) {
-        await log("warn", `loop guard aborted parent session ${parent} (${why})`, { parent, session: sessionID })
-      } else {
-        await log("warn", `loop guard could not abort parent session ${parent}: ${result.why}`, { parent, session: sessionID })
+      const args: Record<string, unknown> = {
+        body: { title, message, variant: "error", duration: 10000 },
       }
+      if (directory) args.query = { directory }
+      await toast.call(tui, args)
     } catch (error) {
-      await log("warn", `loop guard parent abort failed: ${String(error)}`, { session: sessionID })
+      await log("error", "error toast failed: " + title + ": " + message + ": " + String(error))
+      try { notify(title, message) } catch (error) { await log("error", "error toast desktop fallback failed: " + String(error), { title, message }) }
     }
   }
 
   const tripLoopGuard = async (trip: ReturnType<typeof guardNoteCall>) => {
     if (!trip) return
     await log("error", `loop guard tripped (${trip.kind}) for ${trip.sessionID}: ${trip.reason}`, { trip })
-    await abortSession(trip.sessionID)
-    await abortParentOf(trip.sessionID, trip.reason)
+    const aborted = await abortSession(trip.sessionID)
+    if (!aborted.ok) {
+      await log("error", `loop guard could not abort looping session ${trip.sessionID}: ${aborted.why}`, { session: trip.sessionID, why: aborted.why })
+      await showErrorToast("Loop guard could not abort looping session", trip.sessionID + ": " + aborted.why)
+    }
+    const owned = claimFor(trip.sessionID)
+    // Release the claim only when the abort succeeded. If abort failed, leave it
+    // in place so the reaper/condemn logic can handle a stuck claim.
+    if (owned && aborted.ok) {
+      pool.release(s, owned.key)
+    } else if (owned && !aborted.ok) {
+      await log("error", "loop guard leaving claim for reaper because abort failed", {
+        session: trip.sessionID,
+        key: owned.key,
+        model: owned.claim.m,
+      })
+    }
+    if (aborted.ok) {
+      await showErrorToast("Loop guard stopped a looping session", trip.kind + ": " + trip.reason)
+    }
+  }
+
+  const noteToolCall = async (sessionID: string | undefined, tool: string | undefined, callID: string | undefined, input: Record<string, unknown> | undefined) => {
+    if (!sessionID || !tool || !callID) return
+    if (!input || typeof input !== "object" || Object.keys(input).length === 0) return
+    const seenKey = `call:${sessionID}:${callID}`
+    if (seenToolCalls.has(seenKey)) return
+    seenToolCalls.add(seenKey)
+    if (seenToolCalls.size > 4096) {
+      const oldest = seenToolCalls.values().next().value
+      if (oldest !== undefined) seenToolCalls.delete(oldest)
+    }
+    const trip = guardNoteCall(loopGuard, sessionID, tool, input)
+    if (trip) await tripLoopGuard(trip)
   }
 
   // A task child this plugin aborts ends in opencode as a bare "Task cancelled".
@@ -645,6 +794,9 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
   const observedErrors = new Map<string, { reason: string; detail: string }>()
   const observedErrorsBySession = new Map<string, { reason: string; detail: string; model?: string; slot?: number; sessionID: string }>()
   const abortReportsBySession = new Map<string, AbortReport & { sessionID: string }>()
+  // Last actual model reported per session, so the binding-drift warn fires
+  // once per change instead of once per message.
+  const driftSeen = new Map<string, string>()
   const noteObservedError = (key: string, reason: string, detail: string, sessionID?: string) => {
     if (observedErrors.has(key)) return
     observedErrors.set(key, { reason, detail })
@@ -699,6 +851,35 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       released: true,
       message: `${spawn?.model ?? seen.model ?? "?"} — ${seen.reason}${seen.detail ? `: ${seen.detail.slice(0, 200)}` : ""}`,
     }
+  }
+  // Collect all textual error detail from an event payload so limit/quota
+  // classification and stated-cooldown parsing see nested response bodies
+  // (e.g. data.responseBody/data.message) instead of a partial top-level string.
+  const fullErrorText = (value: unknown): string => {
+    const parts: string[] = []
+    const add = (v: unknown) => {
+      if (typeof v === "string") {
+        if (v) parts.push(v)
+        return
+      }
+      if (!v || typeof v !== "object") return
+      const o = v as Record<string, unknown>
+      for (const k of ["message", "responseBody", "body", "text", "detail", "reason", "name", "statusText"]) {
+        const x = o[k]
+        if (typeof x === "string" && x) parts.push(x)
+      }
+      if (typeof o.error === "string") parts.push(o.error)
+      else if (o.error && typeof o.error === "object") add(o.error)
+      if (o.data && typeof o.data === "object") add(o.data)
+      if (o.action && typeof o.action === "object") add(o.action)
+      if (o.cause && typeof o.cause === "object") add(o.cause)
+    }
+    add(value)
+    try {
+      const j = JSON.stringify(value)
+      if (j && j !== "{}") parts.push(j)
+    } catch {}
+    return parts.filter(Boolean).join("\n")
   }
   const abortKind = (reason: string): AbortReport["kind"] =>
     pool.isContextOverflowText(reason) || pool.isRequestTooLargeText(reason) || reason === "context overflow"
@@ -1552,21 +1733,24 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       ? `${models[0]} is available again — the overload has cleared.`
       : `${models.length} slots are available again — the overload has cleared: ${models.join(", ")}.`
 
-  const announceReady = (cause: pool.StrikeCause, models: string[]) => {
+  const announceReady = async (cause: pool.StrikeCause, models: string[]) => {
     // A slot can opt out (notify:off); filter before claiming so a silenced
     // slot does not consume the cross-process claim.
     const wanted = models.filter((model) => !s.quarantine.has(model) && pool.announcesReset(s.slots, model, s.notifyPolicy))
     // Several opencode processes share one pool; only the first claim speaks.
     const fresh = wanted.filter((model) => claimDesktopNotice(model))
     if (fresh.length === 0) return
+    const title = cause === "quota" ? "LaCode: rate limit reset" : "LaCode: overload cleared"
+    const message = cause === "quota" ? resetMessage(fresh) : overloadMessage(fresh)
     try {
-      notify(
-        cause === "quota" ? "LaCode: rate limit reset" : "LaCode: overload cleared",
-        cause === "quota" ? resetMessage(fresh) : overloadMessage(fresh),
-      )
+      const delivered = notify(title, message)
+      if (delivered === false) {
+        await log("error", "Pool notification not delivered: " + title + ": " + message, { models: fresh, cause })
+        await showErrorToast("Pool notification not delivered", title + ": " + message)
+      }
     } catch (error) {
-      /* a notification is best effort; the log line above is the record */
-      reportDebug("agent-pool.desktop-notice", "desktop recovery notification failed; the log line is the record", { error })
+      await log("error", "Pool notification failed: " + title + ": " + String(error), { models: fresh, cause, error: String(error) })
+      await showErrorToast("Pool notification failed", String(error))
     }
   }
 
@@ -1658,11 +1842,15 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         if (probeModels.length === 0) return EMPTY_REPORT
       }
     }
+    const lock = acquireProbeLock(s.dir)
+    if (!lock.acquired) return EMPTY_REPORT
     try {
       report = await probe.probeCooling(client as probe.ProbeClient, { state: s, directory, models: probeModels })
     } catch (error) {
       await log("error", `pool probe failed: ${String(error)}`)
       return EMPTY_REPORT
+    } finally {
+      lock.release()
     }
     try {
       writeFileSync(probeStampPath, JSON.stringify({ at: Date.now() }))
@@ -1734,11 +1922,11 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           for (const [model, strike] of current) coolingSeen.set(model, { reason: strike.reason, until: strike.until, cause: strike.cause })
           if (backQuota.length > 0) {
             void log("info", `pool: ${resetMessage(backQuota)}`, { cleared: backQuota })
-            announceReady("quota", backQuota)
+            void announceReady("quota", backQuota)
           }
           if (backOverload.length > 0) {
             void log("info", `pool: ${overloadMessage(backOverload)}`, { cleared: backOverload })
-            announceReady("overload", backOverload)
+            void announceReady("overload", backOverload)
           }
         }, expiryMs)
       : undefined
@@ -1784,6 +1972,14 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
   }
   const survivalTimer = setInterval(survivalCheck, 60_000)
   survivalTimer?.unref?.()
+
+  const refreshStatusTimer =
+    refreshStatusMs > 0
+      ? setInterval(() => {
+          void pollRefreshStatus(false)
+        }, refreshStatusMs)
+      : undefined
+  refreshStatusTimer?.unref?.()
 
   // The config object opencode handed us. It is retained because the variant
   // agents' models are written HERE, not read from `s.slots` at spawn time -- so
@@ -1847,7 +2043,8 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         `${slots.length - routableSlots.length} slot(s) were added after startup and are not routable until opencode restarts`,
       )
     }
-    s.slots = routableSlots
+    s.routableSlotCount = routableSlots.length
+    s.slots = slots
 
     for (const slot of routableSlots) {
       // The variant agents carry no model of their own -- neither in the
@@ -1986,22 +2183,33 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
    * never throw into the watcher.
    */
   const runValidation = async (models: string[]): Promise<probe.ProbeReport> => {
-    let prior: ReturnType<typeof pool.readLimits> = new Map()
+    const uniqueModels = [...new Set(models)]
+    if (uniqueModels.length === 0) return EMPTY_REPORT
+    const lock = acquireProbeLock(s.dir)
+    if (!lock.acquired) return EMPTY_REPORT
     try {
-      prior = pool.readLimits(s)
-    } catch (error) {
-      /* no state dir yet */
-      reportDebug("agent-pool.validation-prior", "could not read prior cooling limits; validating without a baseline", { error })
+      const key = probeStampKey(uniqueModels)
+      if (shouldSkipProbeStamp(s.dir, key)) return EMPTY_REPORT
+      let prior: ReturnType<typeof pool.readLimits> = new Map()
+      try {
+        prior = pool.readLimits(s)
+      } catch (error) {
+        /* no state dir yet */
+        reportDebug("agent-pool.validation-prior", "could not read prior cooling limits; validating without a baseline", { error })
+      }
+      let report = EMPTY_REPORT
+      try {
+        report = await probe.probeModels(client as probe.ProbeClient, { state: s, directory, models: uniqueModels })
+      } catch (error) {
+        await log("error", `pool validation failed: ${String(error)}`)
+        return EMPTY_REPORT
+      }
+      writeProbeStamp(s.dir, key)
+      await announce(report, prior)
+      return report
+    } finally {
+      lock.release()
     }
-    let report = EMPTY_REPORT
-    try {
-      report = await probe.probeModels(client as probe.ProbeClient, { state: s, directory, models })
-    } catch (error) {
-      await log("error", `pool validation failed: ${String(error)}`)
-      return EMPTY_REPORT
-    }
-    await announce(report, prior)
-    return report
   }
 
   // Watch every file the resolution chain consults. A change reaches
@@ -2020,11 +2228,43 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       `pool changed (${reload.origin}): ${reload.slots.map((sl) => `${sl.index}=${sl.model} w${sl.weight}`).join(", ")}`,
     )
     if (liveConfig) await bind(liveConfig)
+    // Toast on reload with changed slots.
+    if (reload.changed && reload.changedSlots.length > 0) {
+      const tui = (client as { tui?: { showToast?: (args: unknown) => Promise<unknown> } }).tui
+      const show = tui?.showToast
+      if (typeof show !== "function" || !tui) {
+        await log("info", "LaCode: pool updated (no TUI): Pool reloaded (" + reload.slots.length + " slots). New messages use the updated slots; restart opencode to refresh sessions still using old models.")
+      } else {
+        try {
+          const args: Record<string, unknown> = {
+            body: { title: "LaCode: pool updated", message: "Pool reloaded (" + reload.slots.length + " slots). New messages use the updated slots; restart opencode to refresh sessions still using old models.", variant: "info", duration: 8000 },
+          }
+          if (directory) args.query = { directory }
+          await show.call(tui, args)
+        } catch (error) {
+          await log("error", "pool reload toast failed: " + String(error))
+        }
+      }
+    }
     // Rebuild quarantine from disk before auto-validation: another process (or
     // the refresh worker) may have quarantined a model since our last snapshot,
     // and a reload must not spend probes on known-dead slots.
     s.quarantine = pool.readQuarantine(s)
-    await runValidation(reload.slots.filter((slot) => !slot.lastResort && !slot.standby && !s.quarantine.has(slot.model)).map((slot) => slot.model))
+    let coolingModels: string[] = []
+    try {
+      const at = Date.now()
+      coolingModels = [...pool.readLimits(s).values()]
+        .filter((strike) => strike.until > at && strike.cause !== "daily-quota" && strike.daily !== true)
+        .map((strike) => strike.model)
+    } catch {
+      /* no state dir yet */
+    }
+    const validationModels = [...new Set([...reload.changedSlots.map((slot) => slot.model), ...coolingModels])].filter(
+      (model) =>
+        !s.quarantine.has(model) &&
+        !s.slots.some((slot) => slot.model === model && (slot.lastResort || slot.standby)),
+    )
+    if (validationModels.length > 0) await runValidation(validationModels)
   }
   const scheduleReload = () => {
     if (reloadTimer) return
@@ -2062,6 +2302,37 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         await log("error", `reasoning strip failed: ${String(error)}`)
       }
     },
+    "chat.message": async (input, output) => {
+      try {
+        const match = /^(explore|implement|context)-([1-9][0-9]*)$/.exec(String(input?.agent ?? ""))
+        if (!match) return
+        const slot = s.slots.find((sl) => sl.index === Number(match[2]))
+        if (!slot?.model || !slot.model.includes("/")) return
+        const slash = slot.model.indexOf("/")
+        const providerID = slot.model.slice(0, slash)
+        const modelID = slot.model.slice(slash + 1)
+        const incoming = input?.model ? `${input.model.providerID}/${input.model.modelID}` : undefined
+        if (input?.model) {
+          input.model.providerID = providerID
+          input.model.modelID = modelID
+        }
+        if (output?.message?.model) {
+          output.message.model = { providerID, modelID }
+        }
+        const next = `${providerID}/${modelID}`
+        if (incoming !== next) {
+          const key = `${input?.sessionID ?? ""}\u0000${input?.agent ?? ""}`
+          const last = chatMessageLastSeen.get(key)
+          if (last !== next) {
+            chatMessageLastSeen.set(key, next)
+            await log("info", `pool hot-reload: ${input.agent} -> ${slot.model}`)
+          }
+        }
+      } catch (error) {
+        await log("error", "pool chat.message hot-reload failed: " + String(error))
+      }
+    },
+
     "chat.params": async (input) => {
       try {
         const providerID = (input.model as any)?.providerID
@@ -2134,7 +2405,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           // is what lets a provider with its own vocabulary count, and it is the
           // only signal there is when the provider is not named.
           const message = typeof status?.message === "string" ? status.message : ""
-          const rawStatusText = [reason, message].filter(Boolean).join("\n")
+          const rawStatusText = fullErrorText({ reason, message, action, status })
           const auth = pool.isAuthFailureText(reason) || pool.isAuthFailureText(message)
           const limited = reason === "free_tier_limit" || pool.isLimitText(reason) || pool.isLimitText(message) || auth
           if (status?.type === "retry" && limited) {
@@ -2204,7 +2475,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
                 if (transient) await log("warn", `cooling ${own.claim.m} for ${Math.round((transient.until - Date.now()) / 1000)}s (${transient.reason})`)
                 await markProviderDegradation(log, own.claim.m, "endpoint-unavailable")
               } else {
-                const stated = pool.statedCooldown(message)
+                const stated = pool.statedCooldown(rawStatusText)
                 const strike = pool.recordStrike(s, own.claim.m, named, stated, undefined, undefined, rawStatusText)
                 if (strike) {
                   await log("warn", `limit on ${own.claim.m} (${named}); cooling it for ${Math.round((strike.until - Date.now()) / 1000)}s`, {
@@ -2220,7 +2491,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
             if (provider) {
               await failOver(sessionID, provider ?? own?.claim.m ?? "?", named, { stated: undefined, cool: false, rawText: rawStatusText })
             } else {
-              const stated = outage ? undefined : pool.statedCooldown(message)
+              const stated = outage ? undefined : pool.statedCooldown(rawStatusText)
               await failOver(sessionID, own?.claim.m ?? "?", named, { stated, cool: !own, rawText: rawStatusText })
             }
           }
@@ -2234,7 +2505,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           const error = props.error as
             | { data?: { statusCode?: number; isRetryable?: boolean; responseHeaders?: Record<string, string> } }
             | undefined
-          const haystack = JSON.stringify(error) ?? ""
+          const haystack = fullErrorText(error)
           if (sessionID && pool.isProbe(s, sessionID)) {
             probe.noteProbeError(sessionID, haystack)
             await log("debug", `probe session ${sessionID} ended with an error; not cooling anything`)
@@ -2465,7 +2736,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
               }
               await markProviderDegradation(log, own.claim.m, "endpoint-unavailable")
             } else {
-              stated = (status === 429 ? pool.statedCooldown(haystack, pool.MAX_QUOTA_COOLDOWN_MS) : pool.statedCooldown(haystack)) ?? pool.retryAfterMs(error?.data?.responseHeaders, status === 429 ? pool.MAX_QUOTA_COOLDOWN_MS : undefined)
+              stated = (status === 429 ? pool.statedCooldown(haystack, pool.MAX_QUOTA_COOLDOWN_MS) : pool.statedCooldown(haystack)) ?? pool.retryAfterMs((error as { data?: { responseHeaders?: Record<string, string> } })?.data?.responseHeaders, status === 429 ? pool.MAX_QUOTA_COOLDOWN_MS : undefined)
               const strike = pool.recordStrike(s, own.claim.m, named, stated, status === 429 ? "quota" : undefined, undefined, haystack)
               if (strike) {
                 await log("warn", `limit on ${own.claim.m} (${named}); cooling it for ${Math.round((strike.until - Date.now()) / 1000)}s from a terminal session.error`, {
@@ -2492,6 +2763,14 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           return
         }
 
+        // Clean up loop-guard state when a session is deleted. Independent block
+        // (no early return) so other handlers below still run.
+        if (event.type === "session.deleted") {
+          const info = props.info as { id?: string } | undefined
+          const sessionID = info?.id ?? (typeof props.sessionID === "string" ? props.sessionID : undefined)
+          if (sessionID) resetSession(loopGuard, sessionID)
+        }
+
         // Bind the subagent session opencode creates for a task call to the
         // claim that triggered it, oldest unbound claim first.
         if (event.type === "session.created") {
@@ -2512,7 +2791,15 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         // long tool call (or waiting on a grandchild task) is work, not a hang.
         if (event.type === "message.updated" || event.type === "message.part.updated") {
           const info = props.info as
-            | { sessionID?: string; role?: string; time?: { completed?: number }; finish?: string }
+            | {
+                sessionID?: string
+                role?: string
+                time?: { completed?: number }
+                finish?: string
+                providerID?: string
+                modelID?: string
+                model?: { providerID?: string; modelID?: string } | undefined
+              }
             | undefined
           const part = props.part as
             | { sessionID?: string; type?: string; state?: { status?: string } }
@@ -2520,6 +2807,37 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           const sessionID = info?.sessionID ?? part?.sessionID
           if (sessionID) {
             pool.noteActivity(s, sessionID)
+            // Binding-drift: after a pool reload the router claims slot N = NEW
+            // model X, but the live host still executes OLD model Y for that
+            // variant. When a claimed session reports an actual model that
+            // differs from claim.m, re-bind the claim to the actual model so
+            // limit handling charges the model that really ran, and warn once
+            // per change (tracked per session so it does not spam every message).
+            if (event.type === "message.updated" && info?.role === "assistant") {
+              const modelObj = info.model as { providerID?: string; modelID?: string } | undefined
+              const actualProvider =
+                typeof info.providerID === "string" ? info.providerID : modelObj?.providerID
+              const actualModel = typeof info.modelID === "string" ? info.modelID : modelObj?.modelID
+              if (actualProvider && actualModel) {
+                const actual = `${actualProvider}/${actualModel}`
+                const owned = claimFor(sessionID)
+                if (owned) {
+                  const { key, claim } = owned
+                  if (claim.m !== actual) {
+                    const previous = driftSeen.get(sessionID)
+                    if (previous !== actual) {
+                      driftSeen.set(sessionID, actual)
+                      await log(
+                        "warn",
+                        `binding drift: slot ${claim.k} claim ${claim.m} ran ${actual} (session ${sessionID})`,
+                        { slot: claim.k, claim: claim.m, actual, session: sessionID },
+                      )
+                    }
+                    claim.m = actual
+                  }
+                }
+              }
+            }
             if (event.type === "message.part.updated" && part?.type === "tool") {
               const status = part.state?.status
               if (status === "running") pool.noteToolRun(s, sessionID)
@@ -2532,6 +2850,31 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
               else if (part?.type === "step-finish") pool.noteProgress(s, sessionID)
             } else if (info?.role === "assistant" && (typeof info.time?.completed === "number" || info.finish)) {
               pool.noteProgress(s, sessionID)
+            }
+          }
+        }
+
+        // Deterministic loop guard: count actual tool calls (from persisted tool
+        // parts) and trip on low-novelty repetition or a no-edit step ceiling.
+        // This is generic (all sessions) and does not use time/cost.
+        if (event.type === "message.part.updated") {
+          const part = props.part as
+            | { id?: string; sessionID?: string; callID?: string; type?: string; tool?: string; state?: { status?: string; input?: Record<string, unknown> } }
+            | undefined
+          if (part?.type === "tool") {
+            const sessionID =
+              typeof part.sessionID === "string" && part.sessionID
+                ? part.sessionID
+                : typeof (props.info as { sessionID?: unknown } | undefined)?.sessionID === "string"
+                  ? ((props.info as { sessionID?: string }).sessionID as string)
+                  : undefined
+            const status = part.state?.status
+            const callID = typeof part.callID === "string" ? part.callID : part.id
+            const toolName = typeof part.tool === "string" ? part.tool : ""
+            if (sessionID && status === "running" && toolName) {
+              await noteToolCall(sessionID, toolName, callID, part.state?.input)
+            } else if (sessionID && (status === "completed" || status === "error") && toolName) {
+              guardNoteToolResult(loopGuard, sessionID, toolName, status === "completed")
             }
           }
         }
@@ -2675,41 +3018,13 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
           return
         }
 
-        // Deterministic loop guard: count actual tool calls (from persisted tool
-        // parts) and trip on low-novelty repetition or a no-edit step ceiling.
-        // This is generic (all sessions) and does not use time/cost.
-        if (event.type === "message.part.updated") {
-          const part = props.part as
-            | { id?: string; sessionID?: string; callID?: string; type?: string; tool?: string; state?: { status?: string; input?: Record<string, unknown> } }
-            | undefined
-          if (part?.type === "tool" && typeof part.sessionID === "string" && part.sessionID) {
-            const status = part.state?.status
-            const callID = typeof part.callID === "string" ? part.callID : part.id
-            const toolName = typeof part.tool === "string" ? part.tool : ""
-            if (status === "running" && callID && toolName) {
-              const seenKey = `call:${part.sessionID}:${callID}`
-              if (!seenToolCalls.has(seenKey)) {
-                seenToolCalls.add(seenKey)
-                if (seenToolCalls.size > 4096) {
-                  const oldest = seenToolCalls.values().next().value
-                  if (oldest !== undefined) seenToolCalls.delete(oldest)
-                }
-                const trip = guardNoteCall(loopGuard, part.sessionID, toolName, part.state?.input)
-                await tripLoopGuard(trip)
-              }
-            } else if ((status === "completed" || status === "error") && toolName) {
-              guardNoteToolResult(loopGuard, part.sessionID, toolName, status === "completed")
-            }
-          }
-        }
-
         if (event.type !== "message.updated") return
         const info = props.info as { role?: string; error?: unknown; providerID?: string; modelID?: string; sessionID?: string } | undefined
         if (!info || info.role !== "assistant" || !info.error) return
         // Shape-agnostic: the error surfaces under different keys depending on
         // whether it came from the AI SDK or the gateway, so scan the whole
         // object rather than assuming data.message.
-        const haystack = JSON.stringify(info.error) ?? ""
+        const haystack = fullErrorText(info.error)
         const status = typeof (info.error as { data?: { statusCode?: number } }).data?.statusCode === "number"
           ? (info.error as { data: { statusCode: number } }).data.statusCode
           : undefined
@@ -2940,6 +3255,11 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
     },
 
     "tool.execute.before": async (input, output) => {
+      try {
+        await noteToolCall(input.sessionID, input.tool, input.callID, output.args as Record<string, unknown> | undefined)
+      } catch (error) {
+        await log("error", "loop guard tool.execute.before failed: " + String(error))
+      }
       if (input.tool !== "task") return
       const taskId = output.args?.task_id
       if (typeof taskId === "string" && taskId.length > 0) {
@@ -3185,6 +3505,9 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
     },
 
     "tool.execute.after": async (input, output) => {
+      // Edit-success reset is driven by the authoritative message.part.updated
+      // completed/error status. The after-hook output has no failure indicator,
+      // and passing true unconditionally let failed edits reset the step ceiling.
       if (input.tool !== "task") return
       scrubSlotNamesDeep(output)
       const key = pool.claimKey(input.sessionID, input.callID)
@@ -3460,7 +3783,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
               ...slots.map(line),
               (() => {
                 const goContract = pool.providerAvailable(s, "opencode-go") && slots.some((slot) => slot.model.startsWith("opencode-go/"))
-                return poolHealthLines(normalSlots, now, goContract)
+                return poolHealthLines(normalSlots, now, goContract, configDir, lastRefreshStatus)
               })(),
               "",
               "by process:",
@@ -3532,6 +3855,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       if (probeTimer) clearInterval(probeTimer)
       if (expiryTimer) clearInterval(expiryTimer)
       if (survivalTimer) clearInterval(survivalTimer)
+      if (refreshStatusTimer) clearInterval(refreshStatusTimer)
       if (reloadTimer) clearTimeout(reloadTimer)
       for (const t of fallbackTimers.values()) clearTimeout(t)
       fallbackTimers.clear()

@@ -112,7 +112,13 @@ Pool routing is automatic and internal (no `pool_status`/`pool_recheck` tools; o
 ```bash
 /lacode-doctor        # model resolution and OmniRoute — report only, changes nothing
 lacode version        # which LaCode is actually running, and whether opencode loads that one
+lacode pool [--json]  # one-shot pool snapshot: slots, STATUS (open = not blocked by shared state — not cooling, not quarantined, under ceiling), cooldown, per-slot agent counts; --json emits machine-readable JSON
+lacode pool watch [--interval <ms>]  # live refresh; reads the shared state dir each tick (default 1000ms, minimum 100ms; needs a TTY — non-TTY prints one snapshot + hint; q/Esc/Ctrl-C quits)
 ```
+
+`lacode pool` / `lacode pool watch` are a read-only CLI view (not a spawner tool) and do not expose pool tools to the model.
+
+The `AGENTS` column counts a slot's live claims grouped by agent base (`explore`, `implement`, `context`, …) — this is the closest data to "sessions per slot". The pool has no priority-session concept: pick order is declaration order in the slot list. The view reads the shared state dir (override with `LACODE_POOL_DIR`); provider credentials and the catalog are not checked, so `open` means "not blocked by shared state" only, not "routable". There is one global pool — one ordered slot list — shown by `lacode pool`. The read-only CLI is separate from the mutating `/pool` slash command inside opencode, which edits `~/.config/lacode/pool.txt`.
 
 In a repository with no `.lacode/context/` yet (and no legacy `.opencode/context/`
 to migrate), the first session builds it in the background; `/context-init`
@@ -208,7 +214,7 @@ Array order controls display order. `enabled` defaults to `true`; `enabled:false
 
 The `timeline` section shows per-session timeline summary (`src/tui/timeline.tsx`): short main points (`PRIMARY <point>`, 3-10 words) with optional bullet specifics underneath; newest first; `<leader>j`/`<leader>k` move between points and `<leader>t` expands/collapses specifics. `review-files` lists the session's changed files from `api.state.session.diff(session_id)` (path plus additions/deletions), refreshing every second, capped at 10 rows with a `+N more files` overflow line; it shows whenever the session has changes.
 
-`review-steps` is shown only for primary `review` agent sessions (root session, not subagents) and mirrors that session's todo list; the regular `todo` section is hidden on primary review sessions to avoid duplication. `pool-slots` reads shared pool state (`~/.local/share/opencode/agent-pool`, overridden by `LACODE_POOL_DIR`) and slot config, displaying compact load/ceiling/cooldown/quarantine/tier status.
+`review-steps` is shown only for primary `review` agent sessions (root session, not subagents) and mirrors that session's todo list; the regular `todo` section is hidden on primary review sessions to avoid duplication. `pool-slots` reads shared pool state (`~/.local/share/opencode/agent-pool`, overridden by `LACODE_POOL_DIR`) and slot config, displaying compact load/ceiling/cooldown/quarantine/tier status (`standby·armed` means the standby trigger is met per the routing predicate; still provider-blind).
 
 Legacy TUI options `timeline:false`/`{enabled:false}` and `reviewFiles:false`/`{enabled:false}` still hide those two sections for compatibility. `pauseKey` and other TUI options are unchanged.
 
@@ -283,6 +289,11 @@ so a `git pull` can leave you running a build that differs from the installed
 package, with nothing failing.
 When it reports `stale`, rebuild with `npm run build`. No network is touched;
 `lacode update --check` is what asks npm whether something newer exists.
+
+If `lacode pool` says `unknown command "pool"`, your `lacode` on PATH resolves to a
+different checkout/install than this repo/build — run `lacode version` (it reports
+which copy is answering), use the checkout's own `dist/lacode.js`, or rebuild
+(`npm run build`).
 
 ## What you get
 
@@ -710,7 +721,7 @@ and **Deny**; macOS and Windows get plain/non-actionable notices.
 exits with its status.
 
 The full CLI is `notify`, `forward`, `workspaces`, `vocab-rewrite`, `doctor`,
-`feedback`, `version`, `update`, `receive` and `tunnel setup`. `workspaces` and
+`pool`, `feedback`, `version`, `update`, `receive` and `tunnel setup`. `workspaces` and
 `vocab-rewrite` are the vocabulary flow described above. `version` reports which copy of LaCode is running —
 and whether opencode is loading that same copy — and `update [--check]` refreshes
 an installed one. `feedback` prints the Issues and Discussions links; it opens

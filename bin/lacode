@@ -8,6 +8,7 @@
 //   lacode update [--check]
 //   lacode doctor
 //   lacode feedback
+//   lacode pool [status] | lacode pool watch [--interval <ms>]
 //   lacode receive            (the forced-command end of a direct hop)
 //   lacode tunnel setup       (print the wiring for a direct hop)
 //
@@ -42,6 +43,7 @@ import { syncWorkspaces, listWorkspaces, addWorkspace, removeWorkspace } from ".
 import { rewriteTranscript } from "../src/lib/vocab-rewrite.ts"
 import { defaultVocabRewriteDeps } from "../src/lib/vocab-rewrite-defaults.ts"
 import { appendRewriteLog, listRewriteLogs, tailRewriteLog, rewriteLogPath } from "../src/lib/rewrite-log.ts"
+import { parsePoolCliArgs, renderPoolStatus, renderPoolStatusJson, startPoolWatch } from "../src/lib/pool-watch.ts"
 
 // Two forms of this file exist and both must work. Run from a checkout it IS
 // TypeScript-in-Node, exactly like the opencode plugins: node strips the types on
@@ -98,6 +100,20 @@ const USAGE = `lacode — portable notifications and remote exec for LaCode
       vocabulary. Only the rewritten text goes to stdout; diagnostics go to
       stderr. Falls back to the original transcript (exit 0) when no workspace
       resolves, no model is available, or the model fails. Empty stdin is valid.
+
+  lacode pool [status] [--json]
+      One-shot snapshot of pool slots. STATUS \`open\` = not blocked by shared
+      state (not cooling, not quarantined, under ceiling); provider credentials
+      and the catalog are not checked, so \`open\` is not an assertion of
+      routability. \`AGENTS\` counts a slot's live claims grouped by agent base
+      (\`explore\`, \`implement\`, \`context\`, …). \`BACK\` is cooldown remaining.
+      \`--json\` prints a JSON object (generatedAt, counts, slots) for scripting.
+      Reads the shared state dir; override with \`LACODE_POOL_DIR\`.
+
+  lacode pool watch [--interval <ms>]
+      Live refresh of the same snapshot (default 1000ms, minimum 100ms). Needs
+      a TTY for live refresh; piped/non-TTY prints one snapshot and a hint.
+      q / Esc / Ctrl-C quits the live view.
 
   lacode rewrite-log path
       Print the rewrite log directory.
@@ -671,6 +687,49 @@ switch (command) {
     }
     // stdout carries ONLY the rewritten text; every diagnostic went to stderr.
     process.stdout.write(result.text)
+    process.exitCode = 0
+    break
+  }
+
+  case "pool": {
+    const action = parsePoolCliArgs(argv)
+    const guardPoolStdoutEpipe = () => {
+      process.stdout.on("error", (err) => {
+        if (err && typeof err === "object" && "code" in err && err.code === "EPIPE") process.exit(0)
+      })
+    }
+
+    if (action.kind === "error") {
+      console.error(`lacode pool: ${action.message}`)
+      console.error("usage: lacode pool [status] [--json] | lacode pool watch [--interval ms]")
+      process.exit(2)
+    }
+
+    if (action.kind === "watch") {
+      if (!process.stdout.isTTY) {
+        guardPoolStdoutEpipe()
+        console.log(renderPoolStatus())
+        console.error("lacode pool watch: not a terminal — printed one snapshot; run in a TTY for the live view")
+        process.exitCode = 0
+        break
+      }
+      const stop = startPoolWatch({ intervalMs: action.intervalMs, onQuit: () => process.exit(0) })
+      const exit = () => {
+        try {
+          stop()
+        } finally {
+          process.exit(0)
+        }
+      }
+      process.on("SIGINT", exit)
+      process.on("SIGTERM", exit)
+      // Keep the process alive; startPoolWatch owns the interval.
+      break
+    }
+
+    // status
+    guardPoolStdoutEpipe()
+    console.log(action.json ? renderPoolStatusJson() : renderPoolStatus())
     process.exitCode = 0
     break
   }

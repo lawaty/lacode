@@ -330,6 +330,32 @@ close_notify() {
   return 0
 }
 
+# Resolve the session bus address when missing.
+resolve_dbus_session_bus_address() {
+  if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
+    local bus="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/bus"
+    if [[ -S "$bus" ]]; then
+      export DBUS_SESSION_BUS_ADDRESS="unix:path=$bus"
+    fi
+  fi
+}
+
+# Check if the notification daemon is reachable.
+notification_daemon_reachable() {
+  if command -v gdbus >/dev/null 2>&1; then
+    gdbus call --session --dest org.freedesktop.Notifications --object-path /org/freedesktop/Notifications --method org.freedesktop.Notifications.GetCapabilities >/dev/null 2>&1
+    return $?
+  elif command -v dbus-send >/dev/null 2>&1; then
+    dbus-send --session --print-reply --dest=org.freedesktop.Notifications /org/freedesktop/Notifications org.freedesktop.Notifications.GetCapabilities >/dev/null 2>&1
+    return $?
+  elif command -v busctl >/dev/null 2>&1; then
+    busctl --user call org.freedesktop.Notifications /org/freedesktop/Notifications org.freedesktop.Notifications GetCapabilities >/dev/null 2>&1
+    return $?
+  else
+    return 0
+  fi
+}
+
 # Send one notification to the local desktop.
 #   $1 title  $2 message  $3 urgency  $4 icon
 #
@@ -459,6 +485,11 @@ send_notify() {
     # given -- so without it the popup claimed to be from a program the user
     # never ran.
     if command -v notify-send >/dev/null 2>&1; then
+      resolve_dbus_session_bus_address
+      if ! notification_daemon_reachable; then
+        warn "notification daemon not reachable"
+        return 1
+      fi
       if [[ -n "$request_id" ]]; then
         # Actionable: the popup carries buttons, so notify-send waits for the
         # user to click one and prints the chosen button's NAME on stdout.
@@ -476,17 +507,17 @@ send_notify() {
           if notify-send --help 2>&1 | grep -q -- '--id-fd'; then
             mkdir -p "$(notify_state_dir)" 2>/dev/null || true
             exec 9>>"$(notify_id_file "$correlation_key")"
-            action="$(notify-send "$title" "$msg" --app-name=LaCode --urgency="$urgency" --icon="$icon" --expire-time=0 --id-fd=9 --action=once='Allow once' --action=always='Always allow' --action=reject='Deny' 2>/dev/null)" || { exec 9>&-; return 1; }
+            action="$(notify-send "$title" "$msg" --app-name=LaCode --urgency="$urgency" --icon="$icon" --expire-time=0 --id-fd=9 --action=once='Allow once' --action=always='Always allow' --action=reject='Deny')" || { exec 9>&-; return 1; }
             exec 9>&-
           else
             local output
-            output="$(notify-send "$title" "$msg" --app-name=LaCode --urgency="$urgency" --icon="$icon" --expire-time=0 --print-id --action=once='Allow once' --action=always='Always allow' --action=reject='Deny' 2>/dev/null)" || return 1
+            output="$(notify-send "$title" "$msg" --app-name=LaCode --urgency="$urgency" --icon="$icon" --expire-time=0 --print-id --action=once='Allow once' --action=always='Always allow' --action=reject='Deny')" || return 1
             record_notification_id "$correlation_key" "${output%%$'\n'*}"
             action=""
             [[ "$output" == *$'\n'* ]] && action="${output#*$'\n'}"
           fi
         else
-          action="$(notify-send "$title" "$msg" --app-name=LaCode --urgency="$urgency" --icon="$icon" --expire-time=0 --action=once='Allow once' --action=always='Always allow' --action=reject='Deny' 2>/dev/null)" || return 1
+          action="$(notify-send "$title" "$msg" --app-name=LaCode --urgency="$urgency" --icon="$icon" --expire-time=0 --action=once='Allow once' --action=always='Always allow' --action=reject='Deny')" || return 1
         fi
         printf '%s\n' "$action"
         return 0
@@ -499,17 +530,17 @@ send_notify() {
         if notify-send --help 2>&1 | grep -q -- '--id-fd'; then
           mkdir -p "$(notify_state_dir)" 2>/dev/null || true
           exec 9>>"$(notify_id_file "$correlation_key")"
-          notify-send "$title" "$msg" --app-name=LaCode --urgency="$urgency" --icon="$icon" --expire-time=0 --id-fd=9 >/dev/null 2>&1 || { exec 9>&-; return 1; }
+          notify-send "$title" "$msg" --app-name=LaCode --urgency="$urgency" --icon="$icon" --expire-time=0 --id-fd=9 >/dev/null || { exec 9>&-; return 1; }
           exec 9>&-
         else
           local output
-          output="$(notify-send "$title" "$msg" --app-name=LaCode --urgency="$urgency" --icon="$icon" --expire-time=0 --print-id 2>/dev/null)" || return 1
+          output="$(notify-send "$title" "$msg" --app-name=LaCode --urgency="$urgency" --icon="$icon" --expire-time=0 --print-id)" || return 1
           record_notification_id "$correlation_key" "${output%%$'\n'*}"
         fi
         return 0
       fi
       # --expire-time=0: never auto-dismissed — the notification waits for the user to close it.
-      notify-send "$title" "$msg" --app-name=LaCode --urgency="$urgency" --icon="$icon" --expire-time=0 >/dev/null 2>&1 && return 0
+      notify-send "$title" "$msg" --app-name=LaCode --urgency="$urgency" --icon="$icon" --expire-time=0 >/dev/null && return 0
     fi
   fi
 

@@ -10,6 +10,7 @@ import { spawn } from "node:child_process"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { PACKAGE_ROOT } from "../package-root.ts"
+import { reportError } from "../reporter.ts"
 import { exec, have } from "./exec.ts"
 import type { ExecSeam } from "./types.ts"
 
@@ -73,16 +74,20 @@ export function playSound(sound: string, platform: string = process.platform): v
         stdio: "ignore",
         env: process.env,
       })
-      child.on("error", () => {})
+      child.on("error", (error) => {
+        reportError("notify-adapter.sound", error, { detail: { sound, platform, channel } })
+      })
       child.unref()
       return
     }
     const path = join(PACKAGE_ROOT, "sounds", `${sound}.wav`)
     if (!existsSync(path)) return
     const child = spawn(channel, [path], { detached: true, stdio: "ignore" })
-    child.on("error", () => {})
+    child.on("error", (error) => {
+      reportError("notify-adapter.sound", error, { detail: { sound, platform, channel } })
+    })
     child.unref()
-  } catch {
-    // Never throw: sound playback must not affect notification delivery.
+  } catch (error) {
+    reportError("notify-adapter.sound", error, { detail: { sound, platform } })
   }
 }

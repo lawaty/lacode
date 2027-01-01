@@ -934,6 +934,117 @@ const dirB = scratch()
   assert(rec?.daily === true && rec?.until === until, `a legacy daily record must stay cooling until its reset, got ${JSON.stringify(rec)}`)
 }
 
+// 28. per-minute/TPM quota is per-slot (not bucket-wide), uses short floor, not 900s quota base
+{
+  const dir = scratch()
+  const s = pool.state({
+    id: "tpm",
+    dir,
+    models: {
+      slots: [
+        { model: "google/gemma-3-27b-it", weight: 1, bucket: "google" },
+        { model: "google/gemini-2.5-flash", weight: 1, bucket: "google" },
+      ],
+    },
+  })
+  pool.ensureSlots(s, () => {})
+  s.dirReady = true
+  const raw = "generate_content_free_tier_input_token_count, limit: 250000, model: gemma-3-27b-it. FreeTier input tokens per minute limit exceeded on Free Tier. Please retry in 14.05s."
+  const realNow = Date.now
+  const now = 1_700_000_000_000
+  Date.now = () => now
+  try {
+    const rec = pool.recordStrike(s, "google/gemma-3-27b-it", "rate_limit", pool.statedCooldown(raw), undefined, undefined, raw)
+    assert(rec?.cause === "per-minute-quota", `per-minute TPM must classify as per-minute-quota, got ${rec?.cause}`)
+    assert(rec?.daily !== true, "per-minute TPM must not be daily")
+    // floor is 120s (RATE_LIMIT_MIN_COOLDOWN_MS); stated 14.05s is below floor => 120s
+    assert(rec?.until === now + 120_000, `per-minute TPM with 14.05s retry should floor to 120s, got delta ${(rec.until - now) / 1000}s`)
+    assert(rec?.until - now < 900_000, "per-minute TPM must NOT use 900s quota base")
+    assert(s.cooling.has("google/gemma-3-27b-it"), "struck model must be cooling")
+    assert(!s.cooling.has("google/gemini-2.5-flash"), "per-minute TPM must not cool sibling bucket model")
+  } finally {
+    Date.now = realNow
+  }
+}
+
+// 29. per-minute/TPM honours stated window when > floor
+{
+  const dir = scratch()
+  const s = pool.state({ id: "tpm2", dir, models: { slots: [{ model: "google/gemma-3-27b-it", weight: 1, bucket: "google" }] } })
+  pool.ensureSlots(s, () => {})
+  s.dirReady = true
+  const raw = "FreeTier input tokens per minute limit exceeded. Please retry in 150s."
+  const realNow = Date.now
+  const now = 1_700_000_100_000
+  Date.now = () => now
+  try {
+    const rec = pool.recordStrike(s, "google/gemma-3-27b-it", "rate_limit", pool.statedCooldown(raw), undefined, undefined, raw)
+    assert(rec?.cause === "per-minute-quota", `per-minute cause expected, got ${rec?.cause}`)
+    assert(rec?.until === now + 150_000, `stated 150s (>120s floor) should be used, got delta ${(rec.until - now) / 1000}s`)
+  } finally {
+    Date.now = realNow
+  }
+}
+
+// 30. overload is classified as overload but uses generic cooldown curve (not 900s quota)
+{
+  const dir = scratch()
+  const s = pool.state({ id: "overload", dir, modelsFile: PRESET })
+  pool.ensureSlots(s, () => {})
+  s.dirReady = true
+  const realNow = Date.now
+  const now = 1_700_000_200_000
+  Date.now = () => now
+  try {
+    const raw = "The inference service is overloaded. Please try again later."
+    const rec = pool.recordStrike(s, SLOT_MODELS[0], "overloaded", undefined, undefined, undefined, raw)
+    assert(rec?.cause === "overload", `overload cause must remain overload, got ${rec?.cause}`)
+    assert(s.cooling.has(SLOT_MODELS[0]), "overload must still create a cooldown record")
+    const delta = rec.until - now
+    assert(delta === 60_000, `overload should use generic 60s base cooldown, got ${delta / 1000}s`)
+    assert(delta < 900_000, "overload must NOT use 900s quota cooldown")
+  } finally {
+    Date.now = realNow
+  }
+}
+
+// 31. regression: daily text still daily-quota and bucket-wide; generic 429 not daily
+{
+  const dir = scratch()
+  const s = pool.state({
+    id: "regress-daily",
+    dir,
+    models: {
+      slots: [
+        { model: "google/a", weight: 1, bucket: "google" },
+        { model: "google/b", weight: 1, bucket: "google" },
+      ],
+    },
+  })
+  pool.ensureSlots(s, () => {})
+  s.dirReady = true
+  const realNow = Date.now
+  const now = 1_700_000_300_000
+  Date.now = () => now
+  try {
+    const dailyRaw = "Rate limit exceeded: free-models-per-day. Try again tomorrow."
+    const rec = pool.recordStrike(s, "google/a", "rate_limit", undefined, undefined, undefined, dailyRaw)
+    assert(rec?.cause === "daily-quota", `daily text must remain daily-quota, got ${rec?.cause}`)
+    assert(rec?.daily === true, "daily text must set daily=true")
+    assert(s.cooling.has("google/a") && s.cooling.has("google/b"), "daily quota must remain bucket-wide")
+
+    const dir2 = scratch()
+    const s2 = pool.state({ id: "regress-429", dir: dir2, modelsFile: PRESET })
+    pool.ensureSlots(s2, () => {})
+    s2.dirReady = true
+    const rec2 = pool.recordStrike(s2, SLOT_MODELS[0], "rate_limit", undefined, undefined, undefined, "429 Too Many Requests")
+    assert(rec2?.cause === "quota", `generic 429 should classify as quota, got ${rec2?.cause}`)
+    assert(rec2?.daily !== true, "generic 429 Too Many Requests must not be daily")
+  } finally {
+    Date.now = realNow
+  }
+}
+
 globalThis.fetch = realFetch
 for (const dir of made) rmSync(dir, { recursive: true, force: true })
 if (failures === 0) console.log("\nALL LIMIT CHECKS PASSED")

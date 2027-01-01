@@ -120,6 +120,19 @@ The reconciliation with US-7 is that **acceptance and endorsement are different 
 - [ ] Given a slot is at its weight, When the status view is requested, Then it is not marked as the slot the next spawn would take while any usable slot is below its weight; when every usable slot is at its weight, the least-loaded slot is marked next.
 - [ ] Given the pool is filling, When the status view is requested, Then it shows whether the next spawn is a normal pick or overflow.
 
+### US-60: Read-only operator pool CLI view
+**As an** operator, **I want** a local read-only `lacode pool` view, **so that** I can inspect pool state from the terminal without changing routing or exposing pool internals to the model.
+
+**Story ID(s) for tests:** US-60
+**Acceptance criteria:**
+- [ ] Given shared pool state exists, When `lacode pool [status]` renders a snapshot, Then it shows every slot with model, status, load/ceiling, cooldown remaining (`BACK`), per-slot agent-base counts (`AGENTS`), and optional bucket/reason when present.
+- [ ] Given slot state, When status is derived, Then it is one of `open` (not blocked by shared state; provider credentials/catalog not checked), `cooling`, `full`, `quarantined`, `standby`, `standby·armed` (standby trigger currently met per the shared routing predicate; credentials/catalog not checked), `standby·in`, `last-resort`, or `last-resort·in`.
+- [ ] Given claim/quarantine files, When the view computes load and health, Then expired claims are not counted toward load/full/active/`AGENTS` (runtime claim-expiry rules) and expired quarantine records do not mark a slot quarantined.
+- [ ] Given a non-ENOENT state/config read failure, When the view renders, Then the failure is surfaced as a `warning:` line rather than a zeroed/empty table.
+- [ ] Given `lacode pool watch [--interval ms]`, When it runs, Then it polls the shared state dir each tick (fresh state), uses the alternate screen only on a TTY, restores cursor/screen on quit/Ctrl-C, quits on `q`/Esc, and prints a single snapshot plus a stderr hint when not a TTY.
+- [ ] Given pool state has no priority-session concept, When the view renders, Then it shows `AGENTS` grouped by agent base and no priority-session field.
+- [ ] Given this is a local operator CLI view, When the feature is used, Then it does not expose pool tools to the model (consistent with existing internal-only status tooling).
+
 ### US-7: Non-free models still work
 **As a** user who wants a paid model in the pool, **I want** to supply any model list, **so that** the pool is not restricted to free tiers.
 
@@ -878,6 +891,7 @@ table was filled in.
 | US-4 | B | `tests/stories/b-provider-resilience.test.mjs`, `tests/pool-limits-test.mjs` |
 | US-5 | B | `tests/stories/b-slot-fill.test.mjs`, `tests/stories/b-provider-resilience.test.mjs`, `tests/pool-test.mjs`, `tests/pool-models-test.mjs` |
 | US-6 | B | `tests/stories/b-provider-resilience.test.mjs`, `tests/stories/b-slot-fill.test.mjs` |
+| US-60 | B | `tests/stories/b-pool-cli-view.test.mjs` |
 | US-7 | B | `tests/stories/b-provider-resilience.test.mjs`, `tests/pool-models-test.mjs` |
 | US-28 | B | `tests/stories/i-omniroute.test.mjs` |
 | US-31 | B | `tests/stories/b-provider-resilience.test.mjs`, `tests/stories/c-hang-recovery.test.mjs` |

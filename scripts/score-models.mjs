@@ -37,9 +37,10 @@
 //   a later run can compare.
 
 import { execFileSync, spawn } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
+import { pathToFileURL } from "node:url"
 import {
   MIN_CONTEXT,
   MIN_SCORE,
@@ -82,6 +83,60 @@ const PROBE_ATTEMPTS = 2 // one retry for a timeout or a dropped connection
 // that the provider is degraded. Stop spending the scan budget on the rest of
 // its catalogue; the previous rows are retained and a retry is scheduled.
 const PROVIDER_BREAKER_AFTER = 3
+
+// ── E6: score scan quota budget ─────────────────────────────────────────────
+// Providers whose account is shared across the whole scan: cap probed
+// candidates so one provider cannot burn the budget on a large catalogue.
+export const ACCOUNT_WINDOW_CAP = 12
+export const ACCOUNT_WINDOW_PROVIDERS = new Set([
+  "openrouter",
+  "console-openrouter",
+  "cloudflare-workers-ai",
+])
+// A paid-model credit/billing failure on a provider means the rest of that
+// provider's paid candidates will not recover this run; skip them.
+export const isPaidCreditKind = (kind) => kind === "credit"
+
+// Runtime limit records live next to the agent-pool state, honoring the same
+// HOME/XDG resolution the rest of the script uses for learned-tpm / failures.
+const limitStateDir = () =>
+  join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "opencode", "agent-pool")
+
+// Models with an active daily-exhausted record: until > now and
+// (cause === "daily-quota" || daily === true). Missing/unreadable files are
+// ignored; expired or other-cause records do not skip.
+export function readDailyExhaustedModels(dir = limitStateDir(), now = Date.now()) {
+  const exhausted = new Set()
+  let names
+  try {
+    names = readdirSync(dir)
+  } catch {
+    return exhausted
+  }
+  for (const name of names) {
+    if (!name.startsWith("limit.") || !name.endsWith(".json")) continue
+    const path = join(dir, name)
+    let rec
+    try {
+      rec = JSON.parse(readFileSync(path, "utf8"))
+    } catch {
+      continue
+    }
+    if (!rec || typeof rec.model !== "string") continue
+    const until = typeof rec.until === "number" ? rec.until : Date.parse(rec.until)
+    if (!Number.isFinite(until) || until <= now) continue
+    if (rec.cause === "daily-quota" || rec.daily === true) exhausted.add(rec.model)
+  }
+  return exhausted
+}
+
+// Cap to apply to a provider's candidates before probing. null means no cap
+// (use --max). Explicit --probe-models targeting opts a provider out of the cap.
+export const candidateCapFor = (provider, probeModels) => {
+  if (probeModels && probeModels.size > 0) return null
+  if (ACCOUNT_WINDOW_PROVIDERS.has(provider)) return ACCOUNT_WINDOW_CAP
+  return null
+}
 /**
  * Retry the same probe only when the next attempt has a chance. A known
  * exhausted balance or a permanent 401/403/404 will not recover in 300ms; the
@@ -160,8 +215,9 @@ const timeoutMs = Math.max(1_000, Number(value("--timeout", "12000")) || 12_000)
 const delayMs = Math.max(0, Number(value("--delay", "300")) || 300)
 const budgetMin = Math.max(1, Number(value("--budget-min", "30")) || 30)
 const budgetMs = budgetMin * 60_000
-const OUT = value("--out", DEFAULT_OUT)
-const writeResults = !has("--no-write")
+  const OUT = value("--out", DEFAULT_OUT)
+  const writeResults = !has("--no-write")
+  // module-level OUT/writeResults are used as defaults for main() options
 const freeOnlyFlag = has("--free-only")
 
 // ── discovery ───────────────────────────────────────────────────────────────
@@ -253,10 +309,10 @@ function buildProviderEntry(provider, rows) {
   }
 }
 
-function freeModels(provider) {
+function freeModels(provider, exec = execFileSync) {
   let text
   try {
-    text = execFileSync("opencode", ["models", "--verbose", provider], {
+    text = exec("opencode", ["models", "--verbose", provider], {
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
       stdio: ["ignore", "pipe", "ignore"],
@@ -310,7 +366,7 @@ export function paidReserveCandidate(provider = RESERVE_PROVIDER, now = Date.now
   }
 }
 
-function freeModelsAll() {
+function freeModelsAll(exec = execFileSync) {
   let text
   try {
     text = execFileSync("opencode", ["models", "--verbose"], {
@@ -449,14 +505,14 @@ process.on("exit", stopSessionServer)
  * One real request. Returns {ok, ms, reason}. A failure is named, never rounded
  * into a success, and `ms` is only reported for a request that actually ran.
  */
-async function probeDirect(candidate, provider) {
+async function probeDirect(candidate, provider, fetchFn = fetch) {
   const key = keyFor(provider)
   if (!key) return { ok: false, ms: null, reason: "no credential in auth.json" }
 
   const url = `${String(candidate.url).replace(/\/+$/, "")}/chat/completions`
   const started = performance.now()
   try {
-    const response = await fetch(url, {
+    const response = await fetchFn(url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -508,7 +564,7 @@ async function probeDirect(candidate, provider) {
   }
 }
 
-async function probeViaSession(candidate, provider) {
+async function probeViaSession(candidate, provider, fetchFn = fetch) {
   const started = performance.now()
   let promptStarted = null
   const directory = encodeURIComponent(process.cwd())
@@ -516,7 +572,7 @@ async function probeViaSession(candidate, provider) {
   let server = null
   try {
     server = await startSessionServer()
-    const createRes = await fetch(`${server.url}/session?directory=${directory}`, {
+    const createRes = await fetchFn(`${server.url}/session?directory=${directory}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ title: `score probe ${candidate.model}` }),
@@ -546,7 +602,7 @@ async function probeViaSession(candidate, provider) {
       return { ok: false, ms, reason: `no session id: ${createText.slice(0, 160)}`, status: createRes.status, kind: "unknown" }
     }
     promptStarted = performance.now()
-    const msgRes = await fetch(`${server.url}/session/${id}/message?directory=${directory}`, {
+    const msgRes = await fetchFn(`${server.url}/session/${id}/message?directory=${directory}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -605,7 +661,7 @@ async function probeViaSession(candidate, provider) {
   } finally {
     if (id && server) {
       try {
-        await fetch(`${server.url}/session/${id}?directory=${directory}`, { method: "DELETE" })
+         await fetchFn(`${server.url}/session/${id}?directory=${directory}`, { method: "DELETE" })
       } catch {}
     }
   }
@@ -617,9 +673,9 @@ function usesSession(provider, candidate) {
   return url.length === 0 || url.includes("${")
 }
 
-async function probe(candidate, provider) {
-  if (usesSession(provider, candidate)) return probeViaSession(candidate, provider)
-  const outcome = await probeDirect(candidate, provider)
+async function probe(candidate, provider, fetchFn = fetch) {
+  if (usesSession(provider, candidate)) return probeViaSession(candidate, provider, fetchFn)
+  const outcome = await probeDirect(candidate, provider, fetchFn)
   if (outcome.ok) return outcome
   // A provider whose direct URL is misconfigured can still be reachable
   // through opencode's own provider resolution. A real 401/404 is worth the
@@ -629,7 +685,7 @@ async function probe(candidate, provider) {
     outcome.kind === "not-served" ||
     /invalid request path|could not route/i.test(String(outcome.reason ?? ""))
   ) {
-    return probeViaSession(candidate, provider)
+    return probeViaSession(candidate, provider, fetchFn)
   }
   return outcome
 }
@@ -654,7 +710,15 @@ function score(row) {
 const pad = (s, n) => String(s).padEnd(n)
 const padL = (s, n) => String(s).padStart(n)
 
-async function main() {
+export async function main({
+  exec = execFileSync,
+  fetchFn = fetch,
+  limitDir = null,
+  now = Date.now(),
+  out = OUT,
+  write = writeResults,
+} = {}) {
+  const resolvedLimitDir = limitDir ?? limitStateDir()
   const currentPoolText = (() => {
     if (!currentPoolPath) return ""
     try {
@@ -664,7 +728,7 @@ async function main() {
     }
   })()
   const excludedProviders = parsePoolDirectives(currentPoolText)
-  let scanned = providers ? providers.map((provider) => freeModels(provider)) : freeModelsAll()
+  let scanned = providers ? providers.map((provider) => freeModels(provider, exec)) : freeModelsAll(exec)
   if (excludedProviders.size > 0) {
     scanned = scanned.filter((entry) => !excludedProviders.has(entry.provider))
     if (scanned.length === 0) console.log(c.yellow(`every provider was excluded by pool.txt directives; nothing to probe`))
@@ -701,6 +765,10 @@ async function main() {
   const deadline = Date.now() + budgetMs
   const skippedProviders = []
   let budgetHit = false
+  // E6: once a paid credit/billing failure lands on a provider, skip its
+  // remaining paid candidates this run (free candidates are unaffected).
+  const paidCreditSkippedProviders = new Set()
+  let paidCreditSkipped = 0
 
   for (const entry of scanned) {
     if (Date.now() >= deadline) {
@@ -714,10 +782,20 @@ async function main() {
       results.push({ provider: entry.provider, error: entry.error, rows: [], excluded: [] })
       continue
     }
-    const candidates = entry.models.slice(0, maxPerProvider)
+    const cap = candidateCapFor(entry.provider, probeModels)
+    const capped = cap != null ? entry.models.slice(0, cap) : entry.models
+    if (cap != null && entry.models.length > cap) {
+      console.log(c.grey(`  account-window cap: ${entry.models.length} -> ${cap} candidate(s) for ${entry.provider}`))
+    }
+    const dailyExhausted = readDailyExhaustedModels(resolvedLimitDir, now)
+    const candidates = capped
+      .filter((candidate) => !dailyExhausted.has(candidate.model))
+      .slice(0, maxPerProvider)
+    const dailySkipped = capped.length - candidates.length
     console.log(`\n${c.bold(c.cyan(`${symbols.arrow} ${entry.provider} — ${candidates.length} candidate(s)`))}`)
     const scopeNotes = []
     if (entry.models.length > candidates.length) scopeNotes.push(`of ${entry.models.length}`)
+    if (dailySkipped) scopeNotes.push(`${dailySkipped} skipped (daily-exhausted)`)
     if (entry.excluded.length) scopeNotes.push(`${entry.excluded.length} excluded (context < ${minContext})`)
     if (scopeNotes.length) console.log(c.grey(`  ${scopeNotes.join(", ")}`))
     if (entry.excluded.length) {
@@ -744,14 +822,26 @@ async function main() {
           break
         }
         progress.update(index, candidate.model)
-        let outcome = await probe(candidate, entry.provider)
+        // E6: skip remaining paid candidates on a provider that already had a
+        // paid credit/billing failure this run. Free candidates are unaffected.
+        if (!candidate.free && paidCreditSkippedProviders.has(entry.provider)) {
+          paidCreditSkipped++
+          console.log(c.grey(`  ${symbols.warn} skipping paid ${candidate.model.replace(`${entry.provider}/`, "")} — ${entry.provider} already had a paid credit failure this run`))
+          continue
+        }
+        let outcome = await probe(candidate, entry.provider, fetchFn)
         for (let attempt = 1; attempt < PROBE_ATTEMPTS && !outcome.ok && retryableProbe(outcome); attempt++) {
           console.log(c.yellow(`  ${symbols.warn} retrying ${candidate.model.replace(`${entry.provider}/`, "")} after ${String(outcome.reason).slice(0, 60)}`))
           await sleep(delayMs)
           progress.update(index, candidate.model)
-          outcome = await probe(candidate, entry.provider)
+          outcome = await probe(candidate, entry.provider, fetchFn)
         }
         const kind = outcome.kind ?? classifyFailure({ status: outcome.status, reason: outcome.reason })
+        // E6: a paid credit/billing failure on this provider means its remaining
+        // paid candidates will not recover this run; skip them (free ones stay).
+        if (!outcome.ok && candidate.free === false && isPaidCreditKind(kind)) {
+          paidCreditSkippedProviders.add(entry.provider)
+        }
         // Only cheap-failure kinds that also stall the scan count toward the
         // breaker. A rate limit is deliberately NOT included: a 429 answers in
         // milliseconds, so truncating on it saves little, and it would leave the
@@ -878,13 +968,13 @@ async function main() {
   }
 
   // Previous scores let a transient outage keep the pool it had.
-  const previousScores = (() => {
-    try {
-      return JSON.parse(readFileSync(OUT, "utf8"))
-    } catch {
-      return null
-    }
-  })()
+      const previousScores = (() => {
+        try {
+          return JSON.parse(readFileSync(out, "utf8"))
+        } catch {
+          return null
+        }
+      })()
   // The runtime's own learned tokens/minute floor (src/lib/pool.ts). A model
   // below it is dropped at load, so never select it: fill the slot with the next
   // candidate instead of promising a slot that disappears.
@@ -956,9 +1046,9 @@ async function main() {
     )
   }
 
-  if (writeResults) {
+  if (write) {
     try {
-      mkdirSync(dirname(OUT), { recursive: true })
+      mkdirSync(dirname(out), { recursive: true })
       // A provider the budget skipped has no current rows. Carry its previous
       // entry forward verbatim so the next run still sees it and selectPool can
       // keep its rankable models.
@@ -1022,8 +1112,8 @@ async function main() {
           ...carried,
         ],
       }
-      writeFileSync(OUT, JSON.stringify(payload, null, 2) + "\n")
-      console.log(`\n${c.green(`${symbols.ok} wrote ${OUT}`)}`)
+      writeFileSync(out, JSON.stringify(payload, null, 2) + "\n")
+      console.log(`\n${c.green(`${symbols.ok} wrote ${out}`)}`)
     } catch (error) {
       console.error(`\ncould not write ${OUT}: ${String(error?.message ?? error)}`)
       process.exitCode = 1
@@ -1031,7 +1121,10 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error(String(error?.stack ?? error))
-  process.exitCode = 1
-})
+// Run as a CLI only when executed directly; importing for tests does not start a scan.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((error) => {
+    console.error(String(error?.stack ?? error))
+    process.exitCode = 1
+  })
+}

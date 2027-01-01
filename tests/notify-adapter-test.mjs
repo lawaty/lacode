@@ -159,18 +159,39 @@ test("have treats a throwing exec seam as absent and reports debug without throw
 
 test("sessionBusEnv is empty when the bus address is already set", () => {
   const previous = process.env.DBUS_SESSION_BUS_ADDRESS
+  const previousRuntime = process.env.XDG_RUNTIME_DIR
   process.env.DBUS_SESSION_BUS_ADDRESS = "unix:path=/tmp/already-set-bus"
+  process.env.XDG_RUNTIME_DIR = "/tmp/xdg-runtime"
   try {
     assert.deepEqual(sessionBusEnv(), {})
   } finally {
     if (previous === undefined) delete process.env.DBUS_SESSION_BUS_ADDRESS
     else process.env.DBUS_SESSION_BUS_ADDRESS = previous
+    if (previousRuntime === undefined) delete process.env.XDG_RUNTIME_DIR
+    else process.env.XDG_RUNTIME_DIR = previousRuntime
+  }
+})
+
+test("sessionBusEnv honors XDG_RUNTIME_DIR when DBUS_SESSION_BUS_ADDRESS is unset", () => {
+  const previous = process.env.DBUS_SESSION_BUS_ADDRESS
+  const previousRuntime = process.env.XDG_RUNTIME_DIR
+  delete process.env.DBUS_SESSION_BUS_ADDRESS
+  process.env.XDG_RUNTIME_DIR = "/tmp/xdg-runtime"
+  try {
+    assert.deepEqual(sessionBusEnv(), { DBUS_SESSION_BUS_ADDRESS: "unix:path=/tmp/xdg-runtime/bus" })
+  } finally {
+    if (previous === undefined) delete process.env.DBUS_SESSION_BUS_ADDRESS
+    else process.env.DBUS_SESSION_BUS_ADDRESS = previous
+    if (previousRuntime === undefined) delete process.env.XDG_RUNTIME_DIR
+    else process.env.XDG_RUNTIME_DIR = previousRuntime
   }
 })
 
 test("sessionBusEnv falls back to /run/user/<uid>/bus when unset", () => {
   const previous = process.env.DBUS_SESSION_BUS_ADDRESS
+  const previousRuntime = process.env.XDG_RUNTIME_DIR
   delete process.env.DBUS_SESSION_BUS_ADDRESS
+  delete process.env.XDG_RUNTIME_DIR
   try {
     const uid = typeof process.getuid === "function" ? process.getuid() : undefined
     if (uid === undefined) assert.deepEqual(sessionBusEnv(), {})
@@ -178,6 +199,8 @@ test("sessionBusEnv falls back to /run/user/<uid>/bus when unset", () => {
   } finally {
     if (previous === undefined) delete process.env.DBUS_SESSION_BUS_ADDRESS
     else process.env.DBUS_SESSION_BUS_ADDRESS = previous
+    if (previousRuntime === undefined) delete process.env.XDG_RUNTIME_DIR
+    else process.env.XDG_RUNTIME_DIR = previousRuntime
   }
 })
 
@@ -499,6 +522,10 @@ test("freedesktopAdapter.notify plain non-trackable has exact argv", () => {
   const calls = []
   const fakeExec = (command, args, options) => {
     calls.push({ command, args: [...args], options })
+    // No daemon probe tools available in this test.
+    if (command === "sh" && String(args[1]).includes("command -v")) {
+      return { ok: false, stdout: "", stderr: "" }
+    }
     return { ok: true, stdout: "", stderr: "" }
   }
   const result = freedesktopAdapter.notify(
@@ -507,9 +534,10 @@ test("freedesktopAdapter.notify plain non-trackable has exact argv", () => {
   )
   assert.equal(result.ok, true)
   assert.equal(result.channel, "notify-send")
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0].command, "notify-send")
-  assert.deepEqual(calls[0].args, [
+  const notifyCalls = calls.filter((c) => c.command === "notify-send")
+  assert.equal(notifyCalls.length, 1)
+  assert.equal(notifyCalls[0].command, "notify-send")
+  assert.deepEqual(notifyCalls[0].args, [
     "T",
     "M",
     "--app-name=LaCode",
@@ -517,7 +545,7 @@ test("freedesktopAdapter.notify plain non-trackable has exact argv", () => {
     "--icon=utilities-terminal",
     "--expire-time=0",
   ])
-  assert.equal(calls[0].options.extraFd, undefined)
+  assert.equal(notifyCalls[0].options.extraFd, undefined)
 })
 
 test("freedesktopAdapter.probe reports availability from injected exec", () => {
@@ -571,6 +599,9 @@ test("freedesktopAdapter.notify actionable trackable fallback uses --print-id", 
     const calls = []
     const fakeExec = (command, args, options) => {
       calls.push({ command, args: [...args], options })
+      if (command === "sh" && String(args[1]).includes("command -v")) {
+        return { ok: false, stdout: "", stderr: "" }
+      }
       if (args.includes("--help")) {
         return { ok: true, stdout: "--print-id\n--action=ACTION:...", stderr: "", detail: undefined }
       }
@@ -582,7 +613,7 @@ test("freedesktopAdapter.notify actionable trackable fallback uses --print-id", 
     )
     assert.equal(result.ok, true)
     assert.equal(result.action, "once")
-    const mainCall = calls.find((c) => !c.args.includes("--help"))
+    const mainCall = calls.find((c) => c.command === "notify-send" && !c.args.includes("--help"))
     assert.ok(mainCall)
     assert.deepEqual(mainCall.args, [
       "T",
@@ -618,6 +649,9 @@ test("freedesktopAdapter.notify degrades when notify-send --help lacks --action 
     const calls = []
     const fakeExec = (command, args, options) => {
       calls.push({ command, args: [...args], options })
+      if (command === "sh" && String(args[1]).includes("command -v")) {
+        return { ok: false, stdout: "", stderr: "" }
+      }
       if (args.includes("--help")) {
         // Has --id-fd/--print-id style support fields but NO --action
         return { ok: true, stdout: "--print-id\n--expire-time=TIME", stderr: "", detail: undefined }
@@ -630,7 +664,7 @@ test("freedesktopAdapter.notify degrades when notify-send --help lacks --action 
     )
     assert.equal(result.ok, true)
     assert.equal(result.action, undefined)
-    const mainCall = calls.find((c) => !c.args.includes("--help"))
+    const mainCall = calls.find((c) => c.command === "notify-send" && !c.args.includes("--help"))
     assert.ok(mainCall)
     // No --action args
     assert.ok(!mainCall.args.some((a) => String(a).startsWith("--action=")), "must not include --action args")
@@ -667,6 +701,9 @@ test("freedesktopAdapter.notify with --action present sets actionable timeout an
     const calls = []
     const fakeExec = (command, args, options) => {
       calls.push({ command, args: [...args], options })
+      if (command === "sh" && String(args[1]).includes("command -v")) {
+        return { ok: false, stdout: "", stderr: "" }
+      }
       if (args.includes("--help")) {
         return { ok: true, stdout: "--action=ACTION:...\n--print-id", stderr: "", detail: undefined }
       }
@@ -678,7 +715,7 @@ test("freedesktopAdapter.notify with --action present sets actionable timeout an
     )
     assert.equal(result.ok, true)
     assert.equal(result.action, "always")
-    const mainCall = calls.find((c) => !c.args.includes("--help"))
+    const mainCall = calls.find((c) => c.command === "notify-send" && !c.args.includes("--help"))
     assert.ok(mainCall)
     assert.ok(mainCall.args.includes("--action=once=Allow once"))
     assert.ok(mainCall.args.includes("--action=always=Always allow"))
@@ -702,6 +739,9 @@ test("freedesktopAdapter.notify id-fd trackable writes id and does not throw", (
     const calls = []
     const fakeExec = (command, args, options) => {
       calls.push({ command, args: [...args], options })
+      if (command === "sh" && String(args[1]).includes("command -v")) {
+        return { ok: false, stdout: "", stderr: "" }
+      }
       if (args.includes("--help")) {
         return { ok: true, stdout: "--id-fd=FD", stderr: "", detail: undefined }
       }
@@ -722,7 +762,7 @@ test("freedesktopAdapter.notify id-fd trackable writes id and does not throw", (
     }
     assert.equal(thrown, null)
     assert.equal(result.ok, true)
-    const mainCall = calls.find((c) => !c.args.includes("--help"))
+    const mainCall = calls.find((c) => c.command === "notify-send" && !c.args.includes("--help"))
     assert.ok(mainCall)
     assert.ok(!mainCall.args.includes("--print-id"), "id-fd path must not use --print-id")
     assert.ok(mainCall.args.includes("--id-fd=3"), "must use --id-fd=3")
@@ -734,6 +774,76 @@ test("freedesktopAdapter.notify id-fd trackable writes id and does not throw", (
     rmSync(state, { recursive: true, force: true })
     resetNotifyIdFdSupport()
   }
+})
+
+test("freedesktopAdapter.notify returns ok:false when daemon probe tool is available but GetCapabilities fails", () => {
+  const calls = []
+  const fakeExec = (command, args, options) => {
+    calls.push({ command, args: [...args], options })
+    if (command === "sh" && String(args[1]).includes("command -v gdbus")) {
+      return { ok: true, stdout: "/usr/bin/gdbus\n", stderr: "" }
+    }
+    if (command === "gdbus") {
+      return { ok: false, stdout: "", stderr: "Error: no session bus", detail: undefined }
+    }
+    return { ok: true, stdout: "", stderr: "" }
+  }
+  const result = freedesktopAdapter.notify(
+    { title: "T", message: "M", urgency: "normal", icon: "utilities-terminal" },
+    { exec: fakeExec, platform: "linux" },
+  )
+  assert.equal(result.ok, false)
+  assert.equal(result.channel, "notify-send")
+  assert.equal(result.detail, "Error: no session bus")
+  assert.ok(calls.some((c) => c.command === "gdbus"), "probe must be attempted")
+  assert.equal(calls.filter((c) => c.command === "notify-send").length, 0, "notify-send must not be invoked")
+})
+
+test("freedesktopAdapter.notify invokes notify-send when daemon probe succeeds", () => {
+  const calls = []
+  const fakeExec = (command, args, options) => {
+    calls.push({ command, args: [...args], options })
+    if (command === "sh" && String(args[1]).includes("command -v gdbus")) {
+      return { ok: true, stdout: "/usr/bin/gdbus\n", stderr: "" }
+    }
+    if (command === "gdbus") {
+      return { ok: true, stdout: "(...)\n", stderr: "" }
+    }
+    if (command === "notify-send") {
+      return { ok: true, stdout: "", stderr: "" }
+    }
+    return { ok: false, stdout: "", stderr: "" }
+  }
+  const result = freedesktopAdapter.notify(
+    { title: "T", message: "M", urgency: "normal", icon: "utilities-terminal" },
+    { exec: fakeExec, platform: "linux" },
+  )
+  assert.equal(result.ok, true)
+  assert.equal(result.channel, "notify-send")
+  assert.equal(calls.filter((c) => c.command === "gdbus").length, 1)
+  assert.equal(calls.filter((c) => c.command === "notify-send").length, 1)
+})
+
+test("freedesktopAdapter.notify keeps existing notify-send behavior when no probe tools are available", () => {
+  const calls = []
+  const fakeExec = (command, args, options) => {
+    calls.push({ command, args: [...args], options })
+    if (command === "sh" && String(args[1]).includes("command -v")) {
+      return { ok: false, stdout: "", stderr: "" }
+    }
+    if (command === "notify-send") {
+      return { ok: true, stdout: "", stderr: "" }
+    }
+    return { ok: false, stdout: "", stderr: "" }
+  }
+  const result = freedesktopAdapter.notify(
+    { title: "T", message: "M", urgency: "normal", icon: "utilities-terminal" },
+    { exec: fakeExec, platform: "linux" },
+  )
+  assert.equal(result.ok, true)
+  assert.equal(result.channel, "notify-send")
+  assert.equal(calls.filter((c) => c.command === "notify-send").length, 1)
+  assert.ok(!calls.some((c) => c.command === "gdbus" || c.command === "dbus-send" || c.command === "busctl"))
 })
 
 // ---------------------------------------------------------------------------

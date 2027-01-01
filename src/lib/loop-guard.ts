@@ -84,6 +84,7 @@ export function noteCall(
   tool: string,
   input: Record<string, unknown> | undefined,
 ): LoopTrip | null {
+  if (!input || typeof input !== "object" || Object.keys(input).length === 0) return null
   const s = session(state, sessionID)
   const sig = toolSignature(tool, input)
   s.recent.push(sig)
@@ -97,7 +98,7 @@ export function noteCall(
       return tripOnce(state, {
         kind: "loop",
         sessionID,
-        reason: `repeating action pattern: ${distinct} distinct tool call(s) in last ${s.recent.length} with no successful edit`,
+        reason: `repeating action pattern: ${distinct} distinct tool call(s) in last ${s.recent.length}`,
         distinct,
         window: s.recent.length,
       })
@@ -121,9 +122,11 @@ export function noteToolResult(state: LoopGuardState, sessionID: string, tool: s
   if (!isEditTool(tool)) return
   const s = session(state, sessionID)
   s.stepsSinceEdit = 0
-  s.recent = [] // successful edit means progress; reset novelty window
 }
 
 export function resetSession(state: LoopGuardState, sessionID: string): void {
   state.sessions.delete(sessionID)
+  for (const key of Array.from(state.tripped)) {
+    if (key.includes(`:${sessionID}:`)) state.tripped.delete(key)
+  }
 }
