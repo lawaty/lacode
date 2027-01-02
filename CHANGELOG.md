@@ -9,6 +9,13 @@ commit as the changelog entry it describes.
 
 ## [Unreleased]
 
+## [3.0.0-beta.22] — probe cooldown and bucket guard fixes (2027-01-02)
+
+### Fixed
+
+- Failed near-expiry cooldown probes for non-daily quota records now re-arm a fresh quota cooldown instead of letting the window lapse and looping on a still-limited model (beam-contributor).
+- Bucket-wide strikes no longer overwrite a sibling's longer quota/daily cooldown; the directly struck model still escalates strikes while preserving a longer window, and provider-stated resets remain authoritative.
+
 ## [3.0.0-beta.21] — consolidated pool-refresh notifications (2027-01-02)
 
 ### Fixed

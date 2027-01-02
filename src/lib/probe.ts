@@ -419,6 +419,20 @@ const probeOne = async (client: ProbeClient, opts: ProbeOptions, model: string, 
           strikes = recorded?.strikes
           kind = "benched"
         }
+      } else if (
+        wasQuota &&
+        existingStrike?.daily !== true &&
+        existingStrike?.cause !== "daily-quota" &&
+        isLimitText(text)
+      ) {
+        // Cooling/manual probe confirmed the provider is still rate-limiting a
+        // non-daily quota record, but gave no parseable window. Re-arm a fresh
+        // quota cooldown instead of letting the old near-expiry window lapse and
+        // re-select the slot into the same 429 loop. Success still clears above;
+        // non-limit failures and daily records remain untouched.
+        const recorded = recordStrike(s, model, shortReason(text), undefined, "quota", undefined, text)
+        strikes = recorded?.strikes
+        kind = "cooling"
       }
     }
     const still = readLimits(s).get(model)

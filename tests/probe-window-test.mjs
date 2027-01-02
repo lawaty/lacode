@@ -165,6 +165,54 @@ const DAILY_REASON = "used the 10,000 neurons daily limit"
   assert(stub.calls.prompts.length === 0, "no probe request for daily 5h record")
 }
 
+// Case 7: near-expiry non-daily quota record is re-armed on a confirmed limit probe.
+{
+  const dir = scratch()
+  const model = SLOT_MODELS[6 % SLOT_MODELS.length]
+  const s = pool.state({ id: "pw-quota-rearm", dir, modelsFile: PRESET })
+  pool.init(s, () => {})
+  pool.ensureSlots(s, () => {})
+  s.dirReady = true
+  const now = Date.now()
+  pool.recordStrike(s, model, "usage limit reached", undefined, "quota", now + 10 * 60 * 1000)
+  const before = pool.readLimits(s).get(model)
+  assert(before?.cause === "quota", `record cause must be quota, got ${before?.cause}`)
+  assert(before?.daily !== true, "record must not be daily")
+  assert(before?.until === now + 10 * 60 * 1000, "precondition: 10m until")
+
+  const stub = stubClient({ [model]: "Rate limit exceeded. Please try again later." })
+  const report = await probe.probeCooling(stub, { state: s, directory: "/tmp", models: [model], now: () => now })
+  assert(report.outcomes.length === 1, `quota 10m record must be probed, got ${report.outcomes.length}`)
+  const after = pool.readLimits(s).get(model)
+  assert((after?.until ?? 0) >= now + 15 * 60 * 1000, `quota until must be re-armed to >=15m, got ${((after?.until ?? 0) - now) / 1000}s`)
+  assert((after?.until ?? 0) > (before?.until ?? 0), `quota until must be later than old: ${before?.until} -> ${after?.until}`)
+  assert(after?.cause === "quota", `cause must remain quota, got ${after?.cause}`)
+  assert(after?.strikes === 2, `strikes must increment to 2, got ${after?.strikes}`)
+  assert(after?.daily !== true, "record must remain non-daily")
+}
+
+// Case 8: near-expiry non-daily quota record is NOT extended on a non-limit failure.
+{
+  const dir = scratch()
+  const model = SLOT_MODELS[7 % SLOT_MODELS.length]
+  const s = pool.state({ id: "pw-quota-nolimit", dir, modelsFile: PRESET })
+  pool.init(s, () => {})
+  pool.ensureSlots(s, () => {})
+  s.dirReady = true
+  const now = Date.now()
+  pool.recordStrike(s, model, "usage limit reached", undefined, "quota", now + 10 * 60 * 1000)
+  const before = pool.readLimits(s).get(model)
+  assert(before?.cause === "quota", "record cause must be quota")
+
+  const stub = stubClient({ [model]: "internal server error" })
+  const report = await probe.probeCooling(stub, { state: s, directory: "/tmp", models: [model], now: () => now })
+  assert(report.outcomes.length === 1, `quota 10m record must be probed, got ${report.outcomes.length}`)
+  const after = pool.readLimits(s).get(model)
+  assert(after?.until === before?.until, `non-limit failure must not extend window: ${before?.until} -> ${after?.until}`)
+  assert(after?.cause === "quota", `cause must remain quota, got ${after?.cause}`)
+  assert(after?.strikes === before?.strikes, `strikes must not change on non-limit failure: ${before?.strikes} -> ${after?.strikes}`)
+}
+
 for (const dir of made) rmSync(dir, { recursive: true, force: true })
 globalThis.fetch = realFetch
 if (failures === 0) console.log("\nALL PROBE WINDOW CHECKS PASSED")

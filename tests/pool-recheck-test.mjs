@@ -136,8 +136,13 @@ const cooling = (id, dir, models, ms, reason = "quota") => {
   assert(stub.calls.deleted.length === 1, `the probe session must be deleted, deleted: ${stub.calls.deleted.join(", ")}`)
 }
 
-// --- a model that is still limited keeps its window, and does not lose it ------
+// --- a model still limited (no stated window, non-daily quota) re-arms a fresh cooldown ------
 {
+  // P1 contract: a limit-classified probe failure with no provider-stated window
+  // must NOT preserve a near-expiry quota cooldown, or the slot lapses and gets
+  // re-routed into the same 429 loop. It re-arms a fresh quota backoff and
+  // increments the strike count (real limit evidence), while keeping quota/daily
+  // classification. Daily/non-limit cases are covered in tests/probe-window-test.mjs (cases 7-8).
   const dir = scratch()
   const model = SLOT_MODELS[1]
   const s = cooling("probe-limited", dir, [model], 10 * 60 * 1000)
@@ -147,14 +152,13 @@ const cooling = (id, dir, models, ms, reason = "quota") => {
   const report = await probe.probeCooling(stub, { state: s, directory: "/tmp", models: [model] })
 
   assert(report.kept.includes(model) && !report.cleared.includes(model), `a limited model must stay benched, got ${JSON.stringify(report)}`)
-  assert(report.changed === false, "a probe that confirms the cooldown changed nothing, and must say nothing")
+  assert(report.changed === true, "a re-armed cooldown is a real change and must be reported")
   const after = pool.readLimits(s).get(model)
   assert(after, "the cooldown file must survive a failed probe")
-  // THE load-bearing assertion: a probe must never lengthen the window it is
-  // checking, or repeated probes would drive it to the cap and no probe could ever
-  // pass again.
-  assert(after.until === before.until, `the window must not grow: ${before.until} -> ${after.until}`)
-  assert(after.strikes === before.strikes, `the strike count must not grow: ${before.strikes} -> ${after.strikes}`)
+  assert(after.until > before.until, `a no-stated-window limit probe must re-arm a fresh quota window: ${before.until} -> ${after.until}`)
+  assert(after.strikes === before.strikes + 1, `a real limit probe must increment strikes: ${before.strikes} -> ${after.strikes}`)
+  assert(after.cause === "quota", `cause must remain quota, got ${after.cause}`)
+  assert(after.daily !== true, "non-daily quota must not become daily")
 }
 
 // --- a window the provider STATES is the one thing a failed probe may update ---

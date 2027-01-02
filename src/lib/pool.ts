@@ -2159,6 +2159,50 @@ export function recordStrike(s: State, model: string, reason: string, stated?: n
   let strike: Strike | undefined
   for (const target of targets) {
     const record: Strike = { model: target, until, strikes, reason, last: now, cause: daily ? "daily-quota" : (perMinute ? "per-minute-quota" : effectiveCause), ...(daily ? { daily: true } : {}) }
+    const existing = s.strikes.get(target) ?? s.cooling.get(target)
+    // Never shorten a longer quota cooldown already on record (notably a daily reset).
+    // Preserve the existing record/limit file, but the target is still struck.
+    // Generic/transient (other/overload) records keep the old overwrite behavior.
+    // A provider-stated reset is authoritative for the directly struck model; it must win there.
+    // Bucket siblings keep P2 preservation (do not downgrade a longer quota window).
+    const existingQuotaType = !!existing && (
+      existing.daily === true ||
+      existing.cause === "daily-quota" ||
+      existing.cause === "quota" ||
+      existing.cause === "per-minute-quota" ||
+      isDailyQuotaReason(existing.reason ?? "") ||
+      isPerMinuteQuotaReason(existing.reason ?? "") ||
+      isQuotaReason(existing.reason ?? "")
+    )
+    if (existing && existing.until > record.until && existingQuotaType && (target !== model || !statedOk)) {
+      if (target !== model) {
+        // Bucket sibling: preserve existing longer quota record/file (P2), but clear stale verification.
+        s.cooling.set(target, existing)
+        s.strikes.set(target, existing)
+        s.verifiedAt.delete(target)
+        continue
+      }
+      // Directly struck model (no authoritative stated reset): keep real strike escalation,
+      // but do not shorten the longer quota window.
+      const keepDaily = existing.daily === true || record.daily === true
+      const merged: Strike = {
+        ...record,
+        until: existing.until,
+        ...(keepDaily ? { daily: true, cause: "daily-quota" as const } : {}),
+      }
+      s.cooling.set(target, merged)
+      s.strikes.set(target, merged)
+      s.verifiedAt.delete(target)
+      const path = join(s.dir, limitFile(target))
+      try {
+        writeFileSync(`${path}.tmp`, JSON.stringify(merged))
+        renameSync(`${path}.tmp`, path)
+      } catch {
+        /* cooldown stays local to this process */
+      }
+      strike = merged
+      continue
+    }
     s.cooling.set(target, record)
     s.strikes.set(target, record)
     s.verifiedAt.delete(target)

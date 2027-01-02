@@ -9,7 +9,7 @@
 // Run with: node --test tests/pool-bucket-test.mjs
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -171,6 +171,119 @@ test("an empty response is benched longer than a generic blip and escalates", ()
     assert.equal(second.strikes, 2)
     assert.ok(secondUntil - Date.now() >= 18 * 60 * 1000 - 2000)
     assert.ok(secondUntil > firstUntil)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a shorter bucket-wide strike does not downgrade a sibling's longer daily cooldown", () => {
+  const parsed = parseTextSlots("mistral/a 1 b:mistral\nmistral/b 1 b:mistral\n", "test")
+  const { s, dir } = scratchState(parsed.slots)
+  const limitPath = (model) => join(dir, `limit.${model.replace(/[^a-zA-Z0-9._-]/g, "__")}.json`)
+  try {
+    // Seed sibling B with a longer daily cooldown (direct fixture, like the live incident).
+    const dailyUntil = Date.now() + 6 * 60 * 60 * 1000
+    const bSeed = {
+      model: "mistral/b",
+      until: dailyUntil,
+      strikes: 2,
+      reason: "Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free",
+      last: Date.now() - 60_000,
+      cause: "daily-quota",
+      daily: true,
+    }
+    s.cooling.set("mistral/b", bSeed)
+    s.strikes.set("mistral/b", bSeed)
+    const bFileBefore = { ...bSeed }
+    writeFileSync(limitPath("mistral/b"), JSON.stringify(bFileBefore))
+
+    // A shorter quota/rate-limit strike on A must not shorten B's daily record.
+    const strike = recordStrike(s, "mistral/a", "rate_limit", 60_000)
+
+    const aAfter = s.cooling.get("mistral/a")
+    const bAfter = s.cooling.get("mistral/b")
+    const bFileAfter = JSON.parse(readFileSync(limitPath("mistral/b"), "utf8"))
+    const aFileAfter = JSON.parse(readFileSync(limitPath("mistral/a"), "utf8"))
+
+    // A got the new (shorter, rate-limit-min-floored) record.
+    assert.equal(aAfter.daily, undefined)
+    assert.equal(aAfter.reason, "rate_limit")
+    assert.equal(strike.model, "mistral/a")
+    assert.equal(strike.until, aAfter.until)
+    assert.equal(strike.daily, undefined)
+    assert.equal(aFileAfter.until, aAfter.until)
+    assert.equal(aFileAfter.daily, undefined)
+
+    // B keeps its original longer daily record and limit file untouched.
+    assert.ok(bSeed.until > aAfter.until, "precondition: seeded daily must be longer than the new strike")
+    assert.equal(bAfter.until, bSeed.until, "B's longer daily until must be preserved")
+    assert.equal(bAfter.daily, true)
+    assert.equal(bAfter.cause, "daily-quota")
+    assert.equal(bAfter.reason, bSeed.reason)
+    assert.equal(bAfter.strikes, bSeed.strikes)
+    assert.equal(bFileAfter.until, bFileBefore.until)
+    assert.equal(bFileAfter.daily, true)
+    assert.equal(bFileAfter.reason, bFileBefore.reason)
+    assert.equal(bFileAfter.cause, bFileBefore.cause)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a later bucket-wide strike still overwrites a shorter existing sibling cooldown", () => {
+  const parsed = parseTextSlots("mistral/a 1 b:mistral\nmistral/b 1 b:mistral\n", "test")
+  const { s, dir } = scratchState(parsed.slots)
+  const limitPath = (model) => join(dir, `limit.${model.replace(/[^a-zA-Z0-9._-]/g, "__")}.json`)
+  try {
+    // Seed B with a short cooldown (direct fixture so it is deterministically shorter).
+    const short = { model: "mistral/b", until: Date.now() + 30_000, strikes: 1, reason: "rate_limit", last: Date.now(), cause: "quota" }
+    s.cooling.set("mistral/b", short)
+    s.strikes.set("mistral/b", short)
+
+    // A later/longer quota strike on A should overwrite B.
+    recordStrike(s, "mistral/a", "quota", 10 * 60 * 1000)
+    const aAfter = s.cooling.get("mistral/a")
+    const bAfter = s.cooling.get("mistral/b")
+    const bFileAfter = JSON.parse(readFileSync(limitPath("mistral/b"), "utf8"))
+
+    assert.ok(aAfter.until > short.until)
+    assert.equal(bAfter.until, aAfter.until, "shorter sibling cooldown should be overwritten by later strike")
+    assert.equal(bAfter.reason, "quota")
+    assert.equal(bFileAfter.until, aAfter.until)
+    assert.equal(bFileAfter.reason, "quota")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a generic/non-quota existing record can be overwritten/shortened by a new strike", () => {
+  const { s, dir } = scratchState([{ model: "mistral/a", weight: 1 }])
+  const limitPath = (model) => join(dir, `limit.${model.replace(/[^a-zA-Z0-9._-]/g, "__")}.json`)
+  try {
+    // Seed a longer generic/transient record (not quota-typed).
+    const genericUntil = Date.now() + 60 * 60 * 1000
+    const seed = {
+      model: "mistral/a",
+      until: genericUntil,
+      strikes: 1,
+      reason: "no answer",
+      last: Date.now() - 10_000,
+      cause: "other",
+    }
+    s.cooling.set("mistral/a", seed)
+    s.strikes.set("mistral/a", seed)
+    writeFileSync(limitPath("mistral/a"), JSON.stringify(seed))
+
+    // A new generic strike computes a shorter backoff window; it must overwrite.
+    recordStrike(s, "mistral/a", "no answer")
+    const after = s.cooling.get("mistral/a")
+    const fileAfter = JSON.parse(readFileSync(limitPath("mistral/a"), "utf8"))
+
+    assert.ok(seed.until > after.until, "generic longer cooldown should be shortened/overwritten")
+    assert.equal(after.cause, "other")
+    assert.equal(after.reason, "no answer")
+    assert.equal(fileAfter.until, after.until)
+    assert.equal(fileAfter.reason, "no answer")
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
