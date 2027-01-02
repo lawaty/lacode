@@ -135,7 +135,7 @@ test("root view with no active work warns and aborts nothing", async () => {
 test("pause is registered in an unmoded global TUI keymap layer", () => {
   const root = join(dirname(fileURLToPath(import.meta.url)), "..")
   const src = readFileSync(join(root, "src", "tui", "index.ts"), "utf8")
-  assert.ok(src.includes("const pauseCommand: VoiceCommand = {"), "the pause command must be split from base-mode voice bindings")
+  assert.ok(src.includes("const pauseCommand: Command = {"), "the pause command must be split from base-mode voice bindings")
   assert.ok(
     src.includes("api.keymap.registerLayer({ commands: [pauseCommand], bindings: pauseBindings } as any)"),
     "pause must be registered without a mode so it works without prompt input",

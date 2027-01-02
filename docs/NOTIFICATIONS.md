@@ -40,6 +40,13 @@ request first and then delegates to this interface. `localChannel()` uses the
 same registry, so `lacode doctor` reports the channel that would actually run
 rather than a second opinion.
 
+## Pool availability notices
+
+Pool re-admission notices (rate-limit reset, overload cleared) are delivered as
+in-opencode TUI toasts only; they are not OS desktop push notifications. Session
+start/finish/question/permission notifications and the refresh-worker summary
+still use the desktop adapter path described below.
+
 ## Pool refresh notifications
 
 - The refresh worker sends exactly one compact desktop summary per **actual pool

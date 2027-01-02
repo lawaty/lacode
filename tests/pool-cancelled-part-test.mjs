@@ -6,7 +6,7 @@
 // part arrived or after it. Run with: node --test tests/pool-cancelled-part-test.mjs
 import test, { after } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -93,7 +93,7 @@ const setup = async () => {
     }
     rmSync(dir, { recursive: true, force: true })
   }
-  return { hooks, calls, toasts, logs, cleanup }
+  return { hooks, calls, toasts, logs, dir, cleanup }
 }
 
 const spawn = async (hooks) => {
@@ -162,7 +162,8 @@ const assertPatched = (calls, toasts) => {
   assert.ok(handoff.includes("## Recent sub-agent activity"), `handoff must carry recent activity, got ${handoff}`)
   assert.equal(body.callID, "call-1")
   assert.equal(body.tool, "task")
-  assert.equal(toasts.length, 0, `the rewrite must not raise a toast, got ${JSON.stringify(toasts)}`)
+  assert.equal(toasts.length, 1, `a resumable rewrite must raise one yellow toast, got ${JSON.stringify(toasts)}`)
+  assert.equal(toasts[0].body.variant, "warning", `resumable cancellation must be yellow/warning, got ${JSON.stringify(toasts[0])}`)
 }
 
 test("rewrites a cancelled task part with the abort reason (report first)", async () => {
@@ -340,7 +341,7 @@ test("uses SDK part.update when available (primary path) and avoids fetch PATCH"
     assert.match(args.part.state.error, /Interrupted \(rate-limit\)/, `receipt must name the rate-limit cause, got ${args.part.state.error}`)
     const patches = calls.filter((call) => call.method === "PATCH")
     assert.equal(patches.length, 0, `no fetch PATCH should be issued, got ${patches.length}`)
-    assert.equal(toasts.length, 0)
+    assert.equal(toasts.length, 1, `a resumable rewrite must raise one warning toast, got ${JSON.stringify(toasts)}`)
   } finally {
     globalThis.fetch = realFetch
     try {
@@ -370,7 +371,7 @@ test("patches an explicit unexpected failure when no cause is ever recorded", as
     assert.match(body.state.error, /unexpected failure/)
     assert.match(body.state.error, /failures\.jsonl/)
     assert.ok(body.state.error.includes("call-1"), `error must contain the call id, got ${body.state.error}`)
-    assert.equal(toasts.length, 0, `must not raise a toast, got ${JSON.stringify(toasts)}`)
+    assert.equal(toasts.length, 1, `a resumable fallback rewrite must raise one warning toast, got ${JSON.stringify(toasts)}`)
   } finally {
     await cleanup()
   }
@@ -400,6 +401,21 @@ test("after-hook leaves a completed result that mentions a cancellation untouche
     const out = { output: text }
     await hooks["tool.execute.after"]({ tool: "task", sessionID: "parent", callID: "call-1", args: {} }, out)
     assert.equal(out.output, text, "a completed result that mentions a cancellation must be returned untouched")
+  } finally {
+    await cleanup()
+  }
+})
+
+test("a clean real task lifts a quarantine for its slot model", async () => {
+  const { hooks, dir, cleanup } = await setup()
+  try {
+    const slot = await spawn(hooks)
+    const qFile = join(dir, `quarantine.${slot.model.replace(/[^a-zA-Z0-9._-]/g, "__")}.json`)
+    writeFileSync(qFile, JSON.stringify({ model: slot.model, at: Date.now(), strikes: 4, reason: "rate-limited" }))
+    assert.ok(existsSync(qFile), "seed quarantine file must exist")
+    const out = { output: "Task completed cleanly." }
+    await hooks["tool.execute.after"]({ tool: "task", sessionID: "parent", callID: "call-1", args: {} }, out)
+    assert.equal(existsSync(qFile), false, "a clean real task must clear the quarantine file")
   } finally {
     await cleanup()
   }
@@ -455,7 +471,7 @@ test("uses authenticated low-level _client.patch when part.update is absent", as
       `body.state.error must contain the prefix, got ${captured.body.state.error}`,
     )
     assert.ok(!captured.body.state.error.includes("Task cancelled"), `must not be bare Task cancelled, got ${captured.body.state.error}`)
-    assert.equal(toasts.length, 0, `no toast on success, got ${JSON.stringify(toasts)}`)
+    assert.equal(toasts.length, 1, `a resumable success must raise one warning toast, got ${JSON.stringify(toasts)}`)
   } finally {
     globalThis.fetch = realFetch
     try {
@@ -606,13 +622,13 @@ test("a successful _client.patch marks the card patched and does not toast again
     await triggerFailover(hooks, slot)
     await emitCancelledPart(hooks)
     assert.equal(patchCalls.length, 1, `expected one _client.patch call, got ${patchCalls.length}`)
-    assert.equal(toasts.length, 0, `no toast on success, got ${JSON.stringify(toasts)}`)
+    assert.equal(toasts.length, 1, `a resumable success must raise one warning toast, got ${JSON.stringify(toasts)}`)
     // Re-emit the cancelled part: the card is already patched, so no second patch
-    // and no toast should follow (fallback timer must be a no-op).
+    // and no second toast should follow (fallback timer must be a no-op).
     await emitCancelledPart(hooks)
     await new Promise((r) => setTimeout(r, 2000))
     assert.equal(patchCalls.length, 1, `expected still one _client.patch call, got ${patchCalls.length}`)
-    assert.equal(toasts.length, 0, `no toast again, got ${JSON.stringify(toasts)}`)
+    assert.equal(toasts.length, 1, `no duplicate toast, got ${JSON.stringify(toasts)}`)
   } finally {
     globalThis.fetch = realFetch
     try {
@@ -679,7 +695,7 @@ test("a real cause arriving after the 1.5s fallback window upgrades the cancelle
     const body2 = JSON.parse(patches2[patches2.length - 1].body)
     assert.match(body2.state.error, /rate limited/)
     assert.doesNotMatch(body2.state.error, /no cause was recorded/)
-    assert.equal(toasts.length, 0, `must not raise a toast, got ${JSON.stringify(toasts)}`)
+    assert.equal(toasts.length, 1, `late-cause upgrade must keep one warning toast, got ${JSON.stringify(toasts)}`)
   } finally {
     await cleanup()
   }

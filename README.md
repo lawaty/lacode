@@ -86,7 +86,7 @@ opencode agent list | grep -E '^(explore|implement|context)'
 You should see `explore`, `implement` and `context`, each with one hidden variant
 per resolved slot alongside. That is the whole install, and you are done.
 
-Each pool slot controls the rate-limit-reset desktop notice. The default is on
+Each pool slot controls the rate-limit-reset in-opencode popup. The default is on
 for `opencode` and `opencode-go` slots, configurable with `notifyProviders`
 (`["opencode","opencode-go"]` by default, `"all"`, `"none"`, or a provider-id
 array); per-slot `notify:on`/`notify:off` (or JSON `notify: true/false`) still
@@ -333,7 +333,7 @@ spend the same exhausted window; timeouts, hangs and model-specific failures
 cool only the affected slot. `tpm:<tokens/min>` is a token-rate budget — effective capacity is the
 smaller of `c:` and `tpm:`, and a slot below the 20,000-token/minute minimum is
 dropped with a warning. `notify:on` / `notify:off` gates only the "slot
-re-admitted" desktop notice, not routing or status. In `pool.txt`, a header line
+re-admitted" in-opencode popup, not routing or status. In `pool.txt`, a header line
 `# exclude-provider: name[,name]` keeps a provider out of probing, selection and
 retention; it survives refresh until you
 delete the line. The surrounding detail is in
@@ -734,16 +734,6 @@ the forward.
 Configuration, the payload format, the receiver contract and holding the forward
 open are in [docs/TUNNEL.md](docs/TUNNEL.md).
 Platform adapter matrix, env vars and Windows caveats: [Notifications](docs/NOTIFICATIONS.md).
-
-### `lacode-voice`
-
-`lacode-voice` manages the local voice sidecar: `start`, `doctor`, `status`, and
-`model fetch-model`. The model download shows a byte progress bar on a TTY.
-
-In the TUI, the palette commands `Voice: dictate`, `Voice: answer question or
-permission` and `Voice: check setup` (registered as `lacode.voice.dictate`,
-`lacode.voice.answer` and `lacode.voice.check`) drive that local sidecar through
-the keymap; the dictate and answer keys bind to the first two when enabled.
 
 ## Further reading
 

@@ -302,9 +302,9 @@ const dirB = scratch()
   assert(picked.weight === topRemaining, `the next spawn must take the heaviest remaining slot (weight ${topRemaining}), got ${pick}`)
 }
 
-// 11. a transient upstream outage ("Endpoint is unavailable") gets a SHORT, FLAT
-//     cooldown: it self-resolves, so repeated hits must not escalate the way a
-//     strike does -- a healthy model must be re-probed soon after recovery.
+// 11. a transient upstream outage ("Endpoint is unavailable") starts short but
+//     ESCALATES on repeated hits inside the decay window, and counts toward
+//     quarantine like any other failure (it keeps a 60s first window).
 {
   const l = await mk("p11", scratch())
   const slot = heaviest()
@@ -318,7 +318,8 @@ const dirB = scratch()
   assert(new RegExp(`cooling: ${escape(slot.model)}\\b`).test(await l.status()), "status must name the cooled model")
   assert(/endpoint-unavailable/i.test(await l.status()), `the reason must name the outage, got: ${await l.status()}`)
   assert(first <= 90, `the outage cooldown must stay short, got ${first}s`)
-  assert(second <= first + 1, `a transient outage must NOT escalate (got ${first}s then ${second}s)`)
+  assert(second > first, `a repeated outage must escalate (got ${first}s then ${second}s)`)
+  assert(second <= 240, `the second outage window must follow the doubling curve, got ${second}s`)
 }
 
 // 12. a quota/limit failure is cooled on a LONG window (not the 60s rate-limit

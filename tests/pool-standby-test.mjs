@@ -225,6 +225,76 @@ test("[US-52] trigger 2 quarantines a repeatedly failing model and persists it",
   }
 })
 
+test("[US-52] a durable failure streak survives probe re-admission", () => {
+  const dir = mkdtempSync(join(tmpdir(), "failure-streak-"))
+  try {
+    const s = pool.state({ id: "streak-test", dir })
+    s.dirReady = true
+    s.slots = [{ index: 1, model: "opencode/p1", weight: 1 }]
+    for (let i = 0; i < 4; i++) {
+      pool.recordStrike(s, "opencode/p1", "rate-limit")
+      // A probe/preflight answer clears limit.<model>.json (and its strikes);
+      // the durable streak must survive so repeated failures still quarantine.
+      pool.clearCooldowns(s, ["opencode/p1"])
+      assert.equal(pool.readLimits(s).size, 0, "the cooldown window is cleared")
+    }
+    const streak = pool.readFailureStreaks(s).get("opencode/p1")
+    assert.equal(streak?.count, 4, `the streak must survive four cooldown clears, got ${JSON.stringify(streak)}`)
+    assert.equal(pool.shouldQuarantine({ strikes: streak.count, last: streak.last }), true, "4 failures within 30m must quarantine")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("[US-52] probe lift keeps strikes so the next failure escalates and reaches quarantine", () => {
+  const dir = mkdtempSync(join(tmpdir(), "lift-cooling-"))
+  try {
+    const s = pool.state({ id: "lift-test", dir })
+    s.dirReady = true
+    s.slots = [{ index: 1, model: "opencode/p1", weight: 1 }]
+    const now = Date.now()
+    const first = pool.recordStrike(s, "opencode/p1", "rate-limit")
+    assert.equal(first.strikes, 1, "the first failure is strike 1")
+    const firstSecs = Math.round((first.until - now) / 1000)
+    pool.liftCooling(s, "opencode/p1")
+    assert.equal(pool.readLimits(s).size, 0, "liftCooling ends the cooling window")
+    assert.equal(s.strikes.get("opencode/p1")?.strikes, 1, "liftCooling keeps the strike record")
+    const second = pool.recordStrike(s, "opencode/p1", "rate-limit")
+    assert.equal(second.strikes, 2, `the next failure must escalate to strike 2, got ${second.strikes}`)
+    const secondSecs = Math.round((second.until - now) / 1000)
+    assert.ok(secondSecs >= firstSecs + 899, `strike 2 must double the quota window (~30m): ${firstSecs}s -> ${secondSecs}s`)
+    // Four strikes inside 30m are reachable even when each cooldown is lifted.
+    for (let i = 0; i < 2; i++) {
+      pool.liftCooling(s, "opencode/p1")
+      pool.recordStrike(s, "opencode/p1", "rate-limit")
+    }
+    const four = s.strikes.get("opencode/p1")
+    assert.equal(four?.strikes, 4, `four failures must reach strike 4, got ${four?.strikes}`)
+    assert.equal(pool.shouldQuarantine(four), true, "4 strikes inside 30m must quarantine")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("[US-52] coolUnavailable escalates and counts toward quarantine", () => {
+  const dir = mkdtempSync(join(tmpdir(), "unavailable-escalate-"))
+  try {
+    const s = pool.state({ id: "unavailable-test", dir })
+    s.dirReady = true
+    s.slots = [{ index: 1, model: "opencode/p1", weight: 1 }]
+    const windows = []
+    for (let i = 1; i <= 4; i++) {
+      const rec = pool.coolUnavailable(s, "opencode/p1")
+      windows.push(Math.round((rec.until - rec.last) / 1000))
+      assert.equal(rec.strikes, i, `outage #${i} must be strike ${i}, got ${rec.strikes}`)
+    }
+    assert.deepEqual(windows, [60, 120, 240, 480], `unavailable must double 60s->2m->4m->8m, got ${windows.join(", ")}`)
+    assert(pool.shouldQuarantine(s.strikes.get("opencode/p1")), "4 outages inside 30m must count toward quarantine")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("[US-52] a quarantine expires after its TTL and clearQuarantine deletes it", () => {
   const dir = mkdtempSync(join(tmpdir(), "quarantine-ttl-"))
   try {

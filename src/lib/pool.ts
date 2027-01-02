@@ -68,17 +68,15 @@ export const STALL_PROGRESS_MS = 10 * 60 * 1000
  * otherwise never be condemned. This bounds it regardless. */
 export const MAX_CLAIM_AGE_MS = 30 * 60 * 1000
 export const HANG_COOLDOWN_MS = 10 * 60 * 1000
-// A transient upstream outage self-resolves, so it is cooled briefly and re-probed
-// rather than escalated like a strike. See coolUnavailable().
+// A transient upstream outage starts on a short window (60s) and escalates on
+// repeats inside the decay window, counting toward quarantine. See coolUnavailable().
 export const UNAVAILABLE_COOLDOWN_MS = 60 * 1000
 export const RATE_LIMIT_MIN_COOLDOWN_MS = 2 * 60 * 1000
 /**
  * The reason a transient outage is filed under.
  *
- * It is not a quota and it is not a strike: such a record benches a model for
- * one short flat window and must never enter the strike memory, or the next
- * real failure on that model would start at strike 2 and get a window twice as
- * long as the first one.
+ * It starts on a short window (60s) and escalates on repeats inside the decay
+ * window, and it counts toward quarantine like other repeated failures.
  */
 export const UNAVAILABLE_REASON = "endpoint-unavailable"
 /**
@@ -1473,6 +1471,7 @@ export const claimKey = (sessionID: string, callID: string) => `${sessionID}:${c
 export const selfFile = (id: string) => `claims.${id}.json`
 const limitFile = (model: string) => `limit.${model.replace(/[^a-zA-Z0-9._-]/g, "__")}.json`
 export const quarantineFile = (model: string) => `quarantine.${model.replace(/[^a-zA-Z0-9._-]/g, "__")}.json`
+export const streakFile = (model: string) => `streak.${model.replace(/[^a-zA-Z0-9._-]/g, "__")}.json`
 
 export function init(s: State, onWarn: (m: string) => void) {
   ensureSlots(s, onWarn)
@@ -1759,11 +1758,13 @@ export function readLimits(s: State): Map<string, Strike> {
       if (typeof strike.daily !== "boolean") {
         strike.daily = strike.cause === "daily-quota" || isDailyQuotaReason(strike.reason ?? "")
       }
-      // An outage is not a strike: it benches the model for one flat window and
-      // must not count towards the streak, or the next real failure on this
-      // model would start at strike 2 and get twice the first window.
+      // Endpoint outages escalate and count toward quarantine like any other
+      // failure; provider-wide degradation, scanner-kept members and soft
+      // preflight timeouts stay flat and out of the strike memory.
       const countsAsStrike =
-        strike.reason !== UNAVAILABLE_REASON && strike.reason !== SCAN_KEPT_REASON && strike.reason !== PREFLIGHT_TIMEOUT_REASON
+        strike.reason !== PROVIDER_DEGRADED_REASON &&
+        strike.reason !== SCAN_KEPT_REASON &&
+        strike.reason !== PREFLIGHT_TIMEOUT_REASON
       if (strike.until > now) {
         cooling.set(strike.model, strike)
         if (countsAsStrike) memory.set(strike.model, strike)
@@ -1915,6 +1916,58 @@ export const shouldQuarantine = (strike: Strike | undefined, now = Date.now()) =
   !!strike && strike.strikes >= QUARANTINE_STRIKES && now - strike.last < STRIKE_DECAY_MS
 
 /**
+ * Durable failure streak, separate from the cooldown file.
+ *
+ * `clearCooldowns` deletes `limit.<model>.json` (including `strikes`) when a
+ * cooldown probe or route preflight answers, so a model that keeps answering
+ * tiny probes while failing real work used to reset to strike 1 forever and
+ * never reach quarantine. This counter survives those re-admissions and decays
+ * on the same 30-minute window as strikes.
+ */
+export type FailureStreak = { model: string; count: number; last: number }
+
+export function readFailureStreaks(s: State, now = Date.now()): Map<string, FailureStreak> {
+  const out = new Map<string, FailureStreak>()
+  if (!s.dirReady) return out
+  let entries: string[]
+  try {
+    entries = readdirSync(s.dir)
+  } catch {
+    return out
+  }
+  for (const entry of entries) {
+    if (!entry.startsWith("streak.") || !entry.endsWith(".json")) continue
+    const path = join(s.dir, entry)
+    try {
+      const rec = JSON.parse(readFileSync(path, "utf8")) as FailureStreak
+      if (typeof rec?.model !== "string" || typeof rec.count !== "number" || typeof rec.last !== "number") continue
+      if (now - rec.last >= STRIKE_DECAY_MS) {
+        try { unlinkSync(path) } catch {}
+        continue
+      }
+      out.set(rec.model, rec)
+    } catch {
+      try { unlinkSync(path) } catch {}
+    }
+  }
+  return out
+}
+
+export function bumpFailureStreak(s: State, model: string, now = Date.now()): FailureStreak | undefined {
+  if (!s.dirReady) return undefined
+  const current = readFailureStreaks(s, now).get(model)
+  const next: FailureStreak = { model, count: current ? current.count + 1 : 1, last: now }
+  try {
+    const path = join(s.dir, streakFile(model))
+    writeFileSync(`${path}.tmp`, JSON.stringify(next))
+    renameSync(`${path}.tmp`, path)
+  } catch {
+    /* best effort; the cooldown limits themselves still apply */
+  }
+  return next
+}
+
+/**
  * Paid-reserve configuration is a CASH budget in cents per paid slot per rolling
  * hour. `0` disables the tier; absent or `true` uses the default 5¢ per slot (so
  * two paid slots = 10¢/h). `false` disables.
@@ -2063,24 +2116,14 @@ export function recordPaidSpend(s: State, cents: number, now = Date.now()): { wi
  * Record a strike on a model: cool it, count it, and write the record so every
  * process sees it.
  *
- * This is the ONE place where the "an outage is a cooling record, never a
- * strike" rule is enforced, because this is the one funnel every strike passes
- * through. The reason is the discriminator -- the same one readLimits() uses
- * when it rebuilds the memory from disk -- so an outage handed in here takes
- * coolUnavailable()'s flat window and never enters the strike memory.
- *
- * It is enforced HERE rather than in the callers so that no caller can get it
- * wrong: the provider path (coolProvider) cools every slot on a provider, and
- * an outage is cooled flat and never counted as a strike. Routing one through
- * this function like any other failure would file it as strike 1, so the next
- * REAL limit on that model would start at strike 2 and take twice the window --
- * a healthy provider benched for the quota window over a moment's outage.
+ * Outages route through coolUnavailable(), which now starts on a short window
+ * but escalates and counts toward quarantine on repeats. Scanner-kept members
+ * and soft preflight timeouts stay flat (see readLimits).
  */
 export function recordStrike(s: State, model: string, reason: string, stated?: number, causeOverride?: StrikeCause, exactUntil?: number, rawText?: string) {
   if (!s.dirReady) return
-  // An outage is cooled flat and is never a strike, whatever window the caller
-  // stated: one short window says "not right now", and the strike memory is
-  // left alone so the next real failure on this model starts at strike 1.
+  // Outages start on a short window and escalate through coolUnavailable; they
+  // now count toward strikes/quarantine on repeat failures.
   if (FLAT_OUTAGE_REASONS.has(reason)) return coolUnavailable(s, model, stated, reason)
   const cause = causeOverride ?? strikeCause(reason)
   // Daily classification requires evidence from real provider text. When raw
@@ -2158,6 +2201,7 @@ export function recordStrike(s: State, model: string, reason: string, stated?: n
   const until = typeof exactUntil === "number" && Number.isFinite(exactUntil) && exactUntil > now ? exactUntil : computedUntil
   let strike: Strike | undefined
   for (const target of targets) {
+    bumpFailureStreak(s, target, now)
     const record: Strike = { model: target, until, strikes, reason, last: now, cause: daily ? "daily-quota" : (perMinute ? "per-minute-quota" : effectiveCause), ...(daily ? { daily: true } : {}) }
     const existing = s.strikes.get(target) ?? s.cooling.get(target)
     // Never shorten a longer quota cooldown already on record (notably a daily reset).
@@ -2219,27 +2263,53 @@ export function recordStrike(s: State, model: string, reason: string, stated?: n
 }
 
 /**
- * A transient upstream outage ("Endpoint is unavailable") self-resolves, so it is
- * deliberately NOT recorded as a strike: accumulating strikes would escalate the
- * cooldown and leave a healthy model benched long after the endpoint is back. It
- * gets one short, flat window instead -- enough to route new work to a slot that
- * answers, short enough to re-probe soon. A longer cooldown already in force (a
- * real rate limit) still wins.
+ * Cool a transient upstream outage ("Endpoint is unavailable").
+ *
+ * It starts on a short window (60s by default) so a momentary gateway hiccup
+ * recovers quickly, but repeats inside the strike-decay window escalate
+ * (60s -> 2m -> 4m -> ...) and count toward quarantine, so a provider that
+ * keeps saying "unavailable" cannot loop forever. A longer cooldown already in
+ * force still wins (never shortened).
  */
 export function coolUnavailable(s: State, model: string, windowMs = UNAVAILABLE_COOLDOWN_MS, reason = UNAVAILABLE_REASON) {
   if (!s.dirReady) return
   const now = Date.now()
   s.verifiedAt.delete(model)
   const requested = Number.isFinite(windowMs) && windowMs > 0 ? Math.min(windowMs, STATED_COOLDOWN_MAX_MS) : UNAVAILABLE_COOLDOWN_MS
-  const prior = s.cooling.get(model)
-  const until = now + requested
-  if (prior && prior.until > until) return prior
-  const strike: Strike = { model, until, strikes: 1, reason, last: now }
+  // Provider-wide degradation, scanner-kept members and soft preflight timeouts
+  // stay flat and never count as a strike: waiting did not fail the model.
+  const flat =
+    reason === PROVIDER_DEGRADED_REASON || reason === SCAN_KEPT_REASON || reason === PREFLIGHT_TIMEOUT_REASON
+  if (flat) {
+    const existing = s.cooling.get(model)
+    const until = Math.max(now + requested, existing?.until ?? 0)
+    const record: Strike = { model, until, strikes: 1, reason, last: now }
+    s.cooling.set(model, record)
+    s.strikes.delete(model)
+    const flatPath = join(s.dir, limitFile(model))
+    try {
+      writeFileSync(`${flatPath}.tmp`, JSON.stringify(record))
+      renameSync(`${flatPath}.tmp`, flatPath)
+    } catch {
+      /* cooldown stays local to this process */
+    }
+    return record
+  }
+  // Repeat outages inside the decay window escalate like strikes, so a gateway
+  // that keeps answering "unavailable" cannot re-route into a flat 60s loop
+  // forever and never reach quarantine.
+  const prior = s.strikes.get(model) ?? s.cooling.get(model)
+  const recent = !!prior && now - prior.last < STRIKE_DECAY_MS
+  const strikes = recent ? Math.max(1, prior.strikes) + 1 : 1
+  const base = Math.max(UNAVAILABLE_COOLDOWN_MS, requested)
+  const cap = base > COOLDOWN_MAX_MS ? STATED_COOLDOWN_MAX_MS : COOLDOWN_MAX_MS
+  const computed = Math.min(cap, base * 2 ** (strikes - 1))
+  const existing = s.cooling.get(model)
+  const until = Math.max(now + computed, existing?.until ?? 0)
+  const strike: Strike = { model, until, strikes, reason, last: now }
   s.cooling.set(model, strike)
-  // The record goes into the COOLING map -- the model is benched -- and into the
-  // file, so every process sees the window. It never enters the STRIKE memory:
-  // an outage lifts on its own, so the next real failure on this model must
-  // start at strike 1 and get the first window, not an escalated one.
+  s.strikes.set(model, strike)
+  bumpFailureStreak(s, model, now)
   const path = join(s.dir, limitFile(model))
   try {
     writeFileSync(`${path}.tmp`, JSON.stringify(strike))
@@ -2252,6 +2322,51 @@ export function coolUnavailable(s: State, model: string, windowMs = UNAVAILABLE_
 
 /** What a re-admission reports back: the model, why it was benched, and how long it had left. */
 export type ClearedCooldown = { model: string; reason: string; strikes: number; secondsLeft: number }
+
+/**
+ * Re-admit ONE model by ending its cooling window while retaining its strike
+ * record (count + last), so the 30-minute decay still governs escalation.
+ *
+ * Used by probe success: a tiny probe answering is proof the endpoint is not
+ * hard-down, but it must not erase the memory of repeated real failures. The
+ * lapsed limit file is rewritten (not deleted) so every opencode process reads
+ * the same state: not cooling, strikes still remembered.
+ */
+export function liftCooling(s: State, model: string): ClearedCooldown | undefined {
+  if (!s.dirReady) return undefined
+  const now = Date.now()
+  const prior = s.cooling.get(model) ?? s.strikes.get(model)
+  if (!prior) {
+    try { unlinkSync(join(s.dir, limitFile(model))) } catch {}
+    return undefined
+  }
+  s.cooling.delete(model)
+  if (now - prior.last >= STRIKE_DECAY_MS) {
+    s.strikes.delete(model)
+    try { unlinkSync(join(s.dir, limitFile(model))) } catch {}
+    return {
+      model,
+      reason: typeof prior.reason === "string" ? prior.reason : "unknown",
+      strikes: typeof prior.strikes === "number" ? prior.strikes : 0,
+      secondsLeft: Math.max(0, Math.ceil((prior.until - now) / 1000)),
+    }
+  }
+  const lapsed: Strike = { ...prior, until: now - 1 }
+  s.strikes.set(model, lapsed)
+  const path = join(s.dir, limitFile(model))
+  try {
+    writeFileSync(`${path}.tmp`, JSON.stringify(lapsed))
+    renameSync(`${path}.tmp`, path)
+  } catch {
+    /* cooling is lifted in memory; the stale file only delays cross-process visibility */
+  }
+  return {
+    model,
+    reason: typeof prior.reason === "string" ? prior.reason : "unknown",
+    strikes: typeof prior.strikes === "number" ? prior.strikes : 0,
+    secondsLeft: Math.max(0, Math.ceil((prior.until - now) / 1000)),
+  }
+}
 
 /**
  * Re-admit cooled models: delete their cooldown files and drop the in-memory record.

@@ -914,6 +914,9 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
   const reaperKeys = new Set<string>()
   const patchedCancelledParts = new Set<string>()
   const fallbackPatched = new Set<string>()
+  // Dedupe abort toasts by part/resumability so a fallback patch upgraded by a
+  // late real cause does not pop the same notice twice.
+  const abortToastShown = new Set<string>()
   // Fallback-patched parts kept for a bounded window so a late real cause can upgrade them.
   const fallbackPending = new Map<string, { part: CancelledTaskPart; sessionID?: string; timer: ReturnType<typeof setTimeout> }>()
   const fallbackPendingBySession = new Map<string, string>()
@@ -978,12 +981,26 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
   // leave the caller with a bare "cancelled" and no reason at all. The toast
   // travels over the same authenticated client as `app.log`, so it is the one
   // channel that still reaches the user when the card cannot be corrected.
-  const showAbortToast = async (report: AbortReport) => {
+  const showAbortToast = async (report: AbortReport, resumable: boolean, dedupeKey?: string) => {
     const toast = (client as { tui?: { showToast?: (args: unknown) => Promise<unknown> } }).tui?.showToast
     if (typeof toast !== "function") return
+    if (dedupeKey) {
+      const shownKey = `${dedupeKey}:${resumable ? "resumable" : "not-resumable"}`
+      if (abortToastShown.has(shownKey)) return
+      abortToastShown.add(shownKey)
+      if (abortToastShown.size > 64) {
+        const oldest = abortToastShown.values().next().value
+        if (oldest !== undefined) abortToastShown.delete(oldest)
+      }
+    }
     try {
       const args: Record<string, unknown> = {
-        body: { message: `${cancelledPrefix} ${report.message}`, variant: "warning", duration: 8000 },
+        body: {
+          title: resumable ? "Task interrupted — resumable" : "Task interrupted — not resumable",
+          message: `${cancelledPrefix} ${report.message}`,
+          variant: resumable ? "warning" : "error",
+          duration: 8000,
+        },
       }
       if (directory) args.query = { directory }
       await toast(args)
@@ -1093,6 +1110,10 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
       return copy
     })()
     const updated = { ...part, state: { ...part.state, error, input: cleanInput } }
+    // Resumable iff we captured a child session/task handle or a handoff file;
+    // a cancellation with neither cannot be resumed and gets the red notice.
+    const resumable = Boolean(effectiveID || record.handoffPath)
+    const toastAbort = () => showAbortToast(report, resumable, key)
     try {
       // Prefer SDK path: the env-var OPENCODE_SERVER_PASSWORD only exists in the
       // server process, not in the plugin's process, so raw fetch goes unauthenticated.
@@ -1122,6 +1143,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
             if (late) await upgradeFallback(key, late)
           }
         }
+        if (resumable) await toastAbort()
         return
       }
       const low = (client as { _client?: { patch?: (options: unknown) => Promise<unknown> } })._client
@@ -1148,6 +1170,7 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
               const late = (childSessionID ? abortReportsBySession.get(childSessionID) : undefined) ?? (childSessionID ? observedAbortReportForSession(childSessionID, key) : undefined)
               if (late) await upgradeFallback(key, late)
             }
+            if (resumable) await toastAbort()
             return
           }
           throw new Error(`low-level patch did not report success: ${String((result as { error?: unknown })?.error ?? "unknown")}`)
@@ -1186,13 +1209,14 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         const late = (childSessionID ? abortReportsBySession.get(childSessionID) : undefined) ?? (childSessionID ? observedAbortReportForSession(childSessionID, key) : undefined)
         if (late) await upgradeFallback(key, late)
       }
+      if (resumable) await toastAbort()
     } catch (cause) {
       clearGuard()
       await log("warn", `could not rewrite cancelled task ${part.callID}: ${cause instanceof Error ? cause.message : String(cause)}`, {
         session: part.sessionID,
         callID: part.callID,
       })
-      await showAbortToast(report)
+      await toastAbort()
     }
   }
 
@@ -1548,16 +1572,25 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
   // after a retry probe answers), so snapshot()'s rebuild re-admits it then.
   const manageQuarantine = async () => {
     pool.readLimits(s)
+    const streakMap = pool.readFailureStreaks(s)
     const poolModels = new Set(
       (s.slots.length > 0 ? s.slots : pool.FALLBACK_SLOTS).filter((slot) => !slot.lastResort).map((slot) => slot.model),
     )
-    for (const [model, strike] of s.strikes) {
+    const now = Date.now()
+    for (const model of new Set([...s.strikes.keys(), ...streakMap.keys()])) {
       if (!poolModels.has(model) || s.quarantine.has(model)) continue
-      if (!pool.shouldQuarantine(strike)) continue
-      const rec = { at: Date.now(), strikes: strike.strikes, reason: strike.reason || "repeated failure" }
+      const strike = s.strikes.get(model)
+      const streak = streakMap.get(model)
+      // The durable streak survives a probe/preflight re-admission that wipes
+      // `limit.<model>.json`; a model that keeps failing real work must still
+      // reach quarantine instead of restarting at strike 1 forever.
+      const count = Math.max(strike?.strikes ?? 0, streak?.count ?? 0)
+      const last = Math.max(strike?.last ?? 0, streak?.last ?? 0)
+      if (count < pool.QUARANTINE_STRIKES || now - last >= pool.STRIKE_DECAY_MS) continue
+      const rec = { at: now, strikes: count, reason: strike?.reason || "repeated failure" }
       pool.writeQuarantine(s, model, rec)
       s.quarantine.set(model, { model, ...rec })
-      await log("warn", `quarantined ${model} until the next refresh (${strike.strikes} failures within 30m)`)
+      await log("warn", `quarantined ${model} until the next refresh (${count} failures within 30m)`)
     }
   }
 
@@ -1734,15 +1767,29 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
     if (fresh.length === 0) return
     const title = cause === "quota" ? "LaCode: rate limit reset" : "LaCode: overload cleared"
     const message = cause === "quota" ? resetMessage(fresh) : overloadMessage(fresh)
-    try {
-      const delivered = notify(title, message)
-      if (delivered === false) {
-        await log("error", "Pool notification not delivered: " + title + ": " + message, { models: fresh, cause })
-        await showErrorToast("Pool notification not delivered", title + ": " + message)
+    // Tests may inject their own delivery seam; production keeps pool
+    // availability notices as in-opencode popups only (never OS desktop push).
+    if (opts.notify) {
+      try {
+        const delivered = opts.notify(title, message)
+        if (delivered === false) {
+          await log("error", "Pool notification not delivered: " + title + ": " + message, { models: fresh, cause })
+          await showErrorToast("Pool notification not delivered", title + ": " + message)
+        }
+      } catch (error) {
+        await log("error", "Pool notification failed: " + title + ": " + String(error), { models: fresh, cause, error: String(error) })
+        await showErrorToast("Pool notification failed", String(error))
       }
+      return
+    }
+    try {
+      const args: Record<string, unknown> = {
+        body: { title, message, variant: "info", duration: 8000 },
+      }
+      if (directory) args.query = { directory }
+      await client.tui?.showToast?.(args)
     } catch (error) {
-      await log("error", "Pool notification failed: " + title + ": " + String(error), { models: fresh, cause, error: String(error) })
-      await showErrorToast("Pool notification failed", String(error))
+      await log("error", "Pool notification toast failed: " + title + ": " + String(error), { models: fresh, cause, error: String(error) })
     }
   }
 
@@ -3597,9 +3644,16 @@ export const agentPoolHooks = (async ({ client, serverUrl, directory }, options?
         output.output = `Task returned an empty response from ${spawn.model} (slot ${spawn.slot}); the model has been benched for ${seconds}s so the next spawn uses another slot.`
       }
       // Real text is the strongest proof a slot works: trust it for the preflight
-      // TTL so the next spawn need not ask the same model again. A recorded
-      // failure deletes the entry, so this can only ever suppress a probe.
-      if (!cancelled && spawn && body.trim() !== "") s.verifiedAt.set(spawn.model, Date.now())
+      // TTL so the next spawn need not ask the same model again, and lift a
+      // quarantine left by earlier failures. A recorded failure deletes the
+      // verified entry, so this can only ever suppress a probe.
+      if (!cancelled && spawn && body.trim() !== "") {
+        s.verifiedAt.set(spawn.model, Date.now())
+        const lifted = pool.clearQuarantine(s, [spawn.model])
+        if (lifted.length > 0) {
+          await log("info", `quarantine lifted for ${spawn.model} after a clean real task`, { model: spawn.model, slot: spawn.slot })
+        }
+      }
       const abortReport = abortReports.get(key)
       const report = abortReport ?? (cancelledText && observedErrors.has(key) ? observedAbortReport(key) : undefined)
       spawns.delete(key)

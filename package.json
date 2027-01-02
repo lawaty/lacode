@@ -1,6 +1,6 @@
 {
   "name": "@lawaty/lacode",
-  "version": "3.0.0-beta.22",
+  "version": "3.0.0-beta.23",
   "description": "Ultimate opencode setup for Go users — cost-controlled pooled subagents, hang recovery, and notifications for opencode.",
   "license": "MIT",
   "type": "module",
@@ -39,8 +39,7 @@
     "./package.json": "./package.json"
   },
   "bin": {
-    "lacode": "dist/lacode.js",
-    "lacode-voice": "dist/lacode-voice.js"
+    "lacode": "dist/lacode.js"
   },
   "files": [
     "dist",
@@ -84,10 +83,6 @@
     "@opentui/solid": {
       "optional": true
     }
-  },
-  "optionalDependencies": {
-    "@picovoice/porcupine-node": "^4.0.2",
-    "vosk": "^0.3.39"
   },
   "publishConfig": {
     "tag": "beta"

@@ -1134,7 +1134,7 @@ test("[US-31] a context limit is not a quota, but it fails over: the model is ke
   await hooks.dispose()
 })
 
-test("[US-31] a transient outage is cooled flat, not for the quota window", async () => {
+test("[US-31] a transient outage starts on a short window, not the quota window", async () => {
   const clock = fakeClock()
   const net = stubFetch()
   // Weights 2 and 1, so ordered fill would return to prov/one for the next
@@ -1181,7 +1181,7 @@ test("[US-31] a transient outage is cooled flat, not for the quota window", asyn
   await hooks.dispose()
 })
 
-test("[US-31] an outage does not escalate the next quota window", async () => {
+test("[US-31] an outage counts as a strike, so the next quota window escalates", async () => {
   const clock = fakeClock()
   const net = stubFetch()
   // Weights 2 and 1, exactly as the existing US-31 tests do.
@@ -1221,15 +1221,15 @@ test("[US-31] an outage does not escalate the next quota window", async () => {
   assert.ok(existsSync(file), `a cooldown file must exist for prov/one, got: ${readdirSync(dir).join(", ")}`)
   const strike = JSON.parse(readFileSync(file, "utf8"))
   assert.equal(strike.reason, "limit-reached", `the real limit must take over; expected reason "limit-reached", got ${strike.reason}`)
-  assert.equal(strike.strikes, 1, `after an outage the next real failure must be strike 1, NOT 2; got strikes=${strike.strikes}`)
+  assert.equal(strike.strikes, 2, `after an outage the next real failure must escalate to strike 2, got strikes=${strike.strikes}`)
   const window = strike.until - clock.now()
-  assert.equal(window, 900_000, `the first-strike quota window must be 900000ms (an escalated strike would have been 1800000ms), got ${window}ms`)
+  assert.equal(window, 1_800_000, `the escalated quota window must be 1800000ms, got ${window}ms`)
 
   net.restore()
   await hooks.dispose()
 })
 
-test("[US-31] an outage that names its provider is not a strike either, so the next real limit is strike 1", async () => {
+test("[US-31] an outage that names its provider counts as a strike, so the next real limit escalates", async () => {
   const clock = fakeClock()
   const net = stubFetch()
   // Weights 2 and 1, exactly as the outage test above.
@@ -1258,12 +1258,8 @@ test("[US-31] an outage that names its provider is not a strike either, so the n
   const outageWindow = outage.until - clock.now()
   assert.ok(outageWindow <= 61_000, `the outage window must be flat (the quota window would have been 900000ms), got ${outageWindow}ms`)
 
-  // NO spawn in between, on purpose. A routed spawn would rebuild the strike
-  // memory from disk (readLimits skips the outage record), and that would
-  // MASK an outage that had wrongly been filed as a strike. The in-memory
-  // memory has to be clean on its own.
-  //
-  // Then a REAL limit on the same model.
+  // NO spawn in between, on purpose: the outage is real strike evidence now, so
+  // the next REAL limit on the same model must escalate from strike 2.
   await emit(hooks, "message.updated", {
     info: {
       role: "assistant",
@@ -1276,9 +1272,9 @@ test("[US-31] an outage that names its provider is not a strike either, so the n
 
   const strike = JSON.parse(readFileSync(limitFile(dir, "prov/one"), "utf8"))
   assert.equal(strike.reason, "limit-reached", `the real limit must take over; expected reason "limit-reached", got ${strike.reason}`)
-  assert.equal(strike.strikes, 1, `an outage must never count as a strike, so the real limit is strike 1, NOT 2; got strikes=${strike.strikes}`)
+  assert.equal(strike.strikes, 2, `an outage counts as a strike, so the real limit is strike 2; got strikes=${strike.strikes}`)
   const window = strike.until - clock.now()
-  assert.equal(window, 900_000, `the first-strike quota window must be 900000ms (an escalated strike would have been 1800000ms), got ${window}ms`)
+  assert.equal(window, 1_800_000, `the escalated quota window must be 1800000ms, got ${window}ms`)
 
   net.restore()
   await hooks.dispose()

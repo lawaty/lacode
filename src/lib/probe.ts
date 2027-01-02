@@ -1,8 +1,7 @@
 import {
   AUTH_FAILURE_COOLDOWN_MS,
   AUTH_FAILURE_REASON,
-  clearCooldowns,
-  clearQuarantine,
+  liftCooling,
   FALLBACK_SLOTS,
   isAbortText,
   isAuthFailureText,
@@ -342,11 +341,9 @@ const probeOne = async (client: ProbeClient, opts: ProbeOptions, model: string, 
     // the same way the cartographer checks its own run.
     const failure = result?.error ?? result?.data?.info?.error
     if (!timedOut && failure === undefined && result?.data?.info !== undefined) {
-      // It answered. This is the fact the whole module exists to obtain.
-      clearCooldowns(s, [model])
-      // An answer also lifts a trigger-2 quarantine; the 15m probe is a faster
-      // recovery path than waiting for the 12h refresh.
-      clearQuarantine(s, [model])
+      // It answered. End the cooling window but keep the strike memory: a tiny
+      // probe answering must not erase repeated real failures or quarantine.
+      liftCooling(s, model)
       // Only route preflight (benchFailures) proves the slot is usable for a
       // spawn right now. A background cooldown re-check clears the cooldown but
       // must not grant the TTL trust that skips route preflight.
@@ -602,15 +599,10 @@ export async function probeCooling(client: ProbeClient, opts: ProbeOptions): Pro
       // final 15 minutes; this additionally keeps daily records unprobed even then.
       !((strike.cause === "daily-quota" || strike.daily === true) && at < strike.until),
   )
-  // A quarantined model has no ordinary cooling window to wait out; include it
-  // so the 15m probe can clear the quarantine as soon as the model answers.
-  for (const model of (s.quarantine ?? new Map()).keys()) {
-    if (cooling.has(model)) continue
-    if (wanted !== undefined && !wanted.has(model)) continue
-    const rec = s.quarantine.get(model)
-    if (!rec) continue
-    candidates.push({ model, until: at, strikes: rec.strikes, reason: rec.reason, last: rec.at ?? at })
-  }
+  // Quarantined models are deliberately NOT probed here: a probe answer no
+  // longer clears a quarantine, so probing them would spend requests and report
+  // a false re-admission. They recover via a clean real task, the refresh retry
+  // pass, or the quarantine TTL.
   if (candidates.length === 0) return empty
 
   s.probing = true

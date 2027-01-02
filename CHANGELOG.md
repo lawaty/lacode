@@ -7,7 +7,19 @@ All notable changes to LaCode are recorded here. The format follows
 Versions come from git release commits; the npm version is bumped in the same
 commit as the changelog entry it describes.
 
-## [Unreleased]
+## [3.0.0-beta.23] — quarantine stickiness and in-opencode notices (2027-01-02)
+
+### Changed
+
+- Removed the voice sidecar and TUI voice commands (`lacode-voice`, `Voice: dictate/answer/check`), along with the optional wake-word (`@picovoice/porcupine-node`) and `vosk` dependencies.
+- Pool availability announcements (rate-limit reset, overload cleared) now appear only as in-opencode TUI popups instead of OS desktop push notifications; session/permission/question notifications are unchanged.
+- Resumable interrupted tasks (child session id or handoff captured) raise a yellow warning toast; cancellations without a resumable handle keep the red error notice/card.
+
+### Fixed
+
+- Probe success (background cooldown check or route preflight) now lifts only the cooling window (`liftCooling`) and retains the strike record and quarantine; a clean real task on the slot lifts quarantine instead. Repeated failures therefore escalate and reach the 4-strike quarantine instead of resetting to strike 1 after every probe.
+- Transient `endpoint-unavailable` failures now escalate on repeats inside 30m (60s → 2m → 4m → 8m…, capped) and count toward quarantine like other strikes; provider-wide `provider-degraded` benches stay flat.
+- Repeatedly failing slots keep a durable failure streak across explicit cooldown clears, so they still reach quarantine instead of restarting at strike 1 and getting re-routed into another 1s rate limit.
 
 ## [3.0.0-beta.22] — probe cooldown and bucket guard fixes (2027-01-02)
 

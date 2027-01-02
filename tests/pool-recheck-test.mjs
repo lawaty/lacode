@@ -124,8 +124,12 @@ const cooling = (id, dir, models, ms, reason = "quota") => {
 
   assert(report.cleared.includes(model), `a model that answers must be re-admitted, got ${JSON.stringify(report)}`)
   assert(report.changed, "a cleared cooldown is a change")
-  assert(limitFiles(dir).length === 0, "the cooldown file must be gone")
+  const retained = JSON.parse(readFileSync(join(dir, limitFiles(dir)[0]), "utf8"))
+  assert(limitFiles(dir).length === 1, `strike memory must stay on disk after a lift: ${JSON.stringify(limitFiles(dir))}`)
+  assert(retained.until <= Date.now(), `lifting must end the cooling window, got until=${retained.until}`)
+  assert(retained.strikes === 1, `lifting must retain the strike count, got ${retained.strikes}`)
   assert(pool.readLimits(s).size === 0, "the cooldown must not survive in memory either")
+  assert(s.strikes.get(model)?.strikes === 1, "the strike record must remain in memory")
 
   // It must be the REAL model and the cheapest possible request, or the check costs
   // what it is checking.
@@ -423,7 +427,8 @@ const cooling = (id, dir, models, ms, reason = "quota") => {
   const result = await hooks.tool.pool_recheck.execute({ models: [model] }, {})
   assert(/agent-pool:/.test(result.title), `the recheck tool must report: ${result.title}`)
   assert(sent.length === 0, `probe re-admission must not notify, got ${sent.length}: ${sent.join(" | ")}`)
-  assert(limitFiles(dir).length === 0, "the cooldown file must be gone")
+  assert(limitFiles(dir).length === 1, "the lifted cooldown keeps its strike file with a lapsed window")
+  assert(pool.readLimits(pool.state({ id: "notify-seam", dir, modelsFile: PRESET })).size === 0, "the model is no longer cooling")
   await hooks.dispose?.()
 }
 
@@ -846,7 +851,8 @@ const cooling = (id, dir, models, ms, reason = "quota") => {
   const result = await hooks.tool.pool_recheck.execute({ models: [model] }, {})
   assert(/agent-pool:/.test(result.title), `probe recheck must report: ${result.title}`)
   assert(sent.length === 0, `probe re-admission of overloaded model must not notify, got ${sent.join(" | ")}`)
-  assert(limitFiles(dir).length === 0, "overloaded cooldown file must be gone after probe re-admission")
+  assert(limitFiles(dir).length === 1, "overloaded re-admission keeps the lapsed strike file")
+  assert(pool.readLimits(pool.state({ id: "notify-seam-overload", dir, modelsFile: PRESET })).size === 0, "the model is no longer cooling")
   await hooks.dispose?.()
   if (prevNotifyDir === undefined) delete process.env.LACODE_NOTIFY_DIR
   else process.env.LACODE_NOTIFY_DIR = prevNotifyDir
@@ -900,7 +906,8 @@ const cooling = (id, dir, models, ms, reason = "quota") => {
   const stub = stubClient({ [model]: async () => ({ role: "assistant", providerID: provider, modelID }) })
   const report = await probe.probeCooling(stub, { state: s, directory: "/tmp" })
   assert(report.cleared.includes(model), `a cooling paid last-resort slot must be probed and re-admitted on an answer, got ${JSON.stringify(report)}`)
-  assert(limitFiles(dir).length === 0, "the paid cooldown file must be gone after an answering probe")
+  assert(limitFiles(dir).length === 1, "paid re-admission keeps the lapsed strike file")
+  assert(pool.readLimits(s).size === 0, "the paid slot is no longer cooling")
 }
 
 // --- automatic recheck probes paid last-resort only when enabled, budget headroom exists, and free/standby exhausted -
@@ -1032,7 +1039,7 @@ const cooling = (id, dir, models, ms, reason = "quota") => {
   await hooks.dispose?.()
 }
 
-// --- an answering probe clears a trigger-2 quarantine -------------------------
+// --- an answering probe lifts cooling but does NOT clear a quarantine --------
 {
   const dir = scratch()
   const model = SLOT_MODELS[0]
@@ -1045,10 +1052,16 @@ const cooling = (id, dir, models, ms, reason = "quota") => {
 
   const stub = stubClient({ [model]: async () => ({ role: "assistant", providerID: provider, modelID }) })
   const report = await probe.probeCooling(stub, { state: s, directory: "/tmp", models: [model] })
-  assert(report.cleared.includes(model), `a quarantined model that answers must be cleared, got ${JSON.stringify(report)}`)
-  assert(existsSync(qFile) === false, "the probe answer must delete the quarantine file")
-  assert(pool.readQuarantine(s).has(model) === false, "the quarantine must be gone after the probe answer")
-  assert(pool.isAvailable(s, model, new Map()) === true, "the model must be routable again after the probe answer")
+  assert(report.cleared.includes(model), `the cooling window still lifts on an answer, got ${JSON.stringify(report)}`)
+  assert(pool.readLimits(s).size === 0, "the model must no longer be cooling")
+  assert(existsSync(qFile) === true, "the probe answer must NOT delete the quarantine file")
+  assert(pool.readQuarantine(s).has(model) === true, "the quarantine must survive the probe answer")
+  assert(pool.isAvailable(s, model, new Map()) === false, "a quarantined model must stay unavailable until a real success, refresh, or TTL")
+
+  // A clean real task clears it instead.
+  const cleared = pool.clearQuarantine(s, [model])
+  assert(cleared.includes(model), "a real-success clear must lift the quarantine")
+  assert(pool.isAvailable(s, model, new Map()) === true, "a clean real task makes the model routable again")
 }
 
 for (const dir of made) rmSync(dir, { recursive: true, force: true })

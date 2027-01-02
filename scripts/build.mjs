@@ -49,7 +49,6 @@ export const ENTRY_POINTS = [
   { subpath: "./tui", in: "src/tui/index.ts", out: "dist/tui.js" },
   { subpath: "./tunnel", in: "src/tunnel/index.ts", out: "dist/tunnel.js" },
   { subpath: "bin", in: "bin/lacode", out: "dist/lacode.js", executable: true },
-  { subpath: "bin/lacode-voice", in: "bin/lacode-voice", out: "dist/lacode-voice.js", executable: true },
 ]
 
 /** Never inlined: host-provided peers, declared runtime deps resolved from node_modules, and everything node ships. */
@@ -59,8 +58,6 @@ export const EXTERNAL = [
   "jsonc-parser",
   "solid-js",
   "@opentui/solid",
-  "@picovoice/porcupine-node",
-  "vosk",
   ...builtinModules,
   ...builtinModules.map((name) => `node:${name}`),
 ]
